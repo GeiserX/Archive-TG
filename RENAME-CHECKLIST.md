@@ -43,7 +43,7 @@ the database, the Python import and `.tg-archive.lock`.
 
 - [ ] **Account owner** renames the repositories under `GeiserX` in this order.
   - `Telegram-Archive` → `Archive-TG`
-  - `telegram-archive-mcp` → `archive-tg-mcp`
+  - `telegram-archive-mcp` → `Archive-TG-MCP`
   - `TG-Archive-iOS` → `Archive-TG-iOS`
   - `TG-Archive-Android` → `Archive-TG-Android`
 - [ ] **Lead** verifies each name with `gh repo view OWNER/REPO --json nameWithOwner`.
@@ -70,24 +70,25 @@ The Docker images keep their names. Create no new repository.
   `curl -sS -o /dev/null -w '%{http_code}\n' "$url"` for each URL.
   Require HTTP 200 for every page.
 - [ ] **Lead** merges MCP #89 and verifies the new site at
-  `https://geiserx.github.io/archive-tg-mcp/`. Open a guide and update the
+  `https://geiserx.github.io/Archive-TG-MCP/`. Open a guide and update the
   incoming links. Check the Unraid Overview links to the new docs site.
   Merge iOS #43, Android #78 and profile #547. Follow their repository and
   image links to verify all four names and both listings.
 
-### 4. Publish the two old Pages paths
+### 4. Publish the old Pages paths
 
-GitHub Pages does not redirect project sites after a repository rename.
+GitHub Pages does not redirect project sites after a repository rename. Its
+addresses are case-sensitive, so `/archive-tg-mcp/` also needs a redirect.
 
 - [ ] **Lead and account owner** create the redirect stub at `/Telegram-Archive/`
   on release day. Publish `.github/pages-redirect.html` in the account Pages
-  repository `GeiserX/geiserx.github.io` as `Telegram-Archive/index.html`
-  and `telegram-archive-mcp/index.html`.
-- [ ] **Lead** adds branches for `/Telegram-Archive/` and `/telegram-archive-mcp/`
-  to the **existing** account `404.html` alongside `/Personal-Genome-Pipeline/`.
+  repository `GeiserX/geiserx.github.io` as `Telegram-Archive/index.html`,
+  `telegram-archive-mcp/index.html` and `archive-tg-mcp/index.html`.
+- [ ] **Lead** adds branches for `/Telegram-Archive/`, `/telegram-archive-mcp/`
+  and `/archive-tg-mcp/` to the **existing** account `404.html` alongside `/Personal-Genome-Pipeline/`.
   Never replace that file. Use the same prefix mapping as the redirect page.
-- [ ] **Lead** repeats the step 3 curl check for both old roots after deployment.
-  Expect HTTP 200 for each stub. Open both roots and bookmarked deep links
+- [ ] **Lead** repeats the step 3 curl check for all old roots after deployment.
+  Expect HTTP 200 for each stub. Open the roots and bookmarked deep links
   in a browser to run the JavaScript. Verify that each `/Telegram-Archive/`
   bookmark opens the same page under `/Archive-TG/`. Check the MCP site too.
   Preserve the path after the prefix, query and fragment. Verify the OwnGenome
@@ -177,15 +178,15 @@ When 10.0 is stable, complete these steps in order.
 ## MCP server (archive-tg-mcp)
 
 - [ ] **Lead** verifies the MCP rename from `GeiserX/telegram-archive-mcp` to
-  `GeiserX/archive-tg-mcp` and the merge of #89 in step 3.
+  `GeiserX/Archive-TG-MCP` and the merge of #89 in step 3.
   Check that the registry job stays closed when its opt-in variable is unset.
   Tag the release and verify that the release binaries and postinstall URLs
-  resolve under `GeiserX/archive-tg-mcp`.
+  resolve under `GeiserX/Archive-TG-MCP`.
 - [ ] **Account owner** checks out that tag in a clean tree, verifies the package
   name and version, logs in with a browser and OTP and runs
   `npm publish --access public` by hand. Check `npm view archive-tg-mcp version`.
   The package must exist before npm can bind a publisher.
-  Now bind Trusted Publishing on npmjs.com to `GeiserX/archive-tg-mcp` and
+  Now bind Trusted Publishing on npmjs.com to `GeiserX/Archive-TG-MCP` and
   `release.yml`. Verify the saved publisher on the newly created package.
 - [ ] **Account owner** publishes the final `telegram-archive-mcp` compatibility
   package with a deprecation message and an exact pin to the published version.
