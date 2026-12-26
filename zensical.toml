@@ -10,6 +10,7 @@ repo_name = "GeiserX/Archive-TG"
 edit_uri = "edit/main/docs/"
 strict = true
 extra_css = ["stylesheets/theme.css"]
+extra_javascript = ["javascripts/storage-tco.js", "javascripts/outbound-telemetry.js"]
 exclude_docs = """
 # Any name with a capital letter is a repo-facing note, never a page. The
 # named lines below say why each known note is one; this pattern catches the
