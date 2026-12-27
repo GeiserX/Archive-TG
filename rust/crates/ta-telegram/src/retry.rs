@@ -71,11 +71,17 @@ macro_rules! say {
     };
 }
 
+/// The short waits that 9.x's Telethon waits out for one request, whatever
+/// MAX_FLOOD_RETRIES says: its own `request_retries`.
+const SHORT_WAITS: u32 = 5;
+
 /// The failed attempts of one call.
 pub(super) struct Attempts {
     retry: Retry,
     call: Call,
     failures: u32,
+    /// The short waits so far. They are no failures.
+    short: u32,
     down: bool,
     /// Why the connection of the last attempt was lost.
     cause: Option<String>,
@@ -272,6 +278,7 @@ impl Retry {
             retry: self,
             call,
             failures: 0,
+            short: 0,
             down: false,
             cause: None,
         }
@@ -321,6 +328,28 @@ impl Attempts {
         };
         // A wait of 0 counts as 1, as in 9.x's Telethon.
         let long = minimum.is_some_and(|wait| wait.max(Duration::from_secs(1)) > retry.max_wait);
+        // As in 9.x, a wait up to the short limit is only waited out. It is no
+        // retry, has no line, and MAX_FLOOD_WAIT_SECONDS is for longer waits. A
+        // single attempt is never repeated, and a caller that waits by itself
+        // gets the wait back.
+        if minimum.is_some_and(|wait| retry.backoff.is_short(wait))
+            && !retry.backoff.silent
+            && !(long && retry.backoff.hands_back)
+        {
+            let most = SHORT_WAITS.max(retry.retries);
+            if self.short >= most {
+                say!(
+                    self,
+                    Error,
+                    "FloodWait: exceeded {most} short waits on {}, giving up",
+                    self.name()
+                );
+                return Err(error);
+            }
+            self.short += 1;
+            tokio::time::sleep(retry.pause(self.failures, minimum)).await;
+            return Ok(());
+        }
         if self.failures >= retry.retries || long {
             if !(long && retry.backoff.hands_back) {
                 self.log_end(&error);
@@ -331,9 +360,7 @@ impl Attempts {
         let Some(deadline) = Instant::now().checked_add(duration) else {
             return Err(error);
         };
-        // A short wait has no line, so it cannot stand for the wait of another part.
-        let short = minimum.is_some_and(|wait| retry.backoff.is_short(wait));
-        let logged = !retry.backoff.silent && !short && already_logged(&error, lost, deadline);
+        let logged = !retry.backoff.silent && already_logged(&error, lost, deadline);
         match error {
             _ if logged => {}
             Error::Flood { seconds, .. } => self.log_flood(seconds, duration),
@@ -616,5 +643,74 @@ mod tests {
         call.failures = 0;
         call.wait(flood(3), false).await.unwrap();
         assert!((Duration::from_millis(3500)..=Duration::from_secs(5)).contains(&start.elapsed()));
+    }
+
+    /// DIALOG_FLOOD_SLEEP_THRESHOLD and MEDIA_FLOOD_SLEEP_THRESHOLD come before
+    /// MAX_FLOOD_RETRIES and MAX_FLOOD_WAIT_SECONDS, as in 9.x.
+    #[tokio::test(start_paused = true)]
+    async fn short_waits_are_waited_out_whatever_the_two_limits_say() {
+        let flood = |seconds| Error::Flood {
+            seconds,
+            premium: false,
+        };
+        let policy = |retries: &str, longest: &str| {
+            let mut p = Retry::parse(|key| match key {
+                "MAX_FLOOD_RETRIES" => Some(retries.into()),
+                "MAX_FLOOD_WAIT_SECONDS" => Some(longest.into()),
+                _ => None,
+            });
+            p.backoff.short_wait = Duration::from_secs(60);
+            p
+        };
+        let log = ta_say::capture();
+        // 9.x's Telethon waits five times for one request. More retries allow more.
+        for (retries, longest, most) in [
+            ("0", "3600", 5),
+            ("5", "10", 5),
+            ("0", "0", 5),
+            ("8", "0", 8),
+        ] {
+            let start = Instant::now();
+            let mut call = policy(retries, longest).attempts(Call::Named("get_dialogs"));
+            // Telegram's 0 is a wait of one second.
+            call.wait(flood(0), false).await.unwrap();
+            for _ in 1..most {
+                call.wait(flood(60), false).await.unwrap();
+            }
+            assert_eq!(start.elapsed(), Duration::from_secs(1 + 60 * (most - 1)));
+            assert_eq!(log.take(), [""; 0], "{retries} {longest}");
+            // Telegram that never stops asking does not hold the run for ever.
+            assert!(call.wait(flood(60), false).await.is_err());
+            let end = format!(
+                "ERROR - telegram_archive.telegram_backup - FloodWait: exceeded {most} short waits on get_dialogs, giving up"
+            );
+            assert_eq!(log.take(), [end]);
+        }
+        // The limits hold for a longer wait and for another failure, and the
+        // short waits before them used up no retry.
+        let start = Instant::now();
+        let mut call = policy("0", "3600").attempts(Call::Named("get_dialogs"));
+        assert!(call.wait(flood(61), false).await.is_err());
+        assert!(call.wait(Error::Disconnected, true).await.is_err());
+        let mut call = policy("5", "10").attempts(Call::Named("get_dialogs"));
+        assert!(call.wait(flood(61), false).await.is_err());
+        let mut call = policy("1", "3600").attempts(Call::Named("get_dialogs"));
+        assert!(start.elapsed().is_zero());
+        call.wait(flood(60), false).await.unwrap();
+        call.wait(flood(61), false).await.unwrap();
+        assert!(call.wait(flood(61), false).await.is_err());
+        // A single attempt stays one.
+        let mut once = Retry::ONCE;
+        once.backoff.short_wait = Duration::from_secs(60);
+        let mut call = once.attempts(Call::Named("get_dialogs"));
+        assert!(call.wait(flood(1), false).await.is_err());
+        // A caller that waits by itself gets a wait above its ceiling back at once.
+        let mut own = policy("5", "3600");
+        own.max_wait = Duration::ZERO;
+        own.backoff.hands_back = true;
+        let start = Instant::now();
+        let mut call = own.attempts(Call::Named("get_dialogs"));
+        assert!(call.wait(flood(1), false).await.is_err());
+        assert!(start.elapsed().is_zero());
     }
 }
