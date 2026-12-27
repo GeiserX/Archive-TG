@@ -1550,3 +1550,30 @@ async fn postgres_nul_byte_and_permission_denied_return_500_not_503() {
         "PostgreSQL 42501 must return 500, not 503"
     );
 }
+
+
+#[tokio::test]
+async fn reactions_are_ordered_by_utf8_bytes_deterministically() {
+    let db = sqlite().await;
+    let Database::Sqlite(pool) = &db else {
+        unreachable!()
+    };
+    sqlx::raw_sql(
+        "DELETE FROM reactions WHERE account_id=1 AND chat_id=7 AND message_id=2;
+         INSERT INTO reactions(account_id,chat_id,message_id,emoji,user_id,count) VALUES
+             (1,7,2,'👍',10,1),
+             (1,7,2,'❤',11,1),
+             (1,7,2,'custom_73',12,1);",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let page = read(&app(&db, false), "?before_id=3&limit=1").await;
+    let emojis: Vec<&str> = page[0]["reactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["emoji"].as_str().unwrap())
+        .collect();
+    assert_eq!(emojis, vec!["custom_73", "❤", "👍"]);
+}
