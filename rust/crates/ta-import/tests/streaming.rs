@@ -1531,3 +1531,26 @@ fn media_that_cannot_be_stored_is_a_warning() {
         ]
     );
 }
+
+
+#[test]
+fn unpaired_utf16_surrogate_in_message_text_is_replaced_and_import_continues() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("result.json"),
+        br#"{"id":4,"type":"personal_chat","name":"Chat \ud83d","messages":[
+            {"id":1,"type":"message","date_unixtime":"100","text":"half \ud83d emoji"},
+            {"id":2,"type":"message","date_unixtime":"101","text":"low \udc00 surrogate"},
+            {"id":3,"type":"message","date_unixtime":"102","text":"full \ud83d\ude00 emoji"}
+        ]}"#,
+    )
+    .unwrap();
+    let mut db = MemoryStore::default();
+    let summary = import(&mut db, root, &root.join("media"), &Options::default()).unwrap();
+    assert_eq!(summary.total_messages, 3);
+    let msgs = &db.messages[&ChatKey { account_id: Options::default().account_id, chat_id: 4 }];
+    assert_eq!(msgs[&1].text, "half \u{fffd} emoji");
+    assert_eq!(msgs[&2].text, "low \u{fffd} surrogate");
+    assert_eq!(msgs[&3].text, "full 😀 emoji");
+}
