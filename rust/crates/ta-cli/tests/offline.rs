@@ -3503,13 +3503,21 @@ async fn postgres_migrate_reports_index_owned_by_another_table() {
     .unwrap();
     let f = Fixture::new();
     for _ in 0..2 {
-        let (_, err) = invoke(
-            f.base_command()
-                .env("DATABASE_URL", &url)
-                .env("BACKUP_PATH", f.0.path())
-                .arg("migrate"),
-            0,
-        );
+        let mut err = String::new();
+        for attempt in 0..10 {
+            let (_, stderr) = invoke(
+                f.base_command()
+                    .env("DATABASE_URL", &url)
+                    .env("BACKUP_PATH", f.0.path())
+                    .arg("migrate"),
+                0,
+            );
+            err = stderr;
+            if !err.contains("holds its build lock") || attempt == 9 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         assert!(
             !err.contains("Built index ix_media_transcripts_event_at"),
             "reported a PostgreSQL build on the wrong table: {err}"
@@ -3568,6 +3576,62 @@ async fn postgres_migrate_reports_index_owned_by_another_table() {
         // Dropping it by its original type also proves migration left it alone.
         sqlx::query(drop_object).execute(pool).await.unwrap();
     }
+}
+
+
+#[tokio::test]
+#[ignore = "requires the PostgreSQL cluster from ci/integration.sh"]
+async fn postgres_migrate_logs_when_transcript_index_lock_is_held() {
+    let socket = std::env::var("TA_CLI_IDENTITY_TEST_SOCKET").unwrap();
+    let url = format!("postgresql://fixture@localhost/index_conflict?host={socket}");
+    let db = Database::connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    let Database::Postgres(pool) = &db else {
+        panic!()
+    };
+    sqlx::query("DROP INDEX IF EXISTS ix_media_transcripts_event_at")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut holder = pool.acquire().await.unwrap();
+    let lock = sqlx::postgres::PgAdvisoryLock::new("ix_media_transcripts_event_at");
+    let guard = lock.acquire(&mut *holder).await.unwrap();
+    let f = Fixture::new();
+    let (_, err) = invoke(
+        f.base_command()
+            .env("DATABASE_URL", &url)
+            .env("BACKUP_PATH", f.0.path())
+            .arg("migrate"),
+        0,
+    );
+    assert!(
+        err.contains(
+            "Skipping index ix_media_transcripts_event_at on media_transcripts: another process holds its build lock."
+        ),
+        "expected lock-skip log line, got: {err}"
+    );
+    assert!(
+        !db.capabilities()
+            .await
+            .unwrap()
+            .has_index("ix_media_transcripts_event_at")
+    );
+    guard.release_now().await.unwrap();
+    drop(holder);
+    let (_, err) = invoke(
+        f.base_command()
+            .env("DATABASE_URL", &url)
+            .env("BACKUP_PATH", f.0.path())
+            .arg("migrate"),
+        0,
+    );
+    assert!(!err.contains("holds its build lock"), "{err}");
+    assert!(
+        db.capabilities()
+            .await
+            .unwrap()
+            .has_index("ix_media_transcripts_event_at")
+    );
 }
 
 #[tokio::test]

@@ -415,6 +415,10 @@ pub const OPTIONAL_INDEXES: [&str; CHANGE_INDEXES.len()] = {
 /// Optional PostgreSQL change indexes. Check readiness with [Capabilities::has_index].
 pub const POSTGRES_CHANGE_INDEXES: [&str; 1] = ["ix_media_transcripts_event_at"];
 
+fn index_lock_held_message(name: &str) -> String {
+    format!("Skipping index {name} on media_transcripts: another process holds its build lock.")
+}
+
 fn index_name_conflict(name: &str, table: &str, owner: &str) {
     ta_say::err!(
         "Could not build index {name} on {table}. The name is already used on {owner}. Review that table, then rename or drop its index and run migrate again."
@@ -431,6 +435,7 @@ async fn build_transcript_index(
     // processes can start using the archive while this one builds.
     let lock = sqlx::postgres::PgAdvisoryLock::new(name);
     let sqlx::Either::Left(mut guard) = lock.try_acquire(conn).await? else {
+        ta_say::err!("{}", index_lock_held_message(name));
         return Ok(());
     };
     // Resolving the index by name could find a namesake earlier on search_path.
@@ -1361,5 +1366,49 @@ mod tests {
         assert!(!present(pool).await);
         db.migrate().await.unwrap();
         assert!(present(pool).await);
+    }
+
+    #[test]
+    fn transcript_index_lock_skip_message_names_index_and_lock() {
+        let msg = index_lock_held_message("ix_media_transcripts_event_at");
+        assert_eq!(
+            msg,
+            "Skipping index ix_media_transcripts_event_at on media_transcripts: another process holds its build lock."
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an empty disposable PostgreSQL database on TA_DB_TEST_SOCKET"]
+    async fn postgres_build_transcript_index_skips_when_advisory_lock_is_held() {
+        let socket = std::env::var("TA_DB_TEST_SOCKET").unwrap();
+        let url = format!("postgresql://fixture@localhost/lock_skip_test?host={socket}");
+        let db = crate::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let Database::Postgres(pool) = &db else {
+            unreachable!()
+        };
+        sqlx::query("DROP INDEX IF EXISTS ix_media_transcripts_event_at")
+            .execute(pool)
+            .await
+            .unwrap();
+        let mut holder = pool.acquire().await.unwrap();
+        let lock = sqlx::postgres::PgAdvisoryLock::new("ix_media_transcripts_event_at");
+        let guard = lock.acquire(&mut *holder).await.unwrap();
+        db.migrate().await.unwrap();
+        assert!(
+            !db.capabilities()
+                .await
+                .unwrap()
+                .has_index("ix_media_transcripts_event_at")
+        );
+        guard.release_now().await.unwrap();
+        drop(holder);
+        db.migrate().await.unwrap();
+        assert!(
+            db.capabilities()
+                .await
+                .unwrap()
+                .has_index("ix_media_transcripts_event_at")
+        );
     }
 }
