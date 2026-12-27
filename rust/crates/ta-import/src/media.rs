@@ -2,8 +2,8 @@
 //! account and chat, and never infer either from an export path or media id.
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use serde_json::Value;
@@ -480,7 +480,6 @@ fn interrupted_copy(input: &mut File, root: &Path, row: &Media) -> bool {
         && verify_media(input.take(meta.len()), existing, meta.len()).is_ok()
 }
 
-
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// Signal any in-progress media copy in this process to stop promptly so its
@@ -778,7 +777,11 @@ mod tests {
         assert!(!chat_dir.join("item.bin").exists());
 
         // A second copy completes cleanly and still leaves the peer's locked .part file.
-        assert!(copy_media(&mut input, root, &chat_dir, &row).unwrap().is_some());
+        assert!(
+            copy_media(&mut input, root, &chat_dir, &row)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(fs::read(chat_dir.join("item.bin")).unwrap(), payload);
         assert!(other.exists());
         drop(peer_file);

@@ -1532,7 +1532,6 @@ fn media_that_cannot_be_stored_is_a_warning() {
     );
 }
 
-
 #[test]
 fn unpaired_utf16_surrogate_in_message_text_is_replaced_and_import_continues() {
     let tmp = tempdir().unwrap();
@@ -1549,12 +1548,14 @@ fn unpaired_utf16_surrogate_in_message_text_is_replaced_and_import_continues() {
     let mut db = MemoryStore::default();
     let summary = import(&mut db, root, &root.join("media"), &Options::default()).unwrap();
     assert_eq!(summary.total_messages, 3);
-    let msgs = &db.messages[&ChatKey { account_id: Options::default().account_id, chat_id: 4 }];
+    let msgs = &db.messages[&ChatKey {
+        account_id: Options::default().account_id,
+        chat_id: 4,
+    }];
     assert_eq!(msgs[&1].text, "half \u{fffd} emoji");
     assert_eq!(msgs[&2].text, "low \u{fffd} surrogate");
     assert_eq!(msgs[&3].text, "full 😀 emoji");
 }
-
 
 struct RefusingStore {
     db: MemoryStore,
@@ -1662,7 +1663,12 @@ fn refused_message_holds_backup_position_and_is_reported_in_summary() {
     assert_eq!(summary.total_messages, 2);
     assert_eq!(summary.total_refused, 1);
     assert!(
-        store.db.sync.get(&chat_key).map_or(0, |s| s.last_message_id) <= 2,
+        store
+            .db
+            .sync
+            .get(&chat_key)
+            .map_or(0, |s| s.last_message_id)
+            <= 2,
         "sync cursor moved past refused message 2: {:?}",
         store.db.sync.get(&chat_key)
     );
@@ -1676,6 +1682,9 @@ fn refused_message_holds_backup_position_and_is_reported_in_summary() {
     let summary = import(&mut clean, root, &root.join("media"), &Options::default()).unwrap();
     assert_eq!(summary.total_messages, 3);
     assert_eq!(summary.total_refused, 0);
-    assert_eq!(clean.db.sync.get(&chat_key).map(|s| s.last_message_id), Some(3));
+    assert_eq!(
+        clean.db.sync.get(&chat_key).map(|s| s.last_message_id),
+        Some(3)
+    );
     assert!(summary.warnings.is_empty());
 }

@@ -1,7 +1,7 @@
 //! Serde seeds share a single forward-only decoder. Only individual messages
 //! become JSON values. Unrelated sections (including left_chats) are drained.
-use std::fmt;
 use std::collections::VecDeque;
+use std::fmt;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 
 use serde::Deserialize;
@@ -67,9 +67,8 @@ pub enum Event {
 /// stops parsing and is returned unchanged. End is emitted only after the
 /// enclosing chat object closes and identity has been checked.
 pub fn stream_export(reader: impl Read, mut visit: impl FnMut(Event) -> Result<()>) -> Result<()> {
-    let mut decoder = serde_json::Deserializer::from_reader(BufReader::new(
-        SanitizeSurrogates::new(reader),
-    ));
+    let mut decoder =
+        serde_json::Deserializer::from_reader(BufReader::new(SanitizeSurrogates::new(reader)));
     let mut sink = Sink {
         visit: &mut visit,
         error: None,
@@ -247,7 +246,6 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
         Ok(())
     }
 }
-
 
 /// Streaming JSON reader that replaces unpaired UTF-16 `\uD800`..`\uDFFF`
 /// escapes inside strings with `\ufffd` while preserving valid surrogate pairs

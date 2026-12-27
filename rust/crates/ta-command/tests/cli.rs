@@ -1629,7 +1629,6 @@ fn only_a_merge_that_did_not_commit_says_so() {
     }
 }
 
-
 #[test]
 fn type_only_commands_explain_invalid_settings_without_leaking_runtime_details() {
     let mut invalid = Fixture::new(&[("TELEGRAM_API_ID", "secret-typo")]);
@@ -1640,7 +1639,10 @@ fn type_only_commands_explain_invalid_settings_without_leaking_runtime_details()
     ] {
         let (_, err) = invalid.expect(BIN, args, 1);
         assert!(err.starts_with(prefix), "{err}");
-        assert!(err.contains("TELEGRAM_API_ID must be the numeric API ID"), "{err}");
+        assert!(
+            err.contains("TELEGRAM_API_ID must be the numeric API ID"),
+            "{err}"
+        );
         assert!(!err.contains("secret-typo"), "{err}");
     }
 
@@ -1651,16 +1653,25 @@ fn type_only_commands_explain_invalid_settings_without_leaking_runtime_details()
     ] {
         let cmd = parse(args).unwrap().command.unwrap();
         let line = cmd.settings_failure("TELEGRAM_API_ID: must be an integer");
-        assert_eq!(line, format!("{prefix} TELEGRAM_API_ID: must be an integer"));
+        assert_eq!(
+            line,
+            format!("{prefix} TELEGRAM_API_ID: must be an integer")
+        );
     }
 
     // Runtime/DB errors on the same commands still hide details behind the type name.
     let mut runtime = Fixture::new(LOGIN);
     runtime.handler.ends = Some("Database error: sensitive /var/lib/archive.db row");
     for (args, expected) in [
-        (&["export-chat", "--chat", "x"][..], "Export failed: DatabaseError\n"),
+        (
+            &["export-chat", "--chat", "x"][..],
+            "Export failed: DatabaseError\n",
+        ),
         (&["check-media"][..], "Media check failed: DatabaseError\n"),
-        (&["backfill-details"][..], "Details backfill failed: DatabaseError\n"),
+        (
+            &["backfill-details"][..],
+            "Details backfill failed: DatabaseError\n",
+        ),
     ] {
         let (_, err) = runtime.expect(BIN, args, 1);
         assert!(err.ends_with(expected), "{err}");

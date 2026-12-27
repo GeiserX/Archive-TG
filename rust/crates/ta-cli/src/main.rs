@@ -287,11 +287,7 @@ const CLEAN_UP: std::time::Duration = std::time::Duration::from_secs(5);
 /// Decide `(handled, cleans)` for signal installation before settings load.
 /// Services and interactive auth install their own handlers (`handled = true`).
 /// One-shot commands that write sweeps or staging files clean up on stop (`cleans = true`).
-fn signal_policy(
-    role: Role,
-    command: Option<&ta_command::Command>,
-    module: &str,
-) -> (bool, bool) {
+fn signal_policy(role: Role, command: Option<&ta_command::Command>, module: &str) -> (bool, bool) {
     use ta_command::Command::{
         Auth, BackfillTopics, Backup, Export, ExportChat, FillGaps, Import, Schedule,
     };
@@ -319,7 +315,8 @@ fn signal_policy(
 async fn stop_signal() -> u8 {
     #[cfg(unix)]
     {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let mut term =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
         let terminate = async {
             match term.as_mut() {
                 Some(sig) => {
@@ -434,7 +431,6 @@ fn folders(data_dir: Option<String>) -> impl Iterator<Item = (String, String)> {
         .flatten()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::signal_policy;
@@ -468,10 +464,16 @@ mod tests {
         }
 
         let sched = ta_command::parse(["schedule"]).unwrap().command;
-        assert_eq!(signal_policy(Role::Backup, sched.as_ref(), ""), (true, false));
+        assert_eq!(
+            signal_policy(Role::Backup, sched.as_ref(), ""),
+            (true, false)
+        );
 
         let auth = ta_command::parse(["auth"]).unwrap().command;
-        assert_eq!(signal_policy(Role::Backup, auth.as_ref(), ""), (true, false));
+        assert_eq!(
+            signal_policy(Role::Backup, auth.as_ref(), ""),
+            (true, false)
+        );
 
         assert_eq!(
             signal_policy(Role::Backup, None, "telegram_archive.export_backup"),

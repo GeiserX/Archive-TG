@@ -3405,7 +3405,6 @@ async fn postgres_recovered_texts_name_only_whom_the_page_names() {
     .await;
 }
 
-
 #[tokio::test]
 async fn mid_gap_sign_out_refreshes_stats_after_a_committed_batch() {
     let f = Fixture::new(&[1, 8]).await;
@@ -3473,13 +3472,14 @@ async fn incomplete_rich_and_deferred_map_are_counted_and_reported() {
     assert_eq!(report.incomplete_rich, 1);
     assert_eq!(report.deferred_maps, 1);
     assert!(
-        lines.iter().any(|l| l.contains("1 long rich message(s) stored incomplete")),
+        lines
+            .iter()
+            .any(|l| l.contains("1 long rich message(s) stored incomplete")),
         "{lines:?}"
     );
     assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("1 map picture(s) deferred (run backfill-details --apply to fetch them)")),
+        lines.iter().any(|l| l
+            .contains("1 map picture(s) deferred (run backfill-details --apply to fetch them)")),
         "{lines:?}"
     );
 

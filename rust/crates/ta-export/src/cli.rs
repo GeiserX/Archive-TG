@@ -688,7 +688,9 @@ mod tests {
         });
         STOPPING.store(false, Ordering::Relaxed);
 
-        let Err(err) = res else { panic!("expected interrupted error"); };
+        let Err(err) = res else {
+            panic!("expected interrupted error");
+        };
         assert_eq!(err.kind(), std::io::ErrorKind::Other);
         assert!(!target.exists());
         let parts: Vec<_> = fs::read_dir(dir.path())
