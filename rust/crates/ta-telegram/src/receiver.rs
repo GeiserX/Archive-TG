@@ -17,6 +17,8 @@
 //! - An idle channel is asked again after 15 minutes without an update. The
 //!   `timeout` of an answer is meant for a channel that a person has open.
 //! - Other live updates pass between two channel differences.
+//! - The edits and deletions in a channel's difference go out with its new
+//!   messages. The library moves the position first and then drops them as old.
 //! - An error answer ends only the difference that it belongs to. Its position
 //!   stays, and the next gap or deadline asks again.
 use crate::{
@@ -39,7 +41,7 @@ use grammers_client::{
 use grammers_session::{
     storages::ErasedSession,
     types::{ChannelState, PeerId, PeerInfo, UpdateState, UpdatesState},
-    updates::{MessageBoxes, PrematureEndReason, UpdateAndPeers, UpdatesLike},
+    updates::{MessageBoxes, PrematureEndReason, State, UpdateAndPeers, UpdatesLike},
 };
 use std::{collections::VecDeque, mem, sync::Arc, time::Duration};
 use tokio::{
@@ -162,6 +164,21 @@ pub(crate) fn channel(update: &Update) -> Option<i64> {
         Some(tl::enums::Peer::Channel(c)) => Some(c.channel_id),
         _ => None,
     }
+}
+
+/// The edits and deletions of this channel after `from`, in their order.
+fn take_changes(updates: &mut Vec<Update>, id: i64, from: i32) -> Vec<Update> {
+    let place = |update: &Update| match update {
+        Update::EditChannelMessage(u) => Some(u.pts),
+        Update::DeleteChannelMessages(u) => Some(u.pts),
+        _ => None,
+    };
+    let of_channel = |update: &mut Update| place(update).is_some() && channel(update) == Some(id);
+    let mut changes: Vec<_> = updates.extract_if(.., of_channel).collect();
+    // The position covers an older one, which Telegram also pushed.
+    changes.retain(|update| place(update) > Some(from));
+    changes.sort_by_key(place);
+    changes
 }
 
 /// An update older than every position.
@@ -363,6 +380,22 @@ impl UpdatesReceiver {
         }
         let probes = envelope(probes, Vec::new(), Vec::new());
         let _ = self.boxes.process_updates(probes);
+    }
+
+    /// Updates that do not pass through the boxes, in the form of a batch.
+    fn outside(&self, updates: Vec<Update>) -> impl Iterator<Item = (Update, State)> + use<> {
+        let UpdatesState { date, seq, .. } = self.boxes.session_state();
+        updates.into_iter().map(move |update| {
+            let message_box = None;
+            (
+                update,
+                State {
+                    date,
+                    seq,
+                    message_box,
+                },
+            )
+        })
     }
 
     fn known(&self) -> Vec<ChannelState> {
@@ -585,17 +618,21 @@ impl UpdatesReceiver {
             }
             Err(e) => return Err(e),
         };
+        let mut changes = Vec::new();
         match &mut answer {
             ChannelDifference::Empty(d) => d.timeout = None,
             ChannelDifference::Difference(d) => {
                 d.timeout = None;
                 self.keep_positions(&mut d.other_updates);
+                changes = take_changes(&mut d.other_updates, id, request.pts);
             }
             // 9.x keeps the value here, but asks the same channel again at once,
             // and that answer brings the 15 minutes back.
             ChannelDifference::TooLong(d) => d.timeout = None,
         }
-        let batch = self.boxes.apply_channel_difference(answer);
+        let mut batch = self.boxes.apply_channel_difference(answer);
+        // After the new messages: a change can be to one of them.
+        batch.0.extend(self.outside(changes));
         if self.waiting(&[id]).is_empty() {
             self.ended = Some(id);
         }
@@ -782,6 +819,25 @@ mod answer_tests {
         .into()
     }
 
+    fn edit(chat: i64, id: i32, pts: i32) -> Update {
+        types::UpdateEditChannelMessage {
+            message: message(chat, id),
+            pts,
+            pts_count: 1,
+        }
+        .into()
+    }
+
+    fn deletion(channel_id: i64, id: i32, pts: i32) -> Update {
+        types::UpdateDeleteChannelMessages {
+            channel_id,
+            messages: vec![id],
+            pts,
+            pts_count: 1,
+        }
+        .into()
+    }
+
     fn account(pts: i32, other_updates: Vec<Update>) -> Option<Vec<u8>> {
         let state = types::updates::State {
             pts,
@@ -811,6 +867,39 @@ mod answer_tests {
     }
 
     const QUIET: Duration = Duration::from_secs(3);
+
+    /// The connection was away while message 1 changed, message 2 went and
+    /// message 13 came. Telegram pushes some of it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_channel_difference_brings_its_edits_and_deletions_once() {
+        for last in [true, false] {
+            let mut setup = Setup::new(&[(1, 10)], move |asked| match asked {
+                Asked::Account(_) => account(5, vec![]),
+                Asked::Channel(1, 10) => {
+                    let answer = types::updates::ChannelDifference {
+                        r#final: last,
+                        pts: 13,
+                        timeout: None,
+                        new_messages: vec![message(1, 13)],
+                        other_updates: vec![deletion(1, 2, 12), edit(1, 1, 11), edit(1, 9, 10)],
+                        chats: vec![],
+                        users: vec![],
+                    };
+                    Some(ChannelDifference::from(answer).to_bytes())
+                }
+                Asked::Channel(..) => nothing_new(13),
+            })
+            .await;
+            // One waits before the request, and the rest comes after it.
+            setup.push(vec![edit(1, 1, 11)]);
+            let expected = [("new", 1, 13), ("edit", 1, 1), ("delete", 1, 2)];
+            assert_eq!(setup.drain(QUIET).await, expected, "{last}");
+            setup.push(vec![edit(1, 1, 11), deletion(1, 2, 12)]);
+            setup.push(vec![post(1, 13), edit(1, 1, 14)]);
+            assert_eq!(setup.drain(QUIET).await, [("edit", 1, 1)], "{last}");
+            assert_eq!(setup.saved(1).await, Some(14));
+        }
+    }
 
     /// Telegram takes the request of channel 1 and never answers it.
     #[tokio::test(start_paused = true)]
