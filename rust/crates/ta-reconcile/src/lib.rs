@@ -311,7 +311,7 @@ struct Passes {
 impl Passes {
     /// The summary of 9.16.2 (telegram_backup.py:3866-3872). It shows whether
     /// the budget of a run is ever enough for the whole archive.
-    fn log(&self, unfinished: usize, chats: usize, flood: bool) {
+    fn log(&self, unfinished: usize, chat_count: usize, flood: bool) {
         let skipped = match self.skipped {
             0 => String::new(),
             n => format!("; {n} skipped after errors, re-checked next pass"),
@@ -319,7 +319,7 @@ impl Passes {
         ta_say::say!(
             Info,
             "telegram_backup",
-            "Older-message rotation: re-checked {} older messages in {} chat(s), {} deleted, {} updated; {} chat(s) finished a pass, {unfinished} of {chats} have not finished one yet{skipped}{}",
+            "Older-message rotation: re-checked {} older messages in {} chat(s), {} deleted, {} updated; {} chat(s) finished a pass, {unfinished} of {chat_count} have not finished one yet{skipped}{}",
             self.checked,
             self.visited,
             self.deleted,
