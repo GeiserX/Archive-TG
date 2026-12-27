@@ -42,9 +42,13 @@ fn pool(db: &Database) -> &SqlitePool {
 }
 
 fn viewer(db: &Database, scope: ChatScope, no_download: bool) -> Router {
+    viewer_with(db, scope, no_download, true)
+}
+
+fn viewer_with(db: &Database, scope: ChatScope, no_download: bool, transcripts: bool) -> Router {
     // Keep searches independent of any operator media directory.
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/no-avatars");
-    super::routes(db.clone(), root).layer(Extension(Principal {
+    super::routes(db.clone(), root, transcripts).layer(Extension(Principal {
         username: "test".into(),
         role: "viewer".into(),
         scope,
@@ -406,6 +410,8 @@ async fn transcript_hits_keep_account_keys_deduplicate_and_respect_no_download()
     assert_eq!(both["results"][0]["matched_in"], "message");
     for restricted in [
         viewer(&db, all(), true),
+        // The viewer hides transcripts, as with an invalid TRANSCRIPTION_URL.
+        viewer_with(&db, all(), false, false),
         viewer(
             &db,
             ChatScope::from_columns([], Some("[2]"), None, false),
@@ -580,7 +586,7 @@ async fn avatar_removals_are_account_scoped_and_duplicate_owners_do_not_repeat_h
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join(file), []).unwrap();
     }
-    let app = super::routes(db, root.path().into()).layer(Extension(Principal {
+    let app = super::routes(db, root.path().into(), true).layer(Extension(Principal {
         username: "test".into(),
         role: "viewer".into(),
         scope: all(),
@@ -686,7 +692,7 @@ async fn avatar_urls_ignore_photos_only_another_account_recorded() {
     std::fs::write(users.join("8.jpg"), []).unwrap();
     // No record and no sighting for the group: the legacy file counts.
     std::fs::write(chats.join("-5.jpg"), []).unwrap();
-    let app = super::routes(db.clone(), root.path().into()).layer(Extension(Principal {
+    let app = super::routes(db.clone(), root.path().into(), true).layer(Extension(Principal {
         username: "test".into(),
         role: "viewer".into(),
         scope: all(),

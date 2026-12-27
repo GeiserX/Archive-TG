@@ -70,14 +70,17 @@ fn router(db: &Database) -> Router {
     ta_viewer_messages::router_with(db.clone(), settings())
 }
 
-fn app(db: &Database, restricted: bool) -> Router {
-    let scope = ChatScope::from_columns([], None, Some(r#"["sample-room","empty"]"#), false);
-    router(db).layer(Extension(Principal {
+fn principal(no_download: bool) -> Principal {
+    Principal {
         username: "viewer".into(),
         role: "viewer".into(),
-        scope,
-        no_download: restricted,
-    }))
+        scope: ChatScope::from_columns([], None, Some(r#"["sample-room","empty"]"#), false),
+        no_download,
+    }
+}
+
+fn app(db: &Database, restricted: bool) -> Router {
+    router(db).layer(Extension(principal(restricted)))
 }
 
 async fn get(app: &Router, path: &str, expected: u16) -> Value {
@@ -197,6 +200,15 @@ async fn check_archive(db: &Database) {
     assert_eq!(
         read(&full, "?search=sample").await[0]["matched_in"],
         "message"
+    );
+    // An invalid TRANSCRIPTION_URL hides transcripts, from the search too.
+    let mut hidden = settings();
+    hidden.transcripts = false;
+    let hidden =
+        ta_viewer_messages::router_with(db.clone(), hidden).layer(Extension(principal(false)));
+    assert_eq!(
+        read(&hidden, "/search-count?q=need").await,
+        json!({"count":0})
     );
     assert_eq!(read(&full, "/search-count?q=%25").await, json!({"count":1}));
     assert_eq!(

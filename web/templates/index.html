@@ -14810,6 +14810,7 @@
                     userRole.value = data.role || role
                     currentUsername.value = data.username || ''
                     noDownload.value = !!data.no_download
+                    chatPositionsForgotten = false
                     if (replaced) initWebSocket()
                 }
 
@@ -18950,6 +18951,8 @@
                 const chatPositionsKey = () => `viewerChatPositions:${currentUsername.value}`
                 const chatPositionKey = (ref, topicId) => `${ref}#${topicId == null ? '' : topicId}`
                 let chatPositionSaveTimer = null
+                // Another tab signed this login out: this one writes nothing back.
+                let chatPositionsForgotten = false
                 // True while a pane opens, until its saved position is back or known to
                 // be gone. A pane near the bottom then says nothing about the reader, so
                 // it is not saved: a slow or failed load must not replace the position.
@@ -18989,7 +18992,12 @@
                 // Signing out on a shared browser leaves no trace of what was read.
                 const forgetChatPositions = () => {
                     clearTimeout(chatPositionSaveTimer)
+                    // Other tabs hear of a removal only when the key was there.
+                    try { localStorage.setItem(chatPositionsKey(), '{}') } catch (e) { /* storage full */ }
                     try { localStorage.removeItem(chatPositionsKey()) } catch (e) { /* private mode */ }
+                }
+                const onChatPositionsStorage = (event) => {
+                    if (event.key === chatPositionsKey()) chatPositionsForgotten = event.newValue === null
                 }
                 // The visible rows in a flex-col-reverse list: the lowest one on screen
                 // is the newest message the reader has reached.
@@ -19004,14 +19012,15 @@
                     if (!best) return null
                     return { id: Number(best.el.dataset.msgId), offset: Math.round(cRect.bottom - best.rect.bottom) }
                 }
-                const saveCurrentChatPosition = () => {
+                const saveCurrentChatPosition = (searchStarts) => {
                     clearTimeout(chatPositionSaveTimer)
+                    chatPositionSaveTimer = null
                     // Signed out, or on the way: nothing may be written back.
-                    if (signingOut || !isAuthenticated.value || !currentUsername.value) return
+                    if (signingOut || chatPositionsForgotten || !isAuthenticated.value || !currentUsername.value) return
                     const container = messagesContainer.value
                     // No rows yet, or a pane a phone hides: its scrollTop is not a place.
                     if (!selectedChat.value || !messages.value.length || !container?.clientHeight) return
-                    if (messageFilterOn() || messageSearchActive() || showPinnedOnly.value) return
+                    if (messageFilterOn() || (searchStarts !== true && messageSearchActive()) || showPinnedOnly.value) return
                     const nearBottom = isNearMessageBottom(container)
                     if (nearBottom && chatPositionHeld) return
                     // The lower edge of an older window is not the newest message.
@@ -19022,6 +19031,11 @@
                 const scheduleChatPositionSave = () => {
                     clearTimeout(chatPositionSaveTimer)
                     chatPositionSaveTimer = setTimeout(saveCurrentChatPosition, 300)
+                }
+                // The first typed letter ends the saves, but the rows on screen are
+                // still the chat's: a scroll just before it counts.
+                const onChatSearchStart = (on) => {
+                    if (on && chatPositionSaveTimer) saveCurrentChatPosition(true)
                 }
                 // Put the reader back where they left the pane that just loaded. The
                 // opening's ticket (view) and the reader's own scroll both outrank it: a
@@ -19077,6 +19091,8 @@
                     return version
                 }
                 window.addEventListener('pagehide', saveCurrentChatPosition)
+                window.addEventListener('storage', onChatPositionsStorage)
+                watch(messageSearchActive, onChatSearchStart, { flush: 'sync' })
 
                 const handleScroll = (e) => {
                     const { scrollTop } = e.target

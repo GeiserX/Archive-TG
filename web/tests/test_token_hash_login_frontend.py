@@ -66,7 +66,7 @@ def _program(epilogue: str) -> str:
     parts = [PRELUDE]
     if "const startSession = " in HTML:
         parts.append(_extract_const_arrow_function(HTML, "startSession", asynchronous=False))
-        parts.append("let waitingLinkToken = null; let exchangingLink = false")
+        parts.append("let waitingLinkToken = null; let exchangingLink = false; let chatPositionsForgotten = false")
     for name in ("signInWithLinkToken", "onLinkTokenHashChange"):
         if f"const {name} = " in HTML:
             parts.append(_extract_const_arrow_function(HTML, name, asynchronous=True))

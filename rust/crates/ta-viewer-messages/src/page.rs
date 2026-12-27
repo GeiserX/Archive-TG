@@ -147,7 +147,7 @@ impl Filters {
                 )
             }
         };
-        if transcripts && !chat.principal.no_download {
+        if transcripts && chat.viewer.transcripts && !chat.principal.no_download {
             // Union message keys, so multiple transcripts never inflate counts.
             // The old media id continues to own its transcript after replacement.
             sql.push_str(&format!(" AND m.id IN (

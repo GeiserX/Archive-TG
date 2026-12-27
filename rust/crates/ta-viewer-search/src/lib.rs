@@ -21,23 +21,33 @@ use ta_db::Database;
 pub fn router(db: Database) -> Router {
     let backup =
         ta_config::environment::var_os("BACKUP_PATH").unwrap_or_else(|| "/data/backups".into());
-    routes(db, PathBuf::from(backup).join("media/avatars"))
+    routes(
+        db,
+        PathBuf::from(backup).join("media/avatars"),
+        transcripts(),
+    )
+}
+
+/// The rule of the message view, so a hit never names a hidden transcript.
+fn transcripts() -> bool {
+    ta_db::viewer_transcripts_enabled(|key| ta_config::environment::var(key).ok())
 }
 
 /// Use the same media retry cap as the capture worker.
 pub fn configured_router(db: Database, settings: &ta_config::Config) -> Router {
-    routes(db, settings.media_path.join("avatars")).layer(axum::Extension(tags::AttemptCap(
-        settings.media.max_media_download_attempts,
-    )))
+    routes(db, settings.media_path.join("avatars"), transcripts()).layer(axum::Extension(
+        tags::AttemptCap(settings.media.max_media_download_attempts),
+    ))
 }
 
-fn routes(db: Database, root: PathBuf) -> Router {
+fn routes(db: Database, root: PathBuf, transcripts: bool) -> Router {
     Router::new()
         .route(
             "/api/search/messages",
-            get(global::search)
-                .head(no_head)
-                .layer(axum::Extension(avatars::Avatars::new(root))),
+            get(global::search).head(no_head).layer((
+                axum::Extension(avatars::Avatars::new(root)),
+                axum::Extension(global::Transcripts(transcripts)),
+            )),
         )
         .route("/api/tags/{tag}", get(tags::search).head(no_head))
         .with_state(db)
