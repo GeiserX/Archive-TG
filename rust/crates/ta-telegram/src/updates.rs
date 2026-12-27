@@ -9,7 +9,7 @@ use grammers_session::{
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     future::poll_fn,
     pin::pin,
     sync::{
@@ -444,13 +444,12 @@ struct Intake {
 }
 
 impl Intake {
-    /// The first queued update of each channel gives the start of its next
+    /// The lowest queued position of each channel gives the start of its next
     /// replay, for a channel without a position.
-    async fn starts(&self, store: &Store) -> Result<BTreeSet<(i64, i32)>> {
-        // In order, so the lowest position of a channel comes first.
+    async fn starts(&self, store: &Store) -> Result<BTreeMap<i64, i32>> {
         // UpdateChannelTooLong gives none: from 1, the replay of a busy channel is
         // too long and skips even more. The backup stores what its head hides.
-        let mut starts = BTreeSet::new();
+        let mut starts = BTreeMap::<i64, i32>::new();
         for original in &self.queue {
             let update = match original {
                 Original::Memory(update) => &**update,
@@ -463,7 +462,10 @@ impl Intake {
                 _ => continue,
             };
             let start = |u| Some((crate::receiver::channel(u)?, replay_order(u).max(1)));
-            starts.extend(events.iter().filter_map(start));
+            for (channel, position) in events.iter().filter_map(start) {
+                let lowest = starts.entry(channel).or_insert(position);
+                *lowest = position.min(*lowest);
+            }
         }
         Ok(starts)
     }
@@ -922,7 +924,7 @@ impl Inbox {
             let account = stopped.is_ok() && intake.heads.account > 0;
             let starts = match self.forwarder {
                 None => intake.starts(store).await,
-                Some(_) => Ok(BTreeSet::new()),
+                Some(_) => Ok(BTreeMap::new()),
             };
             let saved = match starts {
                 Ok(starts) => store.finish_startup(account, starts).await,
@@ -1693,6 +1695,34 @@ mod tests {
             [
                 ChannelState { id: 2, pts: 4 },
                 ChannelState { id: 3, pts: 9 },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_busy_channel_gives_one_start_at_its_lowest_position() {
+        let root = tempfile::tempdir().unwrap();
+        let db = store::open(&root.path().join("busy"), true).await.unwrap();
+        db.set_update_state(UpdateState::Channel { id: 2, pts: 30 })
+            .await
+            .unwrap();
+        let mut intake = Intake::default();
+        for positions in [[9, 8], [7, 9], [8, 7]] {
+            let updates = positions
+                .into_iter()
+                .flat_map(|pts| [channel_deletion(3, pts), channel_deletion(2, pts + 40)]);
+            let update = Box::new(envelope(updates.collect()));
+            intake.queue.push_back(Original::Memory(update));
+        }
+        let starts: Vec<(i64, i32)> = (intake.starts(&db).await.unwrap()).into_iter().collect();
+        assert_eq!(starts, [(2, 46), (3, 6)]);
+        db.finish_startup(false, starts).await.unwrap();
+        // A channel with a position keeps it.
+        assert_eq!(
+            db.updates_state().await.unwrap().channels,
+            [
+                ChannelState { id: 2, pts: 30 },
+                ChannelState { id: 3, pts: 6 },
             ]
         );
     }
