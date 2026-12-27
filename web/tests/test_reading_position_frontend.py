@@ -376,7 +376,7 @@ class TestTheReadingPosition(unittest.TestCase):
             const notificationPermission = ref('denied')
             const messageBelongsToCurrentTopic = () => true
             const messageIdKey = m => String(m.id)
-            const sortedLoadedMessages = () => messages.value
+            const sortedLoadedMessages = messages
             let isRefreshing = false
             """
             + _setup_function(INDEX_HTML.read_text(), "const checkForNewMessages = async () =>")

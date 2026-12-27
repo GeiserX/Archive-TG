@@ -465,7 +465,7 @@ def test_realtime_display_uses_api_message_order():
     assert "sortTimeCache" in helper_body
     assert "messageSortTime(b) - messageSortTime(a)" in helper_body
     assert "(Number(b?.id) || 0) - (Number(a?.id) || 0)" in helper_body
-    assert "rows: sortedLoadedMessages()" in sorted_body
+    assert "rows: sortedLoadedMessages.value" in sorted_body
     assert "const sortedMessages = computed(() => messageView.value.rows)" in sorted_body
 
 
@@ -2988,7 +2988,7 @@ const computed = (fn) => ({ get value() { return fn() } })
 const pinnedMessages = { value: [] }
 const showPinnedOnly = { value: false }
 // Stand-in for the date sort: in this fixture message ids ascend with time.
-const sortedLoadedMessages = () => [...messages.value].sort((a, b) => Number(b.id) - Number(a.id))
+const sortedLoadedMessages = computed(() => [...messages.value].sort((a, b) => Number(b.id) - Number(a.id)))
 
 const noDownload = { value: false }
 const audioError = { value: '' }
@@ -3663,7 +3663,7 @@ _APPEND_DECLARATIONS = (
     "const messageSortTime = (msg) =>",
     "const compareMessagesDesc = (a, b) =>",
     # Includes the real pagination boundary, `let oldestMessageCursor`.
-    "const sortedLoadedMessages = () =>",
+    "const sortedLoadedMessages = computed(",
     "const messageWindowIsContiguous = ref(false)",
     "const messageIdKey = (msg) =>",
     "const messageCursor = (msg) =>",

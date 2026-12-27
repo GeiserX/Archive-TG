@@ -12117,7 +12117,7 @@
                     return (Number(b?.id) || 0) - (Number(a?.id) || 0)
                 }
 
-                const sortedLoadedMessages = () => [...messages.value].sort(compareMessagesDesc)
+                const sortedLoadedMessages = computed(() => [...messages.value].sort(compareMessagesDesc))
                 // Bumped by upsertMessages when an existing row's media changes in
                 // place: sortedMessages never reads media, so that merge is invisible
                 // to it — this counter is what lets the GIF watcher see a video that
@@ -17268,7 +17268,7 @@
                     // upsertMessages patch bindings without re-rendering the list.
                     // Contiguity here is whatever the producer that filled messages.value
                     // declared — false until one of them positively says otherwise.
-                    return { rows: sortedLoadedMessages(), contiguous: messageWindowIsContiguous.value }
+                    return { rows: sortedLoadedMessages.value, contiguous: messageWindowIsContiguous.value }
                 })
 
                 const sortedMessages = computed(() => messageView.value.rows)
@@ -17924,7 +17924,7 @@
                         // window for all missing jump rows, scoped to the same topic.
                         // Its contents are only evidence of existence, never new arrivals.
                         const latestIds = new Set(latestMessages.map(messageIdKey).filter(Boolean))
-                        const jumped = sortedLoadedMessages().slice(0, 50).filter(m =>
+                        const jumped = sortedLoadedMessages.value.slice(0, 50).filter(m =>
                             explicitJumpRows.has(m) && !latestIds.has(messageIdKey(m)))
                         const vanished = new Set()
                         if (jumped.length) {
@@ -17969,7 +17969,7 @@
                         // Find deleted messages - ONLY check messages that overlap with our fetch
                         // We fetched the latest 50/20 from server. Compare with our newest messages.
                         // Sort our messages by date descending to get the newest ones
-                        const sortedByDate = sortedLoadedMessages()
+                        const sortedByDate = sortedLoadedMessages.value
                         // Get our newest messages (same count as server returned)
                         const ourNewestMessages = sortedByDate.slice(0, latestMessages.length)
 
