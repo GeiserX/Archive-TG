@@ -42,6 +42,41 @@ def test_docker_removal_section_covers_data_env_and_images():
         assert img.group(1) in section, f"Removing section missing {img.group(1)}"
 
 
+def test_readme_demo_shows_cli_before_removing_volume():
+    text = README.read_text(encoding="utf-8")
+    m = re.search(r"^## Quick start\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert m, "Missing ## Quick start section"
+    section = m.group(1)
+    compose = COMPOSE.read_text(encoding="utf-8")
+    img = re.search(r"^\s*image:\s*(drumsergio/telegram-archive:\S+)", compose, re.M)
+    assert img, "Missing backup image in docker-compose.yml"
+    pinned = img.group(1)
+    cli_pos = section.find("--entrypoint archive-tg")
+    rm_pos = section.find('docker volume rm "$demo"')
+    assert cli_pos != -1, "Quick start missing --entrypoint archive-tg CLI example"
+    assert rm_pos != -1, 'Quick start missing docker volume rm "$demo"'
+    assert cli_pos < rm_pos, "--entrypoint archive-tg example must come before docker volume rm"
+    cli_slice = section[cli_pos:rm_pos]
+    assert pinned in cli_slice, f"CLI demo example missing pinned image tag {pinned}"
+    assert "stats" in cli_slice
+    assert "list-chats" in cli_slice
+    assert "same terminal" in section.lower() or "terminal that created it" in section.lower()
+
+
+def test_docker_removal_removes_every_env_file_used_on_page():
+    text = DOCKER_DOC.read_text(encoding="utf-8")
+    env_files = sorted(set(re.findall(r"--env-file\s+([^\s\\]+)", text)))
+    assert env_files, "Expected at least one --env-file on docker.md"
+    match = re.search(r"^## Removing the install\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert match, "Missing ## Removing the install section"
+    section = match.group(1)
+    rm_lines = [line for line in section.splitlines() if line.strip().startswith("rm -f ")]
+    assert rm_lines, "Missing rm -f line in ## Removing the install"
+    rm_line = rm_lines[0]
+    for env_file in env_files:
+        assert env_file in rm_line, f"{env_file} is used with --env-file on docker.md but missing from: {rm_line}"
+
+
 def test_no_text_names_an_image_that_does_not_exist():
     """The program is archive-tg, but no image has that name."""
     wrong = re.compile(r"(?:drumsergio/)archive-tg|archive-tg(?:-viewer)?`? image|archive-tg(?:-viewer)", re.IGNORECASE)
