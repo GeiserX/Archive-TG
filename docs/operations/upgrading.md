@@ -106,7 +106,9 @@ While it runs, 10.0 locks its own session store in the folder `SESSION_DIR/<name
 
 **Run exactly one 10.0 installation per archive.** Never point a second 10.0 backup, such as a rehearsal copy, at the same database or session folder. A [second viewer](../viewer/access.md#a-second-viewer) on the same archive works, but a viewer start then clears the stored push subscriptions. Browsers subscribe again when the app is opened.
 
-1. Record your image tags, mounts, permissions, restart policies, sync positions and sample search results. Record the 9.x archive's schema revision, status and counts. The `run --rm --no-deps` form works whether the 9.x backup is running, stopped or crash-looping:
+1. Disable scheduled jobs and restarts. Stop every viewer, listener and writer. Leave PostgreSQL running for the dump.
+2. [Take a backup](backup-and-restore.md#take-a-backup) in a private, empty location. Include `./data/backups`, the entire `./data/session` folder (`.session`, `.session.authenticated` and `.session.bak`), `.env`, `telegram.env` if present, secret files and `docker-compose.yml`. Include separate mounts. Copy SQLite with its sidecars or dump PostgreSQL. Keep applications stopped.
+3. Record your image tags, mounts, permissions, restart policies, sync positions and sample search results. Record the 9.x archive's schema revision, status and counts. These commands start 9.x, which first migrates an older archive to the latest 9.x revision, so taking the backup first keeps the old revision in your copy. The `run --rm --no-deps` form works whether the 9.x backup is running, stopped or crash-looping:
 
     ```bash
     docker compose run --rm --no-deps telegram-backup alembic current
@@ -114,8 +116,6 @@ While it runs, 10.0 locks its own session store in the folder `SESSION_DIR/<name
     docker compose run --rm --no-deps telegram-backup python -m telegram_archive stats
     ```
 
-2. Disable scheduled jobs and restarts. Stop every viewer, listener and writer. Leave PostgreSQL running for the dump.
-3. [Take a backup](backup-and-restore.md#take-a-backup) in a private, empty location. Include `./data/backups`, the entire `./data/session` folder (`.session`, `.session.authenticated` and `.session.bak`), `.env`, `telegram.env` if present, secret files and `docker-compose.yml`. Include separate mounts. Copy SQLite with its sidecars or dump PostgreSQL. Keep applications stopped.
 4. Verify the saved files, media links and database against your record. Test the restore in isolation. Keep this snapshot untouched.
 
 #### 2. Choose where to run 10.0 { #copy-100 }
