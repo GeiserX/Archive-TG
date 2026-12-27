@@ -54,7 +54,7 @@ Account 1 follows the same chain as single-account mode, so an existing install 
 
 2. In `.env`, copy the three `TELEGRAM_*` values to `TG_ACCOUNT_1_*`. Do not set `TG_ACCOUNT_1_SESSION_NAME`. If you had set `SESSION_NAME`, keep it. The backup then reuses the existing session file.
 
-    You can delete the three old `TELEGRAM_*` lines. If you kept the 9.x Compose file, leave them in `.env`. Without them, that file warns that `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` and `TELEGRAM_PHONE` are not set. You can ignore the warnings, because indexed mode uses these variables for no account.
+    You can delete the three old `TELEGRAM_*` lines. If you kept the 9.x Compose file, leave them in `.env`. Without them, that file warns that `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` and `TELEGRAM_PHONE` are not set. You can ignore the warnings, because 10.0 uses these variables for no account in indexed mode. A 9.x backup still needs them: without `TELEGRAM_PHONE` it stops with `No phone number or bot token provided.` Keep all three while you run `:9` or may go back to it.
 
 3. Add the `TG_ACCOUNT_2_*` variables.
 
@@ -166,7 +166,7 @@ A small label with the account name, called an account tag, appears on chat rows
 
 - Imports from Telegram Desktop always land in the first account row, the one the account at index 1 claimed on its first login. Renumbering accounts later does not change that.
 - `backfill-topics` sets `CHAT_IDS` to the chat you name. For an account with `TG_ACCOUNT_<N>_CHAT_IDS`, the command uses that list instead.
-- `scripts/auth_noninteractive.py` logs in one account from `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE` and `SESSION_NAME`, and ignores `TG_ACCOUNT_<N>_*`. To log in account N with it, pass that account's values in those variables and its session name in `SESSION_NAME`. It does not check the phone number.
+- On 9.x, `scripts/auth_noninteractive.py` logs in one account from `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE` and `SESSION_NAME`, and ignores `TG_ACCOUNT_<N>_*`. To log in account N with it, pass that account's values in those variables and its session name in `SESSION_NAME`. It does not check the phone number.
 - To combine two existing archives that hold different Telegram accounts, use the `merge` command. See [Merge two archives](../operations/maintenance.md#merge-two-archives).
 
 See [Import and maintenance tasks](../operations/maintenance.md) for imports and `backfill-topics`, and [Upgrading](../operations/upgrading.md) for moving from 7.x.

@@ -7,7 +7,6 @@
   <a href="https://github.com/GeiserX/Archive-TG/actions/workflows/rust.yml"><img src="https://img.shields.io/github/actions/workflow/status/GeiserX/Archive-TG/rust.yml?style=flat-square&label=tests" alt="Tests"></a>
   <a href="https://github.com/GeiserX/Archive-TG/blob/main/LICENSE"><img src="https://img.shields.io/github/license/GeiserX/Archive-TG?style=flat-square" alt="License"></a>
   <a href="https://hub.docker.com/r/drumsergio/telegram-archive"><img src="https://img.shields.io/docker/pulls/drumsergio/telegram-archive?style=flat-square&logo=docker" alt="Docker Pulls"></a>
-  <a href="https://codecov.io/gh/GeiserX/Archive-TG"><img src="https://codecov.io/gh/GeiserX/Archive-TG/graph/badge.svg" alt="Coverage"></a>
   <a href="https://owndata.club/projects/telegram-archive/"><img src="https://owndata.club/assets/badge/member.svg" alt="Member of OwnDataClub"></a>
 </p>
 
@@ -22,6 +21,16 @@ In 10.0 the backup and viewer share one native Rust program. Run `archive-tg sch
 With pip, install `telegram-archive`. To upgrade 9.x in place, run `python -m pip install -U "telegram-archive<11"`. The PyPI package `archive-tg` has no files of its own: it installs the same version of `telegram-archive`.
 
 To stay on Python 9.x, pin both images to `:9` (see the [9.x README](https://github.com/GeiserX/Telegram-Archive/blob/v9.16.2/README.md) and [9.x Compose file](https://github.com/GeiserX/Telegram-Archive/blob/v9.16.2/docker-compose.yml)). Read [Upgrading to 10.0](https://geiserx.github.io/Archive-TG/operations/upgrading/#upgrading-to-100) before switching.
+
+## Android testers wanted
+
+**We need your help.** If you find Archive TG useful, please join the Google Play test of [its Android app](https://github.com/GeiserX/Archive-TG-Android). Google only lets us publish it after 12 people have been in the test for 14 days in a row.
+
+1. Join the [testers group](https://groups.google.com/g/geiserx-android-testers) with the Google account you use in the Play Store.
+2. Open the [test page](https://play.google.com/apps/testing/io.github.geiserx.tgarchive) with the same account and tap **Become a tester**.
+3. Tap **download it on Google Play**, install the app, and keep it installed until the test ends.
+
+More details and help: [issue #1137](https://github.com/GeiserX/Archive-TG/issues/1137).
 
 ## Features
 
@@ -43,14 +52,14 @@ Try the viewer with generated chats and media before connecting an account. Both
 ```bash
 demo=$(docker volume create)
 docker run --rm --network none --read-only --tmpfs /tmp -v "$demo:/data" --entrypoint generate-dummy-db \
-  drumsergio/telegram-archive:10.0.0 --data-dir /data
+  drumsergio/telegram-archive:10.0.1 --data-dir /data
 docker run --rm --read-only --tmpfs /tmp -p 127.0.0.1:8000:8000 -v "$demo:/data" \
-  -e ALLOW_ANONYMOUS_VIEWER=true drumsergio/telegram-archive-viewer:10.0.0
+  -e ALLOW_ANONYMOUS_VIEWER=true drumsergio/telegram-archive-viewer:10.0.1
 ```
 
 Open [the demo](http://127.0.0.1:8000). Anonymous access is for this disposable volume only. Stop the viewer with Ctrl+C, then remove the demo with `docker volume rm "$demo"`.
 
-For your own archive you need Docker Compose, and an `api_id` and `api_hash` for your account from [my.telegram.org/apps](https://my.telegram.org/apps). [Configure the two services](https://geiserx.github.io/Archive-TG/getting-started/docker/#rust-services) with separate settings and pin both images to `10.0.0`. Each account owner approves the Telegram login. Run one backup and check its result before starting the scheduler. [Run with Docker](https://geiserx.github.io/Archive-TG/getting-started/docker/) has every step, and [Run on Unraid](https://geiserx.github.io/Archive-TG/getting-started/unraid/) covers Unraid.
+For your own archive you need Docker Compose, and an `api_id` and `api_hash` for your account from [my.telegram.org/apps](https://my.telegram.org/apps). [Configure the two services](https://geiserx.github.io/Archive-TG/getting-started/docker/#rust-services) with separate settings and pin both images to `10.0.1`. Each account owner approves the Telegram login. Run one backup and check its result before starting the scheduler. [Run with Docker](https://geiserx.github.io/Archive-TG/getting-started/docker/) has every step, and [Run on Unraid](https://geiserx.github.io/Archive-TG/getting-started/unraid/) covers Unraid.
 
 ## Documentation
 

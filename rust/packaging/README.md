@@ -2,8 +2,7 @@
 
 Install `telegram-archive` from PyPI. The native wheel provides
 `archive-tg`, `telegram-archive` and `python -m telegram_archive`. Both
-commands invoke `telegram_archive._binary:main`. The Python project at
-the repository root is for comparison and rollback tests.
+commands invoke `telegram_archive._binary:main`.
 
 The PyPI package `archive-tg` is one `py3-none-any` wheel. It holds only its
 metadata and the license, and depends on the same version of
@@ -15,7 +14,7 @@ remove either package.
 | Path | Purpose |
 | --- | --- |
 | `telegram_archive/_bin/telegram-archive[.exe]` | The program, built for one platform. Static on Linux. |
-| `telegram_archive/web/templates/`, `web/static/` | The viewer page and assets, copied from `telegram_archive/web/`. |
+| `telegram_archive/web/templates/`, `web/static/` | The viewer page and assets, copied from `web/`. |
 | `telegram_archive/__init__.py` | `__version__`, `run_backup()`, `LOGIN_DOCS_URL`, `UPGRADE_URL`. |
 | `telegram_archive/_binary.py` | Both console scripts and `python -m telegram_archive`. |
 | `config.py`, `telegram_backup.py`, `web/main.py` | Raise `ImportError` with the upgrade link. |
@@ -77,3 +76,13 @@ The Linux upgrade job installs the published 9.14.2 package, then installs
 each candidate package over it. It also installs each one in an empty
 environment. The stable release workflow requires those jobs. It then uploads
 `telegram-archive` first and `archive-tg` second through Trusted Publishing.
+
+## Release downloads
+
+`release_archives.py build vX.Y.Z --out DIR dist/*.whl` checks the full set of
+wheels and packs each program for the GitHub Release page: `linux-amd64`,
+`linux-arm64`, `macos-amd64` and `macos-arm64` as `.tar.gz`, `windows-amd64` as
+`.zip`, and `checksums.txt`. It compiles nothing. Each archive keeps `_bin/`
+beside `web/`, because the program finds the viewer page only in that layout.
+`release_archives.py smoke ARCHIVE` unpacks one, migrates a temporary archive
+and opens the viewer.

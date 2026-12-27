@@ -1,7 +1,7 @@
 # Run on Unraid
 
 !!! warning "Existing installations"
-    `latest` stays on 9.x at first and moves to 10.x later. To choose the moment yourself, replace it with `drumsergio/telegram-archive:9` and `drumsergio/telegram-archive-viewer:9` in **Repository**. Switch both to `:10` only when you are ready to [upgrade](#upgrade-and-rollback). Skip the new login below if you have a working 9.x session.
+    The templates install the `:9` images. An older install can still have `latest` in **Repository**. `latest` is now 10.x, so its next update installs 10.x. To stay on 9.x until you are ready, replace it with `drumsergio/telegram-archive:9` and `drumsergio/telegram-archive-viewer:9`. Switch both to `:10` only when you are ready to [upgrade](#upgrade-and-rollback). Skip the new login below if you have a working 9.x session.
 
 Unraid installs both images from **Community Applications**: `Archive-TG` is the archiver, `Archive-TG Viewer` is the web interface. They are separate containers that share one folder on disk.
 
@@ -70,7 +70,7 @@ Install `Archive-TG Viewer` and point **Backups** at the same `/mnt/user/appdata
 Keep the archiver and every viewer stopped. Run the following commands in the Unraid terminal for the default SQLite layout. For another layout, match the viewer template’s database mounts, network and settings. Pass custom database variables in a private file with `--env-file PATH` before the image name. For PostgreSQL, keep the database server running.
 
 ```sh
-curl -fsSLo prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.0/scripts/prepare_viewer_rollback.py
+curl -fsSLo prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.1/scripts/prepare_viewer_rollback.py
 docker run --rm -i --entrypoint python \
   -v /mnt/user/appdata/telegram-archive/backups:/data/backups \
   drumsergio/telegram-archive-viewer:9.16.2 - --revoke-all < prepare_viewer_rollback.py
