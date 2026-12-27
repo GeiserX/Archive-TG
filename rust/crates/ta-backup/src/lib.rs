@@ -83,7 +83,7 @@ pub enum Error {
 /// (telegram_backup.py:1272), then the login page it names
 /// (telegram_archive/__init__.py:25).
 pub const SIGN_IN: &str = "Session not authorized. Please run authentication setup. \
-    https://geiserx.github.io/Telegram-Archive/getting-started/telegram-login/";
+    https://geiserx.github.io/Archive-TG/getting-started/telegram-login/";
 
 impl Error {
     /// A stop and a rejected session. As in 9.x, any other error costs only

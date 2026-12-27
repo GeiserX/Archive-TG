@@ -1387,9 +1387,7 @@ fn an_auth_failure_reads_as_9x_sign_in_message() {
             "{shown}"
         );
         assert!(
-            shown.ends_with(
-                "https://geiserx.github.io/Telegram-Archive/getting-started/telegram-login/"
-            ),
+            shown.ends_with("https://geiserx.github.io/Archive-TG/getting-started/telegram-login/"),
             "{shown}"
         );
     }
