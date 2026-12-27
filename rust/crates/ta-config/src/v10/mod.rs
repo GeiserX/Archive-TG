@@ -60,6 +60,9 @@ fn compose_names(input: &mut Values, report: &mut Report) {
             .get(&second)
             .is_none_or(|s| s != "environment")
         {
+            report.warnings.push(format!(
+                "{second} in a settings file is ignored. Use {name}."
+            ));
             continue;
         }
         if !blank(input.get(&format!("{name}_FILE"))) {

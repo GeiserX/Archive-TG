@@ -1564,10 +1564,15 @@ fn a_compose_name_counts_only_in_the_process_environment() {
     assert!(!loaded.report.values.contains_key("TELEGRAM_API_HASH"));
     assert!(loaded.report.notices.is_empty());
     assert!(loaded.report.rollback.is_empty());
+    assert_eq!(
+        loaded.report.warnings,
+        ["COMPOSE_TELEGRAM_API_HASH in a settings file is ignored. Use TELEGRAM_API_HASH."]
+    );
     // Control: the same name in the process environment counts.
     let process = [("COMPOSE_TELEGRAM_API_HASH".into(), "own-canary".into())];
     let loaded = Loaded::read(Role::Backup, process.into(), Some(&path), true);
     assert_eq!(loaded.report.values["TELEGRAM_API_HASH"], "own-canary");
+    assert!(loaded.report.warnings.is_empty());
     assert_eq!(loaded.report.notices.len(), 1);
 }
 
