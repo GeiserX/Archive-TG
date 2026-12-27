@@ -111,7 +111,7 @@ fn main() -> ExitCode {
             let warning = match ta_db::Database::configured_backup_matches(config) {
                 Ok(Some(true)) => None,
                 Ok(Some(false)) => Some(
-                    "Viewer and backup database locations or revisions differ. Check DATABASE_URL, DB_TYPE and the archive mount.",
+                    "Viewer and backup database locations or revisions differ. Check DATABASE_URL, DB_TYPE and the archive mount.".to_owned(),
                 ),
                 Ok(None) if ta_db::Database::configured_postgres_agrees(config) => {
                     loaded.report.notices.push(
@@ -119,12 +119,23 @@ fn main() -> ExitCode {
                     );
                     None
                 }
-                _ => Some(
-                    "The backup database location could not be verified. Check the archive mount and start the backup first.",
-                ),
+                _ => {
+                    let mut warning = "The backup database location could not be verified. Check the archive mount and start the backup first.".to_owned();
+                    // Only a file is named. A database URL can hold a password.
+                    let set = |key| config.database_option(key).unwrap_or_default();
+                    if set("DATABASE_URL").is_empty()
+                        && !set("DB_TYPE").to_ascii_lowercase().starts_with("postgres")
+                    {
+                        warning += &format!(
+                            " The viewer looks for {}.",
+                            config.database_path.display()
+                        );
+                    }
+                    Some(warning)
+                }
             };
             if let Some(warning) = warning {
-                loaded.report.warnings.push(warning.into());
+                loaded.report.warnings.push(warning);
             }
         }
         if role == Role::Backup

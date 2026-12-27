@@ -37,9 +37,7 @@ const t = (key) => key;
 
 def _export_query(from_day: str, to_day: str, zone: str = "Europe/Madrid") -> dict:
     """The from and to of the request ``runExport`` sends for two picked days."""
-    run_export = _extract_const_arrow_function(
-        INDEX_HTML.read_text(encoding="utf-8"), "runExport", asynchronous=True
-    )
+    run_export = _extract_const_arrow_function(INDEX_HTML.read_text(encoding="utf-8"), "runExport", asynchronous=True)
     return _node_in_zone(
         f"""
 const selectedChat = ref({{ ref: 'room' }}), viewerTimezone = ref({json.dumps(zone)});

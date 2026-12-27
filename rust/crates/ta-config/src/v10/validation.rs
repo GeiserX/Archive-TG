@@ -489,7 +489,7 @@ impl Report {
                         .join("telegram_backup.db")
                     });
                 if !file.is_file() {
-                    self.warnings.push("Viewer SQLite file not found. Check the backup database location and the archive mount.".into());
+                    self.warnings.push(format!("Viewer SQLite file not found. Check the backup database location and the archive mount. The viewer looks for {}.", file.display()));
                 }
             }
             let get = |key: &str| self.values.get(key).map_or("", String::as_str);

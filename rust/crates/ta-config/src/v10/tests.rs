@@ -1324,6 +1324,28 @@ fn viewer_ignores_empty_session_dir_and_warns_on_non_empty() {
 }
 
 #[test]
+fn a_missing_viewer_database_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let backups = dir.path().join("no-such-mount");
+    let picked = dir.path().join("picked.db");
+    for (key, value, file) in [
+        ("BACKUP_PATH", &backups, &backups.join("telegram_backup.db")),
+        ("DB_PATH", &picked, &picked),
+    ] {
+        let warnings = read(Role::Viewer, &[(key, value.to_str().unwrap())])
+            .report
+            .warnings;
+        let named = format!("The viewer looks for {}.", file.display());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("Viewer SQLite file not found.") && w.ends_with(&named)),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
 fn padded_db_type_is_rejected_without_trimming() {
     let loaded = read(Role::Backup, &[("DB_TYPE", " postgresql")]);
     assert!(
