@@ -1721,3 +1721,32 @@ fn the_probe_reads_the_auth_switch_without_opening_credential_files() {
             .is_none()
     );
 }
+
+#[test]
+fn viewer_checks_the_normalized_database_path_after_alias_translation() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("absent/..");
+    let file = nested.join("chosen.db");
+    let keys = [
+        ("DATABASE_PATH", file.to_str().unwrap()),
+        ("DATABASE_DIR", nested.to_str().unwrap()),
+        ("DB_PATH", file.to_str().unwrap()),
+        ("BACKUP_PATH", nested.to_str().unwrap()),
+    ];
+    for start in 0..keys.len() {
+        let loaded = read(Role::Viewer, &keys[start..]);
+        let path = &loaded.config().unwrap().database_path;
+        let warning = format!("The viewer looks for {}.", path.display());
+        assert!(loaded.report.warnings.iter().any(|w| w.ends_with(&warning)));
+        std::fs::write(path, []).unwrap();
+        let loaded = read(Role::Viewer, &keys[start..]);
+        assert!(
+            !loaded
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("Viewer SQLite file not found."))
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}

@@ -240,10 +240,12 @@ def _lightbox_picture() -> str:
 def test_the_media_viewer_says_why_a_picture_does_not_show(status: int, words: str) -> None:
     has = "const failLightboxImage = " in HTML
     parts = [_extract_const_arrow_function(HTML, "failLightboxImage", asynchronous=True)] if has else []
+    parts.append(_extract_const_arrow_function(HTML, "lightboxPrev", asynchronous=False))
+    parts.append(_extract_const_arrow_function(HTML, "lightboxNext", asynchronous=True))
     _run(
         FAILED_STUBS
         + f"answer = async () => ({{ status: {status}, ok: {status} === 206 }});\n"
-        + "const lightboxMedia = Vue.ref(photo('/media/r1/5_photo')), lightboxFailed = Vue.ref('');\n"
+        + "let lightboxSelectionSeq = 0; const lightboxMedia = Vue.ref(photo('/media/r1/5_photo')), lightboxFailed = Vue.ref('');\n"
         + "\n".join(parts)
         + f"""
         const known = {{ lightboxMedia, lightboxFailed, getMediaUrl, t, isLightboxImage: () => true, lightboxImageStyle: null, lightboxImage: null }};
@@ -266,6 +268,15 @@ def test_the_media_viewer_says_why_a_picture_does_not_show(status: int, words: s
         await Vue.nextTick();
         assert.equal(text(), '');
         assert.ok(picture());
+        const reopened = lightboxMedia.value;
+        const pending = failLightboxImage(reopened);
+        const lightboxList = Vue.ref([shown, reopened]), lightboxIndex = Vue.ref(1);
+        const resetLightboxZoom = () => {{}};
+        lightboxPrev();
+        await lightboxNext();
+        assert.equal(lightboxMedia.value, reopened);
+        await pending;
+        assert.equal(lightboxFailed.value, '', 'a previous selection failed the reopened photo');
         """,
         _VUE_RUNTIME,
     )

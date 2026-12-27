@@ -47,6 +47,7 @@ const makeVideo = (controls = true) => Object.assign(element('video', controls ?
     requestFullscreen: async function () { document.fullscreenElement = this; },
 });
 const video = makeVideo();
+let lightboxSelectionSeq = 0;
 const lightboxOpen = ref(false);
 const lightboxZoom = ref(1);
 const lightboxCanZoom = ref(false);

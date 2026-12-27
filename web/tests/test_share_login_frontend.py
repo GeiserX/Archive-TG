@@ -63,6 +63,7 @@ const ref = (value) => ({ value })
 const isAuthenticated = ref(false)
 const authRequired = ref(true)
 const loginError = ref('')
+let authChecked = true
 let waitingLinkToken = null
 let exchangingLink = false
 const CLEANED = []

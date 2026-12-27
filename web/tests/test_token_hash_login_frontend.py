@@ -19,6 +19,9 @@ const assert = require('node:assert/strict');
 const console = { error: () => {}, log: () => {}, warn: () => {} };
 const ref = (value) => ({ value });
 let MOUNT = null;
+let authChecked = false;
+let finishCheck;
+let check = Promise.resolve();
 const onMounted = (fn) => { MOUNT = fn; };
 const navigator = {};
 let notificationClickReady = false;
@@ -51,6 +54,7 @@ const takeSessionEndedNotice = () => false;
 const POSTS = [];
 let SIGNED_IN = false, AUTH_REQUIRED = true;
 const fetch = async (url, options = {}) => {
+    if (url === '/api/auth/check') await check;
     if (url === '/api/auth/check') return { ok: true, json: async () => ({ authenticated: SIGNED_IN, auth_required: AUTH_REQUIRED, role: SIGNED_IN ? 'viewer' : '' }) };
     if (url === '/auth/token') {
         POSTS.push(JSON.parse(options.body).token);
@@ -293,6 +297,27 @@ def test_a_link_that_replaces_a_password_session_gets_its_own_socket() -> None:
             assert.equal(COOKIE, 'linkA');
             assert.deepEqual(openSockets(), ['linkA'], 'the page kept the socket of the replaced session');
             assert.equal(currentUsername.value, 'linkA');
+            """
+        )
+    )
+
+
+@pytest.mark.parametrize("state", ["", "SIGNED_IN = true", "AUTH_REQUIRED = false"])
+def test_link_arrives_during_initial_auth_check(state: str) -> None:
+    _run_node(
+        _program(
+            f"""
+            {state};
+            check = new Promise(resolve => {{ finishCheck = resolve; }});
+            const mounting = MOUNT();
+            window.location.hash = '#token={TOKEN}';
+            await fire('hashchange');
+            assert.deepEqual(POSTS, []);
+            assert.equal(window.location.hash, '');
+            finishCheck();
+            await mounting;
+            assert.deepEqual(POSTS, SIGNED_IN || !AUTH_REQUIRED ? [] : ['{TOKEN}']);
+            assert.equal(window.location.hash, '');
             """
         )
     )

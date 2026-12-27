@@ -40,6 +40,7 @@ def _export_query(from_day: str, to_day: str, zone: str = "Europe/Madrid") -> di
     run_export = _extract_const_arrow_function(INDEX_HTML.read_text(encoding="utf-8"), "runExport", asynchronous=True)
     return _node_in_zone(
         f"""
+let viewerTimezoneLoaded = true;
 const selectedChat = ref({{ ref: 'room' }}), viewerTimezone = ref({json.dumps(zone)});
 const exportBusy = ref(false), exportRangeInvalid = ref(false), exportSizeInvalid = ref(false);
 const exportFormat = ref('json'), exportError = ref(''), isAuthenticated = ref(true);
@@ -112,3 +113,35 @@ const currentLocale = ref('en'), bcp47For = (code) => code;
 console.log(JSON.stringify(formatDayValue('2026-03-01')));
 """
         assert _node_in_zone(script, zone) == "Mar 1, 2026"
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_bounded_export_retries_stats_before_using_the_viewer_timezone(available: bool):
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    result = _node_in_zone(
+        f"""
+let viewerTimezoneLoaded = false;
+const viewerTimezone = ref('Europe/Madrid'), selectedChat = ref({{ref: 'room'}});
+const statsData = ref(null), showStatsUI = ref(false), lastBackupTime = ref(null);
+const lastBackupTimeSource = ref(''), listenerActive = ref(false);
+const exportBusy = ref(false), exportRangeInvalid = ref(false), exportSizeInvalid = ref(false);
+const exportFormat = ref('json'), exportError = ref(''), isAuthenticated = ref(true);
+const exportFromDate = ref('2026-01-01'), exportToDate = ref('');
+const urls = [];
+const fetch = async url => {{
+    urls.push(url);
+    return {{ok: url === '/api/stats' && {json.dumps(available)}, status: 503, json: async () => ({{timezone: 'Asia/Tokyo'}})}};
+}};
+{_extract_const_arrow_function(html, "loadStats", asynchronous=True)}
+{_extract_const_arrow_function(html, "runExport", asynchronous=True)}
+runExport().then(() => console.log(JSON.stringify([urls, exportError.value, exportBusy.value])));
+""",
+        "America/New_York",
+    )
+    urls, error, busy = result
+    assert urls[0] == "/api/stats"
+    assert not busy
+    if available:
+        assert urls[1] == "/api/chats/room/export?from=2025-12-31T15%3A00%3A00.000Z"
+    else:
+        assert len(urls) == 1 and error

@@ -37,6 +37,7 @@ const showToast = () => {};
 const lightboxList = ref([]);
 const lightboxIndex = ref(0);
 const lightboxMedia = ref(null);
+let lightboxSelectionSeq = 0;
 const lightboxOpen = ref(false);
 const lightboxTotal = ref(0);
 const mediaMessages = ref([]);

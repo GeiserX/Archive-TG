@@ -272,6 +272,9 @@ def test_upgrading_step1_backs_up_before_recording_9x_state():
     assert record_pos != -1, "Missing alembic current in #record-100"
     assert backup_pos < record_pos, "Take a backup must come before alembic current so the copy keeps the old revision"
     assert "9.x" in section and "migrat" in section.lower()
+    assert "live database" in section and "snapshot keeps its original revision" in section
+    revoke = text.split("#### Revoke viewer logins", 1)[1].split("--revoke-all", 1)[0]
+    assert "restored copy" in revoke and "revision 044" in revoke and "untouched backup" in revoke
 
 
 def test_backup_and_restore_names_database_identity_marker():

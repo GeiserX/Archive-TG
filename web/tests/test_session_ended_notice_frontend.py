@@ -49,6 +49,7 @@ let pendingNotificationClick = null;
 const openNotificationTarget = async () => {};
 const authRequired = ref(false), oidcEnabled = ref(false), noDownload = ref(false);
 const userRole = ref(''), currentUsername = ref(''), loginError = ref('');
+let authChecked = false;
 const authCheckFailed = ref(false), loadingAuth = ref(true), checkingSession = ref(true);
 const showAdminPanel = ref(true), adminSessionsError = ref(''), adminSessionsMessage = ref('');
 let live = false;

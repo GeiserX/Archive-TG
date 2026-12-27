@@ -706,6 +706,7 @@ const userRole = ref('')
 const currentUsername = ref('')
 const noDownload = ref(false)
 const loginError = ref('')
+let authChecked = false;
 const authCheckFailed = ref(false)
 const loadingAuth = ref(true)
 const checkingSession = ref(true)

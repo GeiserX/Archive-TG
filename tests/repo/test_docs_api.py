@@ -161,7 +161,8 @@ def test_api_chats_row_states_archived_default():
     assert chats_row
     row = chats_row[0].lower()
     assert "archived=true" in row
-    assert "default" in row and ("left out" in row or "omitted" in row or "excludes" in row)
+    assert "archived=false" in row
+    assert "includes both archived and unarchived chats by default" in row
 
 
 def test_api_stats_routes_specify_downloaded_media():
@@ -169,6 +170,8 @@ def test_api_stats_routes_specify_downloaded_media():
     stats_m = re.search(r"`GET /api/stats` answers(.*?)(?=`GET /api/status`)", text, re.S)
     assert stats_m, "Missing GET /api/stats description"
     assert "downloaded" in stats_m.group(1).lower()
+    assert "five minutes" in stats_m.group(1) and "256" in stats_m.group(1)
+    assert "caps the reported size at the archive total" in stats_m.group(1)
     assert "on disk" in stats_m.group(1).lower() and "SQLite" in stats_m.group(1)
     chat_stats_row = [line for line in text.splitlines() if line.startswith("| `GET /api/chats/{chat_ref}/stats` |")]
     assert chat_stats_row

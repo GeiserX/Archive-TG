@@ -108,7 +108,7 @@ While it runs, 10.0 locks its own session store in the folder `SESSION_DIR/<name
 
 1. Disable scheduled jobs and restarts. Stop every viewer, listener and writer. Leave PostgreSQL running for the dump.
 2. [Take a backup](backup-and-restore.md#take-a-backup) in a private, empty location. Include `./data/backups`, the entire `./data/session` folder (`.session`, `.session.authenticated` and `.session.bak`), `.env`, `telegram.env` if present, secret files and `docker-compose.yml`. Include separate mounts. Copy SQLite with its sidecars or dump PostgreSQL. Keep applications stopped.
-3. Record your image tags, mounts, permissions, restart policies, sync positions and sample search results. Record the 9.x archive's schema revision, status and counts. These commands start 9.x, which first migrates an older archive to the latest 9.x revision, so taking the backup first keeps the old revision in your copy. The `run --rm --no-deps` form works whether the 9.x backup is running, stopped or crash-looping:
+3. Record your image tags, mounts, permissions, restart policies, sync positions and sample search results. These commands start 9.x and migrate the live database to the latest 9.x revision. Record the revision, status and counts after migration. The `run --rm --no-deps` form works whether the 9.x backup is running, stopped or crash-looping:
 
     ```bash
     docker compose run --rm --no-deps telegram-backup alembic current
@@ -116,7 +116,7 @@ While it runs, 10.0 locks its own session store in the folder `SESSION_DIR/<name
     docker compose run --rm --no-deps telegram-backup python -m telegram_archive stats
     ```
 
-4. Verify the saved files, media links and database against your record. Test the restore in isolation. Keep this snapshot untouched.
+4. Test the restore in isolation. Check the saved files, media links and counts against your record. The snapshot keeps its original revision, which can be older than the revision recorded in step 3. Keep this snapshot untouched.
 
 #### 2. Choose where to run 10.0 { #copy-100 }
 
@@ -288,6 +288,8 @@ Check the Telegram login before you start 9.x:
 - **Keep a revision 044 database written by 10.0.** Rolling back signs everyone out of the viewer. Never start a 9.x viewer directly on this database. For bundled PostgreSQL, start only the database with `docker compose up -d --wait postgres` first.
 
 #### Revoke viewer logins
+
+The helper requires revision 044. If your snapshot predates 044, use 9.x to migrate the restored copy to revision 044 before you revoke sessions. Never migrate the untouched backup.
 
 Pin the restored viewer image to the exact 9.x release you ran before, 9.14.2 or later, for example `9.16.3` or `v9.16.3`. The script refuses an older release and a tag that can move, such as `9`, `9.16` or `latest`. A digest after the tag is fine, for example `9.16.3@sha256:<digest>`. A digest without such a tag is refused. In the restored project directory, download both helpers into the same folder. Stop if either download fails.
 
