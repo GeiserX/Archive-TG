@@ -501,6 +501,7 @@ impl<'a> Listener<'a> {
         let pg = self.db.is_postgres();
         let mut row = msg.snapshot(peers, self.owner);
         clean::json(pg, &mut row);
+        self.fit(&mut row).await?;
         if !service
             && cfg.listen_reactions
             && let Some(counts) = msg.reactions()
@@ -534,25 +535,20 @@ impl<'a> Listener<'a> {
             }
         }
         let replacing = own.as_deref().unwrap_or(&self.replacing);
-        let mut lost = None;
+        let mut lost: Option<Vec<store::Lost>> = None;
         let (outcome, storage, stored) = loop {
             let media = file.as_ref().map(|f| (f, replacing));
-            let how = (edit, cut.as_ref(), lost.is_some());
+            let first = lost.is_none();
+            let how = (edit, cut.as_ref(), lost.as_mut());
             match self.save(client, &msg, peers, &row, how, media).await {
-                // The message is worth more than its file row and the names in it.
-                Err(error) if lost.is_none() && error.refused().is_some() => {
-                    lost = error.refused().map(str::to_owned);
-                    file = None;
-                }
+                // Again, with each detail on its own: only the refused one is lost.
+                Err(error) if first && error.refused().is_some() => lost = Some(vec![]),
                 result => break result?,
             }
         };
-        if let Some(code) = lost {
-            ta_say::say!(
-                Warn,
-                "listener",
-                "The database refused a detail ({code}). Retried message {id} without the attachment or sender and chat profiles."
-            );
+        for (what, code) in lost.into_iter().flatten() {
+            set_aside("telegram_archive.listener", what, id, &code);
+            self.stats.errors += 1;
         }
         if let Some(name) = stored.as_ref().and_then(|s| s.sender_name.as_ref()) {
             row["sender_name"] = json!(name);
@@ -788,6 +784,7 @@ impl<'a> Listener<'a> {
             m.snapshot(&Peers::new(&[], &[]), self.owner)
         });
         clean::json(self.db.is_postgres(), &mut row);
+        self.fit(&mut row).await?;
         let mut filled = self.fill_text(message, cut, msg, &row).await;
         let refused = filled.as_ref().err().and_then(Error::refused);
         let refused = refused.map(str::to_owned);
@@ -1087,6 +1084,14 @@ impl<'a> Listener<'a> {
         for entry in pending {
             let result = self.flush(client, std::iter::once(entry)).await;
             self.unless_refused(result, "reaction", entry.0.1)?;
+        }
+        Ok(())
+    }
+
+    /// Cut a text that PostgreSQL would refuse as too big, before anything reads it.
+    async fn fit(&self, row: &mut Value) -> Result<()> {
+        if let (Database::Postgres(pool), Value::String(text)) = (&self.db, &mut row["text"]) {
+            clean::fit_first(pool, text).await?;
         }
         Ok(())
     }

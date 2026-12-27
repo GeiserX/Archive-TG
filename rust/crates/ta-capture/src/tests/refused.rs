@@ -115,10 +115,8 @@ async fn sweep(db: &Database, case: &'static str, through: i32) {
 }
 
 async fn every_value(db: &Database, case: &'static str) {
-    let aside = case == "text_huge" && db.is_postgres();
-    let all = |n: i32, aside: bool| {
+    let all = |n: i32| {
         (1..=n)
-            .filter(|id| !aside || *id != 3)
             .map(|id| id.to_string())
             .collect::<Vec<_>>()
             .join(",")
@@ -128,7 +126,7 @@ async fn every_value(db: &Database, case: &'static str) {
         for chat in [CHAT, OTHER] {
             assert_eq!(
                 ids(db, "messages", "id", chat).await,
-                all(through, aside && chat == CHAT),
+                all(through),
                 "{case}"
             );
             assert_eq!(

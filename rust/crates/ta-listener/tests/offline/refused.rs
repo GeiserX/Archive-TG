@@ -134,10 +134,7 @@ async fn each_case(db: &Database, case: &str) {
     feed.0.queue.extend([one(BAD, 5, ""), one(GOOD, 3, "")]);
     start(db, &mut feed).await;
     assert_eq!(feed.0.queue.len(), 0, "{case}: the second start stopped");
-    // Too big to search: the message is set aside.
-    let aside = case == "text_huge" && db.is_postgres();
-    let stored = if aside { "1,4,5" } else { "1,3,4,5" };
-    assert_eq!(ids(db, BAD).await, stored, "{case}");
+    assert_eq!(ids(db, BAD).await, "1,3,4,5", "{case}");
     assert_eq!(ids(db, GOOD).await, "1,2,3", "{case}");
     // As in 9.x, the live row has no quote, and a file above the size limit no row.
     if !case.starts_with("title") && !matches!(case, "size_big" | "quote_nul") {
@@ -220,6 +217,34 @@ async fn a_refused_row_costs_only_itself() {
         start(&db, &mut feed).await;
         assert_eq!(ids(&db, GOOD).await, "1,2", "{name}");
         db.close().await;
+    }
+}
+
+/// A refused chat, sender or file row takes none of the others with it.
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_refused_detail_keeps_the_others() {
+    let cluster = Cluster::new();
+    // The stored titles, senders and file rows of the bad chat.
+    let kept = "SELECT (SELECT count(*) FROM chats WHERE id=-9 AND title='Room')||' '||
+        (SELECT count(*) FROM users WHERE id=21)||' '||
+        (SELECT count(*) FROM media WHERE chat_id=-9)";
+    for queued in [false, true] {
+        for (table, when, stored) in [
+            ("chats", "NEW.title='Room' AND NEW.id=-9", "0 1 1"),
+            ("users", "NEW.id=21", "1 0 1"),
+            ("media", "NEW.message_id=3", "1 1 0"),
+        ] {
+            let name: &'static str = format!("{table}{queued}").leak();
+            let db = cluster.database(name).await;
+            refuse(&db, table, when, "22001").await;
+            let mut feed = wire([one(BAD, 1, "control_doc"), one(BAD, 3, "control_doc")]);
+            start_as(&db, &mut feed, queued).await;
+            assert_eq!(feed.0.queue.len(), 0, "{name}");
+            assert_eq!(ids(&db, BAD).await, "1,3", "{name}");
+            assert_eq!(list(&db, kept).await, stored, "{name}");
+            db.close().await;
+        }
     }
 }
 
@@ -784,21 +809,22 @@ async fn losses(queued: bool) {
     let files = "SELECT message_id||' '||telegram_file_id||' '||downloaded FROM media";
     let left = if queued { "5 904 0" } else { "5 905 0" };
     assert_eq!(list(&db, files).await, left);
-    // With the queue, the names that came with message 3 are lost too.
+    // The names that came with message 3 stay.
     let person = "SELECT CAST(count(*) AS TEXT) FROM users WHERE id=21";
-    assert_eq!(list(&db, person).await, if queued { "0" } else { "1" });
+    assert_eq!(list(&db, person).await, "1");
 }
 
 /// One line for each loss, and it says what is lost.
+const LINES: [&str; 3] = [
+    "The database refused a file row, set aside: message 3, 22001",
+    "The database refused a message, set aside: message 4, 22021",
+    "The database refused a file row, set aside: message 5, 22001",
+];
+
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn each_loss_is_one_line() {
-    let lines = [
-        "The database refused a file row, set aside: message 3, 22001",
-        "The database refused a message, set aside: message 4, 22021",
-        "The database refused a file row, set aside: message 5, 22001",
-    ];
-    if cluster::logged_again("refused::each_loss_is_one_line", &lines) {
+    if cluster::logged_again("refused::each_loss_is_one_line", &LINES) {
         losses(false).await;
     }
 }
@@ -806,21 +832,8 @@ async fn each_loss_is_one_line() {
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn each_loss_is_one_line_with_a_download_queue() {
-    let detail = |id| {
-        format!(
-            "The database refused a detail (22001). Retried message {id} without the attachment or sender and chat profiles."
-        )
-    };
-    let (three, five) = (detail(3), detail(5));
-    let lines = [
-        three.as_str(),
-        "The database refused a message, set aside: message 4, 22021",
-        five.as_str(),
-    ];
-    if cluster::logged_again(
-        "refused::each_loss_is_one_line_with_a_download_queue",
-        &lines,
-    ) {
+    let name = "refused::each_loss_is_one_line_with_a_download_queue";
+    if cluster::logged_again(name, &LINES) {
         losses(true).await;
     }
 }

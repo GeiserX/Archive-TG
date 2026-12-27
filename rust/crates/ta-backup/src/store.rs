@@ -9,6 +9,7 @@ use chrono::{NaiveDateTime as Time, Timelike};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Sqlite, Transaction};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use ta_db::{Stamp, begin_write, clean};
 
@@ -129,6 +130,46 @@ impl Tx {
     }
     fn pg(&self) -> bool {
         matches!(self, Self::Pg(_))
+    }
+    /// Before a detail of a message. With `alone`, [Self::settle] can undo it
+    /// without the rest.
+    pub(super) async fn mark(&mut self, alone: bool) -> Result<()> {
+        if alone {
+            run!(self, "SAVEPOINT detail");
+        }
+        Ok(())
+    }
+    /// The code when the database refused the detail and only that is undone.
+    pub(super) async fn settle(
+        &mut self,
+        alone: bool,
+        written: Result<()>,
+    ) -> Result<Option<String>> {
+        if !alone {
+            return written.map(|()| None);
+        }
+        let refused = match written {
+            Err(Error::Refused(code)) => {
+                run!(self, "ROLLBACK TO SAVEPOINT detail");
+                Some(code)
+            }
+            written => {
+                written?;
+                None
+            }
+        };
+        run!(self, "RELEASE SAVEPOINT detail");
+        Ok(refused)
+    }
+    /// The text as the database can hold it.
+    async fn fit<'t>(&mut self, text: &'t str) -> Result<Cow<'t, str>> {
+        let mut text = Cow::Borrowed(text);
+        if let Self::Pg(c) = self
+            && clean::may_not_fit(&text)
+        {
+            clean::fit(c, text.to_mut()).await?;
+        }
+        Ok(text)
     }
     pub(super) async fn enrich<'e>(
         &mut self,
@@ -356,11 +397,12 @@ impl Tx {
     ) -> Result<bool> {
         let m = &item.message;
         let fields = item.metadata.as_ref();
+        let text = self.fit(&m.text).await?;
         let inserted=run!(self,"INSERT INTO messages(account_id,chat_id,id,sender_id,sender_name,date,text,reply_to_msg_id,
             edit_date,edit_hide,raw_data,created_at,is_outgoing,is_pinned,reply_to_top_id,reply_to_text,forward_from_id)
             VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
             ON CONFLICT(account_id,chat_id,id) DO NOTHING",
-            a,chat,m.id,(m.sender.id!=0).then_some(m.sender.id),&m.sender.first_name,Stamp(m.date),&m.text,m.reply_to,m.edit_date.map(Stamp),
+            a,chat,m.id,(m.sender.id!=0).then_some(m.sender.id),&m.sender.first_name,Stamp(m.date),&*text,m.reply_to,m.edit_date.map(Stamp),
             i32::from(fields.is_some_and(|f| f.hidden)),archive_json(&item.raw),Stamp(now),
             i32::from(fields.map_or(m.sender.id==owner,|f|f.outgoing)),i32::from(fields.is_some_and(|f| f.pinned)),
             fields.and_then(|f| f.top),fields.and_then(|f| f.quote.as_deref()),fields.and_then(|f| f.forward_from));
@@ -763,6 +805,8 @@ impl Tx {
         let Some((old, date, edited, hidden, stored)) = row else {
             return Ok(Edit::Missing);
         };
+        let text = self.fit(&m.text).await?;
+        let text = &*text;
         // An empty raw_data holds nothing. A stored value that is not an
         // object is kept as it is: the edit merges nothing into it.
         let mut previous: Value = match stored.as_deref() {
@@ -820,15 +864,15 @@ impl Tx {
         } else {
             Edit::Existing
         };
-        let same_text = old.as_deref() == Some(&m.text);
+        let same_text = old.as_deref() == Some(text);
         let spans = previous
             .get("entities")
             .is_some_and(|e| e != &raw["entities"]);
         let tree = previous
             .get("rich_message")
             .is_some_and(|t| t != &raw["rich_message"]);
-        let hydrate = !live && old.as_deref().unwrap_or_default().is_empty() && !m.text.is_empty();
-        let truncated = partial && old.as_deref().is_some_and(|s| s.starts_with(&m.text));
+        let hydrate = !live && old.as_deref().unwrap_or_default().is_empty() && !text.is_empty();
+        let truncated = partial && old.as_deref().is_some_and(|s| s.starts_with(text));
         let apply = if truncated {
             false
         } else if same_text {
@@ -844,7 +888,7 @@ impl Tx {
             kept = kept && self.keep_version(&v).await?;
         } else if backup && !truncated && !same_text && m.edit_date < edited {
             self.keep_version(&Version {
-                text: Some(&m.text),
+                text: Some(text),
                 since: if edit_hide {
                     m.date
                 } else {
@@ -878,7 +922,7 @@ impl Tx {
                 a,
                 chat,
                 m.id,
-                &m.text,
+                text,
                 m.edit_date.or(edited).map(Stamp),
                 i32::from(edit_hide),
                 archive_json(&previous)

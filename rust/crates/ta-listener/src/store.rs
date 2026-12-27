@@ -37,6 +37,9 @@ pub(super) enum Outcome {
     Held,
 }
 
+/// What the database refused, and its code.
+pub(super) type Lost = (&'static str, String);
+
 enum Tx {
     Lite(Transaction<'static, Sqlite>),
     Pg(Transaction<'static, Postgres>),
@@ -99,6 +102,63 @@ impl Tx {
             Self::Lite(t) => profile.save(&mut **t, id, Stamp(now)).await?,
             Self::Pg(t) => profile.save(&mut **t, id, Stamp(now)).await?,
         }
+        Ok(())
+    }
+    /// Before a detail of a message. With `alone`, [Self::settle] can undo it
+    /// without the rest.
+    async fn mark(&mut self, alone: bool) -> Result<()> {
+        if alone {
+            write!(self, "SAVEPOINT detail");
+        }
+        Ok(())
+    }
+    /// The code when the database refused the detail and only that is undone.
+    async fn settle(&mut self, alone: bool, written: Result<()>) -> Result<Option<String>> {
+        if !alone {
+            return written.map(|()| None);
+        }
+        let refused = match &written {
+            Err(e) => e.refused().map(str::to_owned),
+            Ok(()) => None,
+        };
+        if refused.is_some() {
+            write!(self, "ROLLBACK TO SAVEPOINT detail");
+        } else {
+            written?;
+        }
+        write!(self, "RELEASE SAVEPOINT detail");
+        Ok(refused)
+    }
+    async fn chat(
+        &mut self,
+        (a, c): (i32, i64),
+        kind: Option<&str>,
+        title: Option<&str>,
+        identity: &Value,
+        now: Time,
+    ) -> Result<()> {
+        let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
+        let deleted = (identity["deleted"] == true).then_some(now);
+        // As 9.x does, the chat's identity replaces the stored one, and a
+        // removed name is cleared. With no identity in the envelope, or for
+        // a deleted or fully unnamed user, the archived names stay. A
+        // partial user only fills empty ones.
+        let keep = identity.is_null()
+            || identity["min"] == true
+            || (kind == Some("private")
+                && ["username", "first_name", "last_name"]
+                    .iter()
+                    .all(|f| name(identity, f).is_none()));
+        write!(self,concat!("INSERT INTO chats(account_id,id,ref,type,title,username,first_name,last_name,is_forum,
+                last_synced_message_id,created_at,updated_at,account_deleted_at)
+            VALUES($1,$2,$3,COALESCE($4,'unknown'),$5,$6,$7,$8,COALESCE($9,0),0,$10,$10,$11)
+            ON CONFLICT(account_id,id) DO UPDATE SET type=COALESCE($4,chats.type),title=COALESCE($5,chats.title),
+                username=CASE WHEN $12=1 THEN ",fill!("chats.username","$6")," ELSE $6 END,
+                first_name=CASE WHEN $12=1 THEN ",fill!("chats.first_name","$7")," ELSE $7 END,
+                last_name=CASE WHEN $12=1 THEN ",fill!("chats.last_name","$8")," ELSE $8 END,is_forum=COALESCE($9,chats.is_forum),
+                updated_at=$10,account_deleted_at=COALESCE(chats.account_deleted_at,$11)"),
+            a,c,token,kind,title,name(identity,"username"),name(identity,"first_name"),name(identity,"last_name"),
+            identity["forum"].as_bool().map(i32::from),Stamp(now),deleted.map(Stamp),i32::from(keep));
         Ok(())
     }
     async fn prior(&mut self, account: i32, (chat, id): (i64, i64)) -> Result<Option<Prior>> {
@@ -665,7 +725,7 @@ impl Listener<'_> {
         msg: &Message<'_>,
         peers: &Peers<'_>,
         row: &Value,
-        (edit, cut, bare): (bool, Option<&Cut>, bool),
+        (edit, cut, mut lost): (bool, Option<&Cut>, Option<&mut Vec<Lost>>),
         file: Option<(&Attachment, &HashSet<String>)>,
     ) -> Result<(Outcome, Option<String>, Option<Stored>)> {
         let a = self.account_id();
@@ -682,18 +742,23 @@ impl Listener<'_> {
         let hidden = i32::from(row["edit_hide"] == 1);
         let sender = row["sender_id"].as_i64();
         let pg = self.db.is_postgres();
-        let known = |id| match bare {
-            true => Value::Null,
-            false => identity(pg, peers, id),
+        let alone = lost.is_some();
+        let mut lose = |what, code: Option<String>| {
+            if let (Some(lost), Some(code)) = (lost.as_mut(), code) {
+                lost.push((what, code));
+            }
         };
-        let identity = known(c);
-        let user = sender.map(known).unwrap_or_default();
+        let identity = identity(pg, peers, c);
+        let user = sender
+            .map(|id| self::identity(pg, peers, id))
+            .unwrap_or_default();
         let reply = row["reply_to_msg_id"].as_i64();
         let service = matches!(msg, Message::Service(_));
         let outgoing = i32::from(row["is_outgoing"] == 1);
         // The backup writer can represent plain private rows. Rich content,
         // partial peers and groups need a single wider insert instead.
-        if file.is_none()
+        if !alone
+            && file.is_none()
             && prior.is_none()
             && c > 0
             && !service
@@ -797,46 +862,38 @@ impl Listener<'_> {
                     "channel"
                 }
             });
-            let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
             let title = match incoming["action_type"].as_str() {
                 Some("chat_edit_title" | "chat_create" | "channel_create") => {
                     incoming["new_title"].as_str()
                 }
                 _ => identity["title"].as_str(),
             };
-            let title = title.filter(|_| !bare);
             let title = title.map(|s| clean::text(pg, s, 255));
-            let deleted = (identity["deleted"] == true).then_some(now);
-            // As 9.x does, the chat's identity replaces the stored one, and a
-            // removed name is cleared. With no identity in the envelope, or for
-            // a deleted or fully unnamed user, the archived names stay. A
-            // partial user only fills empty ones.
-            let keep = identity.is_null()
-                || identity["min"] == true
-                || (kind == Some("private")
-                    && ["username", "first_name", "last_name"]
-                        .iter()
-                        .all(|f| name(&identity, f).is_none()));
-            write!(&mut tx,concat!("INSERT INTO chats(account_id,id,ref,type,title,username,first_name,last_name,is_forum,
-                    last_synced_message_id,created_at,updated_at,account_deleted_at)
-                VALUES($1,$2,$3,COALESCE($4,'unknown'),$5,$6,$7,$8,COALESCE($9,0),0,$10,$10,$11)
-                ON CONFLICT(account_id,id) DO UPDATE SET type=COALESCE($4,chats.type),title=COALESCE($5,chats.title),
-                    username=CASE WHEN $12=1 THEN ",fill!("chats.username","$6")," ELSE $6 END,
-                    first_name=CASE WHEN $12=1 THEN ",fill!("chats.first_name","$7")," ELSE $7 END,
-                    last_name=CASE WHEN $12=1 THEN ",fill!("chats.last_name","$8")," ELSE $8 END,is_forum=COALESCE($9,chats.is_forum),
-                    updated_at=$10,account_deleted_at=COALESCE(chats.account_deleted_at,$11)"),
-                a,c,token,kind,title,name(&identity,"username"),name(&identity,"first_name"),name(&identity,"last_name"),
-                identity["forum"].as_bool().map(i32::from),Stamp(now),deleted.map(Stamp),i32::from(keep));
+            tx.mark(alone).await?;
+            let written = tx
+                .chat((a, c), kind, title.as_deref(), &identity, now)
+                .await;
+            let code = tx.settle(alone, written).await?;
+            if code.is_some() {
+                // The message needs the chat, but not the names in it.
+                tx.chat((a, c), kind, None, &Value::Null, now).await?;
+            }
+            lose("chat row", code);
             if !service && sender.is_some_and(|s| s > 0) && !user.is_null() {
-                tx.profile(&user, &profile(&user), now).await?;
+                tx.mark(alone).await?;
+                let written = tx.profile(&user, &profile(&user), now).await;
+                lose("sender row", tx.settle(alone, written).await?);
             }
         }
-        let (storage, replaced) = if let Some((file, replacing)) = file {
-            self.prepare_media(&mut tx, *msg, edit && prior.is_some(), file, replacing)
-                .await?
-        } else {
-            (None, false)
-        };
+        let (mut storage, mut replaced) = (None, false);
+        if let Some((file, replacing)) = file {
+            tx.mark(alone).await?;
+            let found = self
+                .prepare_media(&mut tx, *msg, edit && prior.is_some(), file, replacing)
+                .await
+                .map(|found| (storage, replaced) = found);
+            lose("file row", tx.settle(alone, found).await?);
+        }
         // Only a new row, or a new message that is delivered again, takes a name.
         let mut stored = match &prior {
             None => Some(Stored {
@@ -905,16 +962,27 @@ impl Listener<'_> {
         };
         // A file that downloads later: its row commits with the message, so
         // whatever stops the download, the retry pass finds it.
-        if let (Some((file, _)), Some(storage)) = (file, &storage)
+        if let (Some((file, _)), Some(row_id)) = (file, storage.clone())
             && self.files.worker.is_none()
             && file.wanted(&self.config, c)
         {
             let attr = |k: &str| file.attrs[k].as_i64().and_then(|v| i32::try_from(v).ok());
-            write!(&mut tx,"INSERT INTO media(account_id,id,chat_id,message_id,type,telegram_file_id,file_name,file_size,
+            tx.mark(alone).await?;
+            let written: Result<()> = async {
+                write!(&mut tx,"INSERT INTO media(account_id,id,chat_id,message_id,type,telegram_file_id,file_name,file_size,
                     mime_type,width,height,duration,downloaded,created_at)
                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13) ON CONFLICT(account_id,id) DO NOTHING",
-                    a,storage,c,id,file.kind,&file.id,&file.name,file.attrs["file_size"].as_i64(),
+                    a,row_id,c,id,file.kind,&file.id,&file.name,file.attrs["file_size"].as_i64(),
                     file.attrs["mime_type"].as_str(),attr("width"),attr("height"),attr("duration"),Stamp(now));
+                Ok(())
+            }
+            .await;
+            let code = tx.settle(alone, written).await?;
+            if code.is_some() {
+                // Without a row there is nothing to download into.
+                storage = None;
+            }
+            lose("file row", code);
         }
         for doc in ta_messages::custom_emoji_ids_from_entities(&incoming["entities"]) {
             tx.emoji(doc).await?

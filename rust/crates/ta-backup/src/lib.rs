@@ -961,9 +961,9 @@ impl Archive {
     }
 
     /// Commit a batch with its cursor. When the database refuses a value, write
-    /// each message in its own transaction instead, then without its details,
-    /// set aside what cannot be stored even so, and move the cursor past it. Any
-    /// other error ends the batch before the cursor. Counts the new messages and
+    /// each message in its own transaction instead, with each detail on its own,
+    /// set aside only the refused row, and move the cursor past it. Any other
+    /// error ends the batch before the cursor. Counts the new messages and
     /// the refused ones.
     async fn store(
         &self,
@@ -974,8 +974,9 @@ impl Archive {
         recovery: bool,
         cursor: Option<(i64, i32)>,
     ) -> Result<(usize, usize)> {
-        let write = async |batch: &[Prepared], cursor: Option<(i64, i32)>, bare: bool| {
-            let (mut tx, inserted) = self.write_batch(chat, batch, now, recovery, bare).await?;
+        let write = async |batch: &[Prepared], cursor: Option<(i64, i32)>, alone: bool| {
+            let (mut tx, inserted, lost) =
+                self.write_batch(chat, batch, now, recovery, alone).await?;
             let own = |e: &&Extra| batch.iter().any(|m| m.message.id == e.id);
             tx.enrich(self.account, chat, extras.iter().filter(own))
                 .await?;
@@ -983,36 +984,29 @@ impl Archive {
                 tx.advance(self.account, chat, last, count, now).await?;
             }
             tx.commit().await?;
-            Ok::<_, Error>(inserted)
+            Ok::<_, Error>((inserted, lost))
         };
         match write(batch, cursor, false).await {
             Err(Error::Refused(_)) => {}
-            result => return result.map(|inserted| (inserted, 0)),
+            result => return result.map(|(inserted, _)| (inserted, 0)),
         }
         let (mut inserted, mut refused) = (0, 0_i32);
         for item in batch {
             let id = item.message.id;
             let one = std::slice::from_ref(item);
-            let code = match write(one, None, false).await {
-                Err(Error::Refused(code)) => code,
-                result => {
-                    inserted += result?;
-                    continue;
-                }
-            };
-            match write(one, None, true).await {
+            let lost = match write(one, None, true).await {
                 Err(Error::Refused(code)) => {
                     refused += 1;
-                    set_aside("telegram_archive.telegram_backup", "message", id, &code);
+                    vec![("message", code)]
                 }
                 result => {
-                    inserted += result?;
-                    ta_say::say!(
-                        Warn,
-                        "telegram_backup",
-                        "The database refused a detail ({code}). Retried message {id} without the sender profile, file download details or reaction counts."
-                    );
+                    let (new, lost) = result?;
+                    inserted += new;
+                    lost
                 }
+            };
+            for (what, code) in lost {
+                set_aside("telegram_archive.telegram_backup", what, id, &code);
             }
         }
         if let Some((last, count)) = cursor {
@@ -1021,15 +1015,16 @@ impl Archive {
         Ok((inserted, refused as usize))
     }
 
-    /// `bare`: without the sender's details, the file row and the reactions.
+    /// `alone`: a refused sender, file row or list of reactions costs only itself.
+    /// Returns what was refused, with the codes.
     async fn write_batch(
         &self,
         chat: i64,
         batch: &[Prepared],
         now: NaiveDateTime,
         recovery: bool,
-        bare: bool,
-    ) -> Result<(Tx, usize)> {
+        alone: bool,
+    ) -> Result<(Tx, usize, Vec<(&'static str, String)>)> {
         if batch
             .iter()
             .any(|item| item.account != self.account || item.chat != chat)
@@ -1038,22 +1033,27 @@ impl Archive {
         }
         let mut tx = self.writer().await?;
         tx.lock_chats(self.account, std::iter::once(chat)).await?;
-        let mut count = 0;
+        let (mut count, mut lost) = (0, vec![]);
         for item in batch {
             let profile = item.metadata.as_ref().and_then(|f| f.sender.as_ref());
-            if let Some(profile) = profile.filter(|_| !bare) {
-                tx.profile(item.message.sender.id, profile, now).await?;
-            } else if !bare && recovery && item.metadata.is_none() && item.message.sender.id > 0 {
-                tx.sender(&item.message.sender, now).await?;
-            }
+            tx.mark(alone).await?;
+            let written = if let Some(profile) = profile {
+                tx.profile(item.message.sender.id, profile, now).await
+            } else if recovery && item.metadata.is_none() && item.message.sender.id > 0 {
+                tx.sender(&item.message.sender, now).await
+            } else {
+                Ok(())
+            };
+            let code = tx.settle(alone, written).await?;
+            lost.extend(code.map(|code| ("sender row", code)));
             let inserted = tx
                 .insert(self.account, chat, item, self.owner, now, "backup")
                 .await?;
             count += usize::from(inserted);
-            if bare {
-                continue;
-            }
-            tx.save_media(self.account, chat, item, now).await?;
+            tx.mark(alone).await?;
+            let written = tx.save_media(self.account, chat, item, now).await;
+            let code = tx.settle(alone, written).await?;
+            lost.extend(code.map(|code| ("file row", code)));
             let Some(observed) = &item.message.reactions else {
                 continue;
             };
@@ -1069,17 +1069,21 @@ impl Archive {
             {
                 continue;
             }
-            tx.reconcile(
-                self.account,
-                chat,
-                item.message.id,
-                observed,
-                item.observed_at,
-                "backup",
-            )
-            .await?;
+            tx.mark(alone).await?;
+            let written = tx
+                .reconcile(
+                    self.account,
+                    chat,
+                    item.message.id,
+                    observed,
+                    item.observed_at,
+                    "backup",
+                )
+                .await;
+            let code = tx.settle(alone, written.map(drop)).await?;
+            lost.extend(code.map(|code| ("list of reactions", code)));
         }
-        Ok((tx, count))
+        Ok((tx, count, lost))
     }
 
     pub fn listener(&self) -> Listener<'_> {

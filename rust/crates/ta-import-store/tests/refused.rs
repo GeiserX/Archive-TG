@@ -294,3 +294,61 @@ async fn a_refused_message_is_named_by_its_number() {
     })
     .await;
 }
+
+/// The first refused row used to end the whole import.
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_refused_sender_or_file_row_costs_only_itself() {
+    let name = "a_refused_sender_or_file_row_costs_only_itself";
+    let lines = [
+        "The database refused a sender row, set aside: 22001",
+        "The database refused a file row, set aside: message 3: 22001",
+        // The next import tries again.
+        "The database refused a sender row, set aside: 22001",
+    ];
+    if !cluster::logged_again(name, &lines) {
+        return;
+    }
+    let cluster = Cluster::new();
+    let db = cluster.database("details").await;
+    refuse(&db, "users", "NEW.id=21", "22001").await;
+    refuse(&db, "media", "NEW.message_id=3", "22001").await;
+    let dir = tempfile::tempdir().unwrap();
+    let from = r#""text":"three","from":"Ann","from_id":"user21""#;
+    let export = EXPORT.replace(r#""text":"three""#, from);
+    assert_ne!(export, EXPORT);
+    let export = export.replace(
+        r#""text":"four""#,
+        r#""text":"four","from":"Bob","from_id":"user22""#,
+    );
+    std::fs::write(dir.path().join("result.json"), export).unwrap();
+    std::fs::write(dir.path().join("good.bin"), b"good").unwrap();
+    std::fs::write(dir.path().join("bad.bin"), b"bad").unwrap();
+    let root = dir.path().join("media");
+    let options = ta_import_store::Options {
+        merge: true,
+        ..Default::default()
+    };
+    let run = async || {
+        let done = ta_import_store::import(&db, dir.path(), &root, &options).await;
+        let done = done.unwrap();
+        (done.total_messages, done.total_media)
+    };
+    let users = "SELECT CAST(id AS TEXT) FROM users ORDER BY id";
+    let files = "SELECT CAST(message_id AS TEXT) FROM media ORDER BY message_id";
+    assert_eq!(run().await, (4, 1));
+    assert_eq!(list(&db, users).await, "22");
+    assert_eq!(list(&db, files).await, "1");
+    // No copy stays on disk without a row.
+    assert_eq!(on_disk(&root).len(), 1);
+    // Another error is about the archive, not the value, and still ends it.
+    refuse(&db, "media", "NEW.message_id=3", "53100").await;
+    let full = ta_import_store::import(&db, dir.path(), &root, &options).await;
+    assert!(full.is_err());
+    accept(&db, "users").await;
+    accept(&db, "media").await;
+    assert_eq!(run().await, (4, 2));
+    assert_eq!(list(&db, users).await, "21,22");
+    assert_eq!(list(&db, files).await, "1,3");
+    assert_eq!(on_disk(&root).len(), 2);
+}
