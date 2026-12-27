@@ -252,6 +252,17 @@ async fn sqlite_an_outage_and_a_restart_lose_nothing() {
 #[tokio::test]
 #[ignore = "requires a private PostgreSQL socket"]
 async fn postgres_an_outage_and_a_restart_lose_nothing() {
+    an_outage_and_a_restart_lose_nothing(postgres().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a private PostgreSQL socket"]
+async fn postgres_zero_hours_give_up_what_an_earlier_run_left() {
+    zero_hours_give_up_what_an_earlier_run_left(postgres().await).await;
+}
+
+/// A new archive. The tests that use it take turns.
+async fn postgres() -> Database {
     let socket = std::env::var("TA_EVENTS_TEST_SOCKET").unwrap();
     let url = |db| format!("postgresql://fixture@localhost/{db}?host={socket}");
     let Database::Postgres(admin) = Database::connect(&url("postgres")).await.unwrap() else {
@@ -265,7 +276,7 @@ async fn postgres_an_outage_and_a_restart_lose_nothing() {
     }
     let db = Database::connect(&url("webhook_retry_test")).await.unwrap();
     db.migrate().await.unwrap();
-    an_outage_and_a_restart_lose_nothing(db).await;
+    db
 }
 
 /// A stop does not wait for the attempts that remain, and loses no event.
@@ -449,4 +460,131 @@ fn the_policy_reads_two_settings_and_keeps_defaults_for_the_rest() {
     // The delay never ends below the first one.
     assert_eq!(read("0", "0"), (0, 30));
     assert_eq!(read("-1", "1.5"), (24, 900));
+}
+
+async fn execute(db: &Database, sql: &'static str) {
+    match db {
+        Database::Sqlite(p) => sqlx::raw_sql(sql).execute(p).await.map(drop),
+        Database::Postgres(p) => sqlx::raw_sql(sql).execute(p).await.map(drop),
+    }
+    .unwrap();
+}
+
+/// The receiver takes the event, but the archive cannot delete the row. The
+/// event still waits then, and it ends once.
+#[tokio::test]
+async fn an_event_ends_only_when_its_row_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = archive(&dir).await;
+    let row = r#"{"tries":1,"events":[{"event":"message_new","body":"x","since":99999999999}]}"#;
+    insert(&db, "event_webhook.queue.1.-7.3", row).await;
+    execute(
+        &db,
+        "CREATE TRIGGER refuse BEFORE DELETE ON app_settings
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .await;
+    let receiver = Receiver::start(204).await;
+    let mut sender = receiver.sender(&db, 1, QUICK);
+    until("the event goes out again", async || {
+        receiver.seen().len() >= 3
+    })
+    .await;
+    assert_eq!(stats(&mut sender), (0, 0, 0, 1));
+    execute(&db, "DROP TRIGGER refuse").await;
+    until("the row goes away", async || {
+        setting(&db, "event_webhook.queue.1.-7.3").await.is_none()
+    })
+    .await;
+    until("the event ends", async || {
+        stats(&mut sender) == (1, 0, 0, 0)
+    })
+    .await;
+    // The queue still takes an event.
+    receiver.answer(503);
+    sender.fire(&event(Event::MessageNew, 1, 4));
+    sender.drain().await;
+    assert_eq!(stats(&mut sender), (1, 0, 0, 1));
+    sender.close().await;
+}
+
+/// An earlier event can wait, but the archive does not answer. The edit goes
+/// out only after that event.
+#[tokio::test]
+async fn an_edit_waits_until_the_archive_can_tell_what_is_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = archive(&dir).await;
+    let row =
+        r#"{"tries":0,"events":[{"event":"message_new","body":"first","since":99999999999}]}"#;
+    insert(&db, "event_webhook.queue.1.-7.3", row).await;
+    execute(&db, "ALTER TABLE app_settings RENAME TO away").await;
+    let receiver = Receiver::start(204).await;
+    let mut sender = receiver.sender(&db, 1, QUICK);
+    sender.fire(&event(Event::MessageEdited, 1, 3));
+    // A stop does not wait for the archive.
+    let mut stopped = receiver.sender(&db, 2, QUICK);
+    stopped.fire(&event(Event::MessageEdited, 2, 3));
+    sleep(Duration::from_millis(300)).await;
+    timeout(Duration::from_secs(2), stopped.close())
+        .await
+        .unwrap();
+    assert_eq!(stats(&mut stopped), (0, 1, 0, 0));
+    assert_eq!(receiver.seen(), [""; 0]);
+    execute(&db, "ALTER TABLE away RENAME TO app_settings").await;
+    until("both events arrive", async || {
+        stats(&mut sender) == (2, 0, 0, 0)
+    })
+    .await;
+    let edited = "204 message_edited 1 3 a\0b \"🎉\"";
+    assert_eq!(receiver.seen(), ["204 first", edited]);
+    sender.close().await;
+}
+
+/// The operator turned the retries off while events waited. None of them goes
+/// out, whether it is due or not.
+async fn zero_hours_give_up_what_an_earlier_run_left(db: Database) {
+    for message in [3, 4] {
+        let key = format!("event_webhook.queue.1.-7.{message}");
+        let one = r#"{"event":"message_new","body":"old","since":99999999999}"#;
+        insert(
+            &db,
+            &key,
+            &format!(r#"{{"tries":1,"events":[{one},{one}]}}"#),
+        )
+        .await;
+    }
+    execute(
+        &db,
+        "UPDATE app_settings SET updated_at='2999-01-01 00:00:00.000000'
+         WHERE key='event_webhook.queue.1.-7.4'",
+    )
+    .await;
+    let receiver = Receiver::start(204).await;
+    let off = RetryPolicy {
+        keep: Duration::ZERO,
+        ..QUICK
+    };
+    let mut sender = receiver.sender(&db, 1, off);
+    let wanted = r#"{"failed":4,"dropped":0,"pending":0}"#;
+    until("the stored events are given up", async || {
+        totals(&db, 1).await.as_deref() == Some(wanted)
+    })
+    .await;
+    assert_eq!(stats(&mut sender), (0, 4, 0, 0));
+    assert_eq!(receiver.seen(), [""; 0]);
+    for message in [3, 4] {
+        let key = format!("event_webhook.queue.1.-7.{message}");
+        assert_eq!(setting(&db, &key).await, None);
+    }
+    // A new event still has its own attempts.
+    sender.fire(&event(Event::MessageNew, 1, 3));
+    sender.drain().await;
+    assert_eq!(receiver.seen(), ["204 message_new 1 3 a\0b \"🎉\""]);
+    sender.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_zero_hours_give_up_what_an_earlier_run_left() {
+    let dir = tempfile::tempdir().unwrap();
+    zero_hours_give_up_what_an_earlier_run_left(archive(&dir).await).await;
 }

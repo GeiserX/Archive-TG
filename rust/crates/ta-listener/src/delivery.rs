@@ -106,6 +106,15 @@ impl Outlet {
         self.settle(key);
     }
 
+    /// The check for the event of a new message succeeded, and that event is
+    /// before those that wait for it, if the message needs one.
+    pub fn announced(&mut self, key: (i64, i64)) {
+        for (_, notice) in self.held.iter_mut().filter(|(k, _)| *k == key) {
+            notice.message.unannounced = false;
+        }
+        self.settle(key);
+    }
+
     /// The request for the rest of a text ended, with or without it. Without
     /// the name of one, all requests for this message did.
     pub fn completed(&mut self, key: (i64, i64), cut: Option<&str>, text: Option<&str>) {
@@ -187,13 +196,16 @@ pub(super) struct Before {
     pub date: Option<String>,
     /// A lookup of the sender's name follows.
     pub unnamed: bool,
+    /// The event of its new message could not be sent yet, see
+    /// [`Outlet::announced`].
+    pub unannounced: bool,
     /// The text arrived cut, and this request for the rest of it follows.
     pub cut: Option<String>,
 }
 
 impl Before {
     fn waits(&self) -> bool {
-        self.unnamed || self.cut.is_some()
+        self.unnamed || self.unannounced || self.cut.is_some()
     }
 }
 
@@ -471,7 +483,12 @@ impl Listener<'_> {
         let held = outlet.held.iter().any(|(k, _)| *k == key);
         let limit = if held { MAX_WAITED - 1 } else { LIMIT };
         let waits = (held || notice.message.waits()) && outlet.held.len() < limit;
-        outlet.held.push((key, notice));
+        // The event of a new message goes before the edits that wait for it.
+        let behind = |(k, n): &(_, Notice)| *k == key && n.message.unannounced;
+        let place = outlet.held.iter().position(behind);
+        let place = place.filter(|_| event == Hook::MessageNew);
+        let place = place.unwrap_or(outlet.held.len());
+        outlet.held.insert(place, (key, notice));
         if !waits {
             outlet.release(key, held);
         }
@@ -522,6 +539,7 @@ impl Listener<'_> {
             outgoing: row["is_outgoing"] == 1,
             date: Some(msg.date().format("%FT%T+00:00").to_string()),
             unnamed: false,
+            unannounced: false,
             cut: None,
         };
         self.webhook(Hook::MessageNew, key, message, None).await;

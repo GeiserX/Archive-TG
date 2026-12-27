@@ -1,4 +1,4 @@
-use crate::env::{Env, integer};
+use crate::env::{Env, integer, number};
 use crate::{Ids, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,8 @@ impl ViewerConfig {
             "MAX_WS_SUBSCRIPTIONS_PER_CONNECTION",
         ] {
             if let Some(raw) = env.get(key)
-                && !integer(key, raw).is_ok_and(|n| u32::try_from(n).is_ok())
+                // As the viewer reads it later. An unsigned number takes no -0.
+                && !number(raw.trim()).is_some_and(|n| n.parse::<u32>().is_ok())
             {
                 return Err(crate::ConfigError::invalid(
                     key,

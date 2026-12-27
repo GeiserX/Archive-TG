@@ -607,7 +607,7 @@ impl<S: Source> Scan<'_, S> {
                         batch.rows.push(row);
                         batch.maps.extend(location);
                         if still_partial_rich {
-                            batch.incomplete_rich += 1;
+                            batch.incomplete_rich.push(i64::from(id));
                         }
                     }
                     Err(Error::Unauthorized) => return Err(Error::Unauthorized.into()),
@@ -642,15 +642,16 @@ impl<S: Source> Scan<'_, S> {
     ) -> Result<usize> {
         let mut count = batch.rows.len();
         if count > 0 {
-            count -= self
+            let refused = self
                 .archive
                 .recover(chat, &batch.rows, Utc::now().naive_utc())
                 .await?;
+            count -= refused.len();
             batch.rows.clear();
-            let incomplete = std::mem::take(&mut batch.incomplete_rich);
+            let incomplete = batch.incomplete_rich.drain(..);
+            summary.incomplete_rich += incomplete.filter(|id| !refused.contains(id)).count();
             if count > 0 {
                 summary.batches_stored += 1;
-                summary.incomplete_rich += incomplete.min(count);
             }
             let account = self.archive.account_id();
             let download_maps = self.config.should_download_media_for_chat(chat);
@@ -722,7 +723,8 @@ fn complete_rich(original: &mut ta_telegram::tl::types::Message, rows: Vec<e::Me
 struct Batch {
     rows: Vec<Prepared>,
     maps: Vec<Location>,
-    incomplete_rich: usize,
+    /// The messages with only a part of their text.
+    incomplete_rich: Vec<i64>,
 }
 
 #[cfg(all(test, unix))]

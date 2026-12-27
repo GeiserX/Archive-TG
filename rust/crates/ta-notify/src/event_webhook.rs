@@ -361,7 +361,11 @@ impl EventWebhookSender {
             }
             let message = (key.1, key.2);
             let behind = match &queue {
-                Some(queue) => queue.holds(message).await,
+                Some(queue) => tokio::select! {
+                    biased;
+                    _ = closing.wait_for(|closing| *closing) => true,
+                    held = queue.holds(message) => held,
+                },
                 None => false,
             };
             if !behind {

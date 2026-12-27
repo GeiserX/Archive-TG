@@ -587,6 +587,30 @@ class TestTheReadingPosition(unittest.TestCase):
         )
         self.assertEqual(out, [{"a#": 388}, {"a#": 388}])
 
+    def test_a_scroll_in_the_hits_is_not_saved_when_the_query_is_replaced(self) -> None:
+        # The hits stay on screen after the box is cleared, until the debounce ends.
+        for scroll in ("scroll(); messageSearchQuery.value = ''", "messageSearchQuery.value = ''; scroll()"):
+            for after in ("messageSearchQuery.value = 'y'\nonChatSearchStart(true)", "await sleep(320)"):
+                with self.subTest(scroll=scroll, after=after):
+                    out = self._run(
+                        f"""
+                        await selectChat(A)
+                        await scrollTo(-1200)
+                        messageSearchQuery.value = 'x'
+                        onChatSearchStart(true)
+                        const scroll = () => {{ pane.scrollTop = -3000; scheduleChatPositionSave() }}
+                        messageSearchDebounceTimer = 1
+                        {scroll}
+                        {after}
+                        OUT.push(saved())
+                        messageSearchQuery.value = ''
+                        messageSearchDebounceTimer = null
+                        await scrollTo(-1500)
+                        OUT.push(saved())
+                        """
+                    )
+                    self.assertEqual(out, [{"a#": 388}, {"a#": 385}])
+
     def test_the_lower_edge_of_an_older_window_is_not_the_bottom_of_the_chat(self) -> None:
         out = self._run(
             """

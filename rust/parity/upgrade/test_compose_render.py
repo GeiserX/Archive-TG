@@ -131,6 +131,12 @@ NEW_SHARED = {
     "DATABASE_URL_FILE",
     "INTERNAL_PUSH_SECRET_FILE",
     "POSTGRES_PASSWORD_FILE",
+    # New in 10.1 and empty by default, so an unset value keeps the 9.x text lines.
+    "LOG_FORMAT",
+}
+NEW_BACKUP = {
+    # New in 10.1 and off by default. Only the backup container checks logins.
+    "HEALTHCHECK_REQUIRE_AUTH",
 }
 NEW_VIEWER = {
     # 9.x cannot read a setting from a file. A missing file stops the start.
@@ -290,7 +296,9 @@ class ComposeUpgradeTest(unittest.TestCase):
         self.assertGreater(len(names), 100)
         before, after = render(), render(shell={name: f"shell-{name}" for name in names})
         old = {
-            "telegram-backup": {f"COMPOSE_{n}" if n in SECOND_NAMES else n for n in SHARED_9X + BACKUP_9X} | NEW_SHARED,
+            "telegram-backup": {f"COMPOSE_{n}" if n in SECOND_NAMES else n for n in SHARED_9X + BACKUP_9X}
+            | NEW_SHARED
+            | NEW_BACKUP,
             "telegram-viewer": {*SHARED_9X, *VIEWER_9X} | NEW_SHARED | NEW_VIEWER,
         }
         for service, allowed in old.items():

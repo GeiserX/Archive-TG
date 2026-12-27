@@ -576,7 +576,7 @@ impl<'a> Listener<'a> {
                 if (marked(&m.peer_id), i64::from(m.id)) == (chat, id))
         };
         let arrives = !edit || batch.is_some_and(|batch| batch.0.iter().any(new));
-        let mut failure = None;
+        let (mut failure, mut unannounced) = (None, false);
         // The insert has committed. Media and snapshots can fail and
         // replay this same envelope without inserting a second row.
         if !service && matches!(outcome, store::Outcome::Inserted) {
@@ -600,6 +600,7 @@ impl<'a> Listener<'a> {
                     outgoing: row["is_outgoing"] == 1,
                     date: Some(msg.date().format("%FT%T+00:00").to_string()),
                     unnamed: !waits.is_empty(),
+                    unannounced: false,
                     cut: cut.as_ref().map(|cut| cut.request((chat, id))),
                 };
                 let held = self
@@ -613,9 +614,15 @@ impl<'a> Listener<'a> {
         } else if !service && arrives {
             match self.announce_stored(msg, &row, kind).await {
                 // The edit is committed. A new try finds its text unchanged and
-                // would deliver nothing.
-                Err(e) if edit => failure = Some(e),
-                announced => announced?,
+                // would deliver nothing. So its event waits here for that try.
+                Err(e) if edit => {
+                    unannounced = true;
+                    failure = Some(e);
+                }
+                announced => {
+                    announced?;
+                    self.outlet().announced((chat, id));
+                }
             }
         }
         let mut shown = storage
@@ -731,6 +738,7 @@ impl<'a> Listener<'a> {
                 preserved,
                 mut prior,
             } => {
+                prior.unannounced = unannounced;
                 prior.cut = cut.as_ref().map(|cut| cut.request((chat, id)));
                 let kind = kind.or_else(|| msg.metadata_kind());
                 self.edited(msg, &mut row, kind, preserved, Some(prior))

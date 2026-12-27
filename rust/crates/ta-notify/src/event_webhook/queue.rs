@@ -245,13 +245,32 @@ impl Queue {
         Ok(())
     }
 
-    /// Whether earlier events of the message still wait.
+    /// Whether earlier events of the message still wait. While the database
+    /// does not answer nobody knows, so this waits for its answer.
     pub async fn holds(&self, message: (i64, i64)) -> bool {
+        // None of the stored events goes out.
+        if self.policy.keep.is_zero() {
+            return false;
+        }
+        loop {
+            if let Ok(held) = self.look(message).await {
+                return held;
+            }
+            tokio::time::sleep(self.pause()).await;
+        }
+    }
+
+    async fn look(&self, message: (i64, i64)) -> sqlx::Result<bool> {
         let mut stored = self.stored.lock().await;
+        self.load(&mut stored).await?;
         // Usually nothing waits, and this reads no database.
-        self.load(&mut stored).await.is_ok()
-            && self.counters.pending.load(Relaxed) > 0
-            && matches!(self.value(&self.key(message)).await, Ok(Some(_)))
+        Ok(self.counters.pending.load(Relaxed) > 0
+            && self.value(&self.key(message)).await?.is_some())
+    }
+
+    /// The time between two looks into the database.
+    fn pause(&self) -> Duration {
+        self.policy.first_delay.min(Duration::from_secs(5))
     }
 
     /// Store events behind those of their message that already wait.
@@ -332,7 +351,6 @@ impl Queue {
 
     /// Send what is due until the sender closes.
     pub async fn run(self: Arc<Self>, endpoint: Endpoint) {
-        let pause = self.policy.first_delay.min(Duration::from_secs(5));
         let mut failing = false;
         loop {
             match self.turn(&endpoint).await {
@@ -343,7 +361,7 @@ impl Queue {
                 }
                 Err(_) => {}
             }
-            tokio::time::sleep(pause).await;
+            tokio::time::sleep(self.pause()).await;
         }
     }
 
@@ -354,11 +372,13 @@ impl Queue {
                 self.db,
                 fetch_all,
                 "SELECT key FROM app_settings
-                 WHERE substr(key,1,length($1))=$1 AND updated_at<=$2
+                 WHERE substr(key,1,length($1))=$1 AND (updated_at<=$2 OR $4)
                  ORDER BY updated_at LIMIT $3",
                 &self.rows,
                 Stamp(Utc::now().naive_utc()),
-                AT_ONCE
+                AT_ONCE,
+                // Without retries, every stored event ends now.
+                self.policy.keep.is_zero()
             )?;
             let mut tries = JoinSet::new();
             for (key,) in due {
@@ -387,6 +407,16 @@ impl Queue {
                 self.delete(&key).await?;
                 return Ok(false);
             }
+            if self.policy.keep.is_zero() {
+                self.delete(&key).await?;
+                let count = row.events.len() as u64;
+                self.counters.pending.fetch_sub(count, Relaxed);
+                for event in &row.events {
+                    self.given_up(&event.event, "retries are off")
+                        .fetch_add(1, Relaxed);
+                }
+                return Ok(true);
+            }
             // Before the request: a database that takes no write must not
             // make the receiver get the same event again and again.
             row.tries = row.tries.saturating_add(1);
@@ -413,20 +443,28 @@ impl Queue {
                     self.given_up(&next.event, &reason)
                 }
             };
-            counter.fetch_add(1, Relaxed);
-            ended = true;
             let _stored = self.stored.lock().await;
             // Later events of the message can have come meanwhile.
             let mut row = self.row(&key).await?.unwrap_or_default();
-            if row.events.pop_front().is_some() {
+            let waited = row.events.pop_front().is_some();
+            let following = if row.events.is_empty() {
+                self.delete(&key).await?;
+                None
+            } else {
+                row.tries = 1;
+                Some(self.reschedule(&key, row).await?)
+            };
+            // The event ends only now. Until its row has changed it still
+            // waits, and it goes out again.
+            if waited {
                 self.counters.pending.fetch_sub(1, Relaxed);
             }
-            if row.events.is_empty() {
-                self.delete(&key).await?;
+            counter.fetch_add(1, Relaxed);
+            ended = true;
+            let Some(following) = following else {
                 return Ok(true);
-            }
-            row.tries = 1;
-            (next, wait) = self.reschedule(&key, row).await?;
+            };
+            (next, wait) = following;
         }
     }
 

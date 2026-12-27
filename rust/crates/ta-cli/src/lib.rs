@@ -14,7 +14,13 @@ mod storage;
 pub use runtime::backup_account;
 
 use chrono::{Duration, Utc};
-use std::{env, ffi::OsString, io, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    io,
+    process::ExitCode,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use storage::{Target, db_error, with_db};
 use ta_command::{
     Context, Environment, Failure, HandlerResult, Handlers, Import, Merge, optional_id,
@@ -31,15 +37,28 @@ static SWEEP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Ready once Ctrl+C or SIGTERM has arrived and no sweep is still closing.
 /// Returns the exit code. [`run`] must run beside it, and can be dropped after it.
-pub async fn interrupted() -> u8 {
+/// `caught` holds the exit code of a signal that came before the first poll, or 0.
+pub async fn interrupted(caught: &AtomicUsize) -> u8 {
     let code = tokio::select! {
+        // The first two listen from their first poll on. So the third one, which
+        // looks once, misses no signal from before.
+        biased;
         () = ctrl_c() => 130,
         () = terminated() => 143,
+        code = earlier(caught) => code,
     };
-    ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+    ta_db::STOPPING.store(true, Ordering::Relaxed);
     let _ = STOP.set(());
     drop(SWEEP.lock().await);
     code
+}
+
+/// The code of a signal that came before this process could listen for it.
+async fn earlier(caught: &AtomicUsize) -> u8 {
+    match caught.load(Ordering::Relaxed) {
+        0 => std::future::pending().await,
+        code => code as u8,
+    }
 }
 
 /// `docker stop` sends SIGTERM. Windows has no such signal.

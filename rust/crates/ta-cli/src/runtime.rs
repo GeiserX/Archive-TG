@@ -584,7 +584,7 @@ pub async fn schedule(ctx: Context<'_>) -> HandlerResult {
             path: heartbeat(ctx.env),
             env: ctx.env,
             drain: AsyncMutex::new(None),
-            slots: cfg.accounts.iter().map(|_| Slot::default()).collect(),
+            slots: slots(heartbeat(ctx.env), cfg.accounts.len()),
             starting: cfg.accounts.iter().map(|_| Default::default()).collect(),
             retiring: cfg.accounts.iter().map(|_| Default::default()).collect(),
         };
@@ -720,6 +720,20 @@ impl Jobs<'_> {
             })?;
         Ok((summary.errors as u64, summary.total_recovered as u64))
     }
+}
+
+/// The accounts at a start. The last report can say that a login was lost, but
+/// not which one. A restart brings none back, so each account counts as lost
+/// until its login works.
+fn slots<C>(path: &str, count: usize) -> Vec<slot::Slot<C>> {
+    let report = std::fs::read(ta_schedule::status::auth_path(path));
+    let lost = report.is_ok_and(|state| state == b"lost");
+    let slot = |_| {
+        let slot = slot::Slot::default();
+        slot.signed_out.store(lost, Ordering::Relaxed);
+        slot
+    };
+    (0..count).map(slot).collect()
 }
 
 /// Publish only the aggregate result. A probe never sees a partial write.
@@ -1440,7 +1454,7 @@ mod probe_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("beat");
         let path = path.to_str().unwrap();
-        let slots = [slot::Slot::<()>::default(), slot::Slot::default()];
+        let slots = super::slots::<()>(path, 2);
         let check = |setting: Option<&str>| {
             let mut vars = vec![
                 ("HEARTBEAT_FILE", path),
@@ -1463,6 +1477,15 @@ mod probe_tests {
         publish_auth(path, &slots).unwrap();
         assert_eq!(check(None), 0);
         assert_eq!(check(Some("false")), 0);
+        assert_eq!(check(Some("true")), 1);
+        // A restart without a network tells nothing about a login.
+        let slots = super::slots::<()>(path, 2);
+        assert!(!probed(
+            &slots[0],
+            Err::<(), _>(std::io::Error::other("offline").into())
+        ));
+        assert!(!probed(&slots[0], Ok(())));
+        publish_auth(path, &slots).unwrap();
         assert_eq!(check(Some("true")), 1);
         assert!(!probed(&slots[1], Ok(())));
         publish_auth(path, &slots).unwrap();

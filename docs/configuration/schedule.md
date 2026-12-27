@@ -17,6 +17,7 @@ By default, `archive-tg check-health` checks only the heartbeat. Set `HEALTHCHEC
 Every 30 seconds the scheduler writes a summary beside the heartbeat, at `HEARTBEAT_FILE` with `.auth` appended.
 The summary contains no account details. The check fails if the summary is missing or stale, or if any account has lost its login.
 A successful login or backup clears that account’s failure. Network errors do not count as lost logins.
+If the last summary reported a lost login, a restart keeps the failure until every account has logged in again.
 
 Leave this option off if your monitor restarts unhealthy containers. A restart cannot restore a Telegram login.
 

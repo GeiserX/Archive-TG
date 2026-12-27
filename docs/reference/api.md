@@ -721,7 +721,7 @@ Only `POST /api/admin/sessions/end-all` ends a session of the master login. Chan
 |-----------------|-----------|----------|
 | `GET /api/admin/audit` | `limit` default 100, up to 500. `offset`. `username`. `action`. | `{logs, limit, offset}` |
 | `GET /api/admin/settings` | None | `{settings}` |
-| `PUT /api/admin/settings/{key}` | Body `{"value": ...}` | `{key, value}`. The value is stored as a string. |
+| `PUT /api/admin/settings/{key}` | Body `{"value": ...}` | `{key, value}`. The value is stored as a string. A key that starts with `event_webhook.` returns `400`. |
 
 ## Internal endpoints
 

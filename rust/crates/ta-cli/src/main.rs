@@ -3,7 +3,13 @@
 #![recursion_limit = "256"]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 #![cfg_attr(test, allow(clippy::print_stdout, clippy::print_stderr))]
-use std::{ffi::OsString, io, path::PathBuf, process::ExitCode};
+use std::{
+    ffi::OsString,
+    io,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{Arc, atomic::AtomicUsize},
+};
 use ta_config::v10::{Loaded, Role, commands};
 
 fn main() -> ExitCode {
@@ -175,6 +181,7 @@ fn main() -> ExitCode {
                     Err(error) => error.exit_code() == 0,
                 });
     let mut cleans = false;
+    let mut caught = Arc::default();
     let env = if early {
         let settings = if let Some((_, _, options)) = health {
             // The probe reads the heartbeat path the scheduler writes.
@@ -202,7 +209,7 @@ fn main() -> ExitCode {
         let (handled, cleans_cmd) = signal_policy(role, command, &module);
         cleans = cleans_cmd;
         if !handled {
-            end_on_interrupt(cleans);
+            caught = end_on_interrupt(cleans);
         }
         let data_dir = parsed.as_ref().and_then(|parsed| parsed.data_dir.clone());
         // As in 9.x, the folders exist before the search for .env, which can
@@ -256,7 +263,7 @@ fn main() -> ExitCode {
     let code = runtime.block_on(async {
         tokio::select! {
             biased;
-            exit = ta_cli::interrupted(), if cleans => Err(exit),
+            exit = ta_cli::interrupted(&caught), if cleans => Err(exit),
             code = ta_cli::run(env, args) => Ok(code),
         }
     });
@@ -311,8 +318,10 @@ const CLEAN_UP: std::time::Duration = std::time::Duration::from_secs(5);
 ///
 /// With `cleans`, in any process, only the second Ctrl+C ends there. The first
 /// one drops the work in `main`, and a thread ends the wait even if `main` is
-/// blocked on a full pipe.
-fn end_on_interrupt(cleans: bool) {
+/// blocked on a full pipe. The returned number is the exit code of the signal
+/// that came, or 0, so that `main` sees one from before its runtime too.
+fn end_on_interrupt(cleans: bool) -> Arc<AtomicUsize> {
+    let caught = Arc::new(AtomicUsize::new(0));
     #[cfg(unix)]
     if cleans && let Ok((mut signal, sender)) = std::os::unix::net::UnixStream::pair() {
         use signal_hook::{
@@ -320,17 +329,15 @@ fn end_on_interrupt(cleans: bool) {
             flag,
             low_level::pipe,
         };
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
+        use std::sync::atomic::{AtomicBool, Ordering};
         let again = Arc::new(AtomicBool::new(false));
-        let got_term = Arc::new(AtomicBool::new(false));
         let _ = flag::register_conditional_shutdown(SIGINT, 130, Arc::clone(&again));
         let _ = flag::register_conditional_shutdown(SIGTERM, 143, Arc::clone(&again));
         let _ = flag::register(SIGINT, Arc::clone(&again));
         let _ = flag::register(SIGTERM, again);
-        let _ = flag::register(SIGTERM, Arc::clone(&got_term));
+        let _ = flag::register_usize(SIGINT, Arc::clone(&caught), 130);
+        let _ = flag::register_usize(SIGTERM, Arc::clone(&caught), 143);
+        let code = Arc::clone(&caught);
         if let Ok(term_sender) = sender.try_clone() {
             let _ = pipe::register(SIGTERM, term_sender);
         }
@@ -338,20 +345,15 @@ fn end_on_interrupt(cleans: bool) {
         std::thread::spawn(move || {
             if io::Read::read_exact(&mut signal, &mut [0]).is_ok() {
                 std::thread::sleep(CLEAN_UP);
-                let code = if got_term.load(Ordering::Relaxed) {
-                    143
-                } else {
-                    130
-                };
-                std::process::exit(code);
+                std::process::exit(code.load(Ordering::Relaxed) as i32);
             }
         });
     } else if std::process::id() == 1 {
-        let always = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let always = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let _ = signal_hook::flag::register_conditional_shutdown(
             signal_hook::consts::SIGINT,
             130,
-            std::sync::Arc::clone(&always),
+            Arc::clone(&always),
         );
         let _ = signal_hook::flag::register_conditional_shutdown(
             signal_hook::consts::SIGTERM,
@@ -365,7 +367,8 @@ fn end_on_interrupt(cleans: bool) {
         // Run a dedicated Ctrl+C watchdog off the main thread so a blocked
         // stdout/stderr pipe still honors the 5-second clean-up deadline and
         // exits immediately on a second Ctrl+C.
-        std::thread::spawn(|| {
+        let code = Arc::clone(&caught);
+        std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -376,6 +379,7 @@ fn end_on_interrupt(cleans: bool) {
                 if tokio::signal::ctrl_c().await.is_err() {
                     return;
                 }
+                code.store(130, std::sync::atomic::Ordering::Relaxed);
                 ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
                 ta_import::request_stop();
                 ta_export::cli::request_stop();
@@ -387,6 +391,7 @@ fn end_on_interrupt(cleans: bool) {
             });
         });
     }
+    caught
 }
 
 /// --data-dir selects the folders before the settings load, so a

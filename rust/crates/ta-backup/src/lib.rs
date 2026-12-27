@@ -849,7 +849,7 @@ impl Archive {
                 } else {
                     let (inserted, refused) =
                         self.store(chat, &batch, &[], now, false, None).await?;
-                    pending -= refused as i32;
+                    pending -= refused.len() as i32;
                     client.messages_inserted(inserted);
                 }
                 batch.clear();
@@ -968,13 +968,13 @@ impl Archive {
 
     /// Commit one batch without updating the incremental sweep cursor.
     /// Reject the whole batch if any row was prepared for another account or chat.
-    /// Returns how many messages the database refused.
+    /// Returns the ids of the messages that the database refused.
     pub async fn recover(
         &self,
         chat: i64,
         batch: &[Prepared],
         now: NaiveDateTime,
-    ) -> Result<usize> {
+    ) -> Result<Vec<i64>> {
         self.recover_enriched(chat, batch, &[], now).await
     }
 
@@ -986,7 +986,7 @@ impl Archive {
         batch: &[Prepared],
         extras: &[Extra],
         now: NaiveDateTime,
-    ) -> Result<usize> {
+    ) -> Result<Vec<i64>> {
         let (_, refused) = self.store(chat, batch, extras, now, true, None).await?;
         Ok(refused)
     }
@@ -995,7 +995,7 @@ impl Archive {
     /// each message in its own transaction instead, with each detail on its own,
     /// set aside only the refused row, and move the cursor past it. Any other
     /// error ends the batch before the cursor. Counts the new messages and
-    /// the refused ones.
+    /// lists the refused ones.
     async fn store(
         &self,
         chat: i64,
@@ -1004,7 +1004,7 @@ impl Archive {
         now: NaiveDateTime,
         recovery: bool,
         cursor: Option<(i64, i32)>,
-    ) -> Result<(usize, usize)> {
+    ) -> Result<(usize, Vec<i64>)> {
         let write = async |batch: &[Prepared], cursor: Option<(i64, i32)>, alone: bool| {
             let (mut tx, inserted, lost) =
                 self.write_batch(chat, batch, now, recovery, alone).await?;
@@ -1019,15 +1019,15 @@ impl Archive {
         };
         match write(batch, cursor, false).await {
             Err(Error::Refused(_)) => {}
-            result => return result.map(|(inserted, _)| (inserted, 0)),
+            result => return result.map(|(inserted, _)| (inserted, vec![])),
         }
-        let (mut inserted, mut refused) = (0, 0_i32);
+        let (mut inserted, mut refused) = (0, vec![]);
         for item in batch {
             let id = item.message.id;
             let one = std::slice::from_ref(item);
             let lost = match write(one, None, true).await {
                 Err(Error::Refused(code)) => {
-                    refused += 1;
+                    refused.push(id);
                     vec![("message", code)]
                 }
                 result => {
@@ -1041,9 +1041,10 @@ impl Archive {
             }
         }
         if let Some((last, count)) = cursor {
-            write(&[], Some((last, count - refused)), false).await?;
+            let count = count - refused.len() as i32;
+            write(&[], Some((last, count)), false).await?;
         }
-        Ok((inserted, refused as usize))
+        Ok((inserted, refused))
     }
 
     /// `alone`: a refused sender, file row or list of reactions costs only itself.

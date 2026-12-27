@@ -182,6 +182,10 @@ pub async fn set_setting(admin: Admin, Path(key): Path<String>, body: Bytes) -> 
     if !(1..=255).contains(&key.chars().count()) {
         return Err(bad("Invalid key"));
     }
+    // The backup sends what these rows hold, with its own URL and headers.
+    if key.starts_with("event_webhook.") {
+        return Err(bad("Only the backup writes this key"));
+    }
     let data = object(&body)?;
     if data["value"].is_null() {
         return Err(bad("value is required"));

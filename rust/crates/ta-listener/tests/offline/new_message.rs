@@ -563,6 +563,49 @@ async fn an_edit_before_its_own_new_message_sends_one_event(db: Database) {
     assert_eq!(events(&server, 1).await, [expected]);
 }
 
+/// A backup stored the message first, and the check for that fails once after
+/// the edit is stored. The edit waits for the event of its new message.
+#[tokio::test]
+async fn an_edit_waits_for_the_new_message_that_could_not_be_announced() {
+    let db = sqlite().await;
+    let server = hook(204).await;
+    let cfg = settings(&server, ALL, &[]);
+    let mut l = live(&db, &cfg).await;
+    const ROWS: &str =
+        "INSERT INTO chats(account_id,id,ref,type,title,last_synced_message_id) VALUES(1,-9,'9','group','Test Group',0);
+         INSERT INTO messages(account_id,chat_id,id,sender_id,date,text,created_at,is_outgoing,is_pinned,is_deleted)
+         VALUES(1,-9,6,123456789,'1970-01-01 00:00:40','hello','2999-01-01 00:00:00',0,0,0);
+         CREATE TRIGGER spoil AFTER UPDATE OF text ON messages
+         BEGIN UPDATE messages SET created_at='no time' WHERE id=NEW.id; END";
+    execute(&db, ROWS, "").await;
+    let edited = || {
+        let mut m = hello(6, USER);
+        m.message = "edited".into();
+        m
+    };
+    let mut current = edited();
+    current.edit_date = Some(50);
+    let update = envelope(
+        vec![edit(edited(), 50), new(current)],
+        vec![user(USER, "Test User")],
+    );
+    for _ in 0..2 {
+        assert!(l.apply(&mut Offline, &update).await.is_err());
+        events(&server, 0).await;
+    }
+    const REPAIR: &str = "DROP TRIGGER spoil; UPDATE messages SET created_at='2999-01-01 00:00:00'";
+    execute(&db, REPAIR, "").await;
+    l.apply(&mut Offline, &update).await.unwrap();
+    let sent = events(&server, 2).await;
+    assert_eq!(ids(&sent), [("message_new", 6), ("message_edited", 6)]);
+    assert_eq!(sent[1]["old_text"], "hello");
+    assert_eq!(sent[1]["new_text"], "edited");
+    // The same envelope again sends nothing, and nothing is left to send.
+    l.apply(&mut Offline, &update).await.unwrap();
+    stop(&mut l).await;
+    events(&server, 2).await;
+}
+
 async fn a_service_message_sends_nothing(db: Database) {
     let server = hook(204).await;
     let cfg = settings(&server, ALL, &[("INCLUDE_CHAT_IDS", "-9")]);

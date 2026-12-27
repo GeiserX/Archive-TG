@@ -588,10 +588,11 @@ fn ctrl_c_during_a_download_leaves_an_archive_that_is_not_busy() {
         let (env, config) = settings(root.as_ref());
         // What `main` does, without Telegram.
         let runtime = runtime();
+        let caught = Default::default();
         let code = runtime.block_on(async {
             tokio::select! {
                 biased;
-                code = crate::interrupted() => code,
+                code = crate::interrupted(&caught) => code,
                 _ = with_sweep(&env, async |db| {
                     let sweeps = Downloading {
                         db,

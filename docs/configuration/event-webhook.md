@@ -59,7 +59,7 @@ Set these in the backup service's environment, for example in `.env`.
 | `EVENT_WEBHOOK_EVENTS` | `message_edited,message_deleted` | Which events fire, comma-separated, in any case: `message_new`, `message_edited`, `message_deleted`. The list replaces the default, so name every event you want. |
 | `EVENT_WEBHOOK_CHAT_IDS` | empty | Comma-separated chat ids to fire for. Empty means every chat the listener processes. |
 | `EVENT_WEBHOOK_BODY_TEMPLATE` | empty | Request body with placeholders. Empty means the [default body](#default-body). |
-| `EVENT_WEBHOOK_RETRY_HOURS` | `24` | How long an event that did not arrive is [sent again](#retries-after-an-outage). `0` turns these retries off: an event is lost after its 3 attempts. |
+| `EVENT_WEBHOOK_RETRY_HOURS` | `24` | How long an event that did not arrive is [sent again](#retries-after-an-outage). `0` turns these retries off: an event is lost after its 3 attempts, and the events that still wait from an earlier run are given up without another attempt. |
 | `EVENT_WEBHOOK_RETRY_MAX_SECONDS` | `900` | The longest wait between two of these retries. The first wait is 30 seconds, and each failure doubles it up to this value. Values below 30 count as 30. |
 
 The two retry settings take whole numbers. Any other value logs a warning, and the default applies.
@@ -257,8 +257,8 @@ When the 3 attempts fail with a transport error, HTTP 429 or a 5xx response, the
 - An event is given up when its next retry would come later than `EVENT_WEBHOOK_RETRY_HOURS` after it was stored, or when the receiver refuses it with a permanent failure. An event that grew too old while the backup was off gets one last try.
 - At most 8,192 events wait for each account. Past that, new events that fail are dropped.
 - The request body is stored as it was rendered. The URL and the headers are not stored: a retry uses the current ones. A change of the template, the events or the chat ids does not affect events that already wait.
-- Your receiver can get events that are hours old. Check `date` if that matters, or set `EVENT_WEBHOOK_RETRY_HOURS=0`.
-- The stored bodies can hold message text. They are in the `app_settings` table, in rows whose key starts with `event_webhook.queue.`, and `GET /api/admin/settings` shows them to the master login. A row is deleted when its events arrive or are given up.
+- Your receiver can get events that are hours old. Check `date` if that matters, or set `EVENT_WEBHOOK_RETRY_HOURS=0`. That also gives up the events that already wait.
+- The stored bodies can hold message text. They are in the `app_settings` table, in rows whose key starts with `event_webhook.queue.`, and `GET /api/admin/settings` shows them to the master login. `PUT /api/admin/settings/{key}` refuses these keys. A row is deleted when its events arrive or are given up.
 
 When the backup gives up a stored event, it logs:
 

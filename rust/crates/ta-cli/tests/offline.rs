@@ -1380,6 +1380,66 @@ async fn ctrl_c_ends_an_export_without_its_unfinished_file() {
     }
 }
 
+/// The signal comes while the settings load, so before the command starts. The
+/// command then does nothing and ends with the code of the signal.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_signal_before_the_command_starts_stops_it() {
+    let f = Fixture::new();
+    f.migrate();
+    let db = f.db().await;
+    sqlx::raw_sql(
+        "INSERT INTO chats (account_id,id,ref,type,title,last_synced_message_id)
+         VALUES (1,7,'room','private','synthetic',0);
+         INSERT INTO messages (account_id,chat_id,id,sender_id,date,text,is_outgoing,is_pinned)
+         VALUES (1,7,1,7,'2024-01-02 12:00:00','text',0,0)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    db.close().await;
+    // The settings come through a pipe, so the command waits for this test.
+    let pipe = f.0.path().join("settings");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let target = f.0.path().join("chat.json");
+    for (signal, code) in [(None, 0), (Some("-INT"), 130), (Some("-TERM"), 143)] {
+        let _ = fs::remove_file(&target);
+        let mut child = f
+            .command()
+            .arg("--env-file")
+            .arg(&pipe)
+            .args(["export-chat", "--chat", "room", "--format", "json"])
+            .arg("--output")
+            .arg(&target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // This open ends when the command opens its side.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let side = pipe.clone();
+        std::thread::spawn(move || tx.send(fs::OpenOptions::new().write(true).open(side)));
+        let Ok(settings) = rx.recv_timeout(Duration::from_secs(60)) else {
+            child.kill().unwrap();
+            panic!("the command did not read its settings");
+        };
+        if let Some(signal) = signal {
+            let pid = child.id().to_string();
+            let sent = Command::new("kill").args([signal, &pid]).status().unwrap();
+            assert!(sent.success());
+        }
+        drop(settings.unwrap());
+        assert_eq!(ended(&mut child).code(), Some(code), "{signal:?}");
+        assert_eq!(target.exists(), signal.is_none(), "{signal:?}");
+    }
+}
+
 /// A `backup` that gets Ctrl+C while it works deletes its private copies.
 #[cfg(unix)]
 #[tokio::test]

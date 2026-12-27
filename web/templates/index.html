@@ -19030,6 +19030,10 @@
                 }
                 const scheduleChatPositionSave = () => {
                     clearTimeout(chatPositionSaveTimer)
+                    chatPositionSaveTimer = null
+                    // The hits are not the chat. They stay on screen after the box is
+                    // cleared, until the debounce ends.
+                    if (messageSearchActive() || messageSearchDebounceTimer) return
                     chatPositionSaveTimer = setTimeout(saveCurrentChatPosition, 300)
                 }
                 // The first typed letter ends the saves, but the rows on screen are

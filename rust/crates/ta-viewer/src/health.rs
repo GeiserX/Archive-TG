@@ -12,11 +12,15 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
+use tokio::time::Instant;
 
 use crate::Shared;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(1);
+/// The image's health check waits 5 seconds for the whole answer. The optional
+/// totals end before that, however long the check of the database took.
+const WEBHOOK_BY: Duration = Duration::from_secs(4);
 const COUNT: &str = "SELECT COUNT(id) FROM chats";
 /// One row for each account whose backup sends event webhooks. ta-notify
 /// writes them.
@@ -144,15 +148,22 @@ impl DatabaseProbe {
     }
 }
 
+/// What an optional read gives, if it ends in the time that is left for it.
+async fn in_time<T>(began: Instant, read: impl Future<Output = Option<T>>) -> Option<T> {
+    let left = WEBHOOK_BY.saturating_sub(began.elapsed());
+    let read = tokio::time::timeout(left.min(WEBHOOK_TIMEOUT), read);
+    read.await.ok().flatten()
+}
+
 pub(super) async fn check(State(config): State<Shared>) -> Response {
     let Some(probe) = &config.database else {
         return Json(json!({"status":"ok"})).into_response();
     };
+    let began = Instant::now();
     match tokio::time::timeout(TIMEOUT, probe.count()).await {
         Ok(Ok(_)) => {
             let mut answer = json!({"status":"ok","database":"connected"});
-            let webhook = tokio::time::timeout(WEBHOOK_TIMEOUT, probe.webhook()).await;
-            if let Ok(Some(webhook)) = webhook {
+            if let Some(webhook) = in_time(began, probe.webhook()).await {
                 answer["event_webhook"] = webhook;
             }
             Json(answer).into_response()
@@ -175,6 +186,21 @@ mod tests {
             DatabaseProbe::from_url("not-a-url").err(),
             Some("Invalid DATABASE_URL (percent-encode @ / ? # in the password)")
         );
+    }
+
+    /// The check of the database takes this long, and then the totals hang.
+    #[tokio::test(start_paused = true)]
+    async fn slow_totals_never_delay_the_answer_past_the_container_check() {
+        for (check, end) in [(0, 1000), (2500, 3500), (3500, 4000), (4500, 4500)] {
+            let began = Instant::now();
+            tokio::time::sleep(Duration::from_millis(check)).await;
+            let totals = in_time(began, std::future::pending::<Option<()>>()).await;
+            assert_eq!(totals, None);
+            let took = began.elapsed().as_millis();
+            assert!((end..end + 10).contains(&took), "{check}: {took}");
+        }
+        let read = async { Some(5) };
+        assert_eq!(in_time(Instant::now(), read).await, Some(5));
     }
 
     async fn answer(database: DatabaseProbe) -> (StatusCode, Value) {

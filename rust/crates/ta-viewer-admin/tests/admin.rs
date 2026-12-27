@@ -493,6 +493,15 @@ async fn settings_upsert_and_audit_filters() {
         json!({"settings":{"sample":"42","theme":"dark"}})
     );
     call(&app, "PUT", "settings/sample", json!({"value":null}), 400).await;
+    // The backup sends what these rows hold, with its own URL and headers.
+    for key in ["event_webhook.queue.1.7.3", "event_webhook.totals.1"] {
+        let path = format!("settings/{key}");
+        call(&app, "PUT", &path, json!({"value":"{}"}), 400).await;
+    }
+    assert_eq!(
+        get(&app, "settings").await,
+        json!({"settings":{"sample":"42","theme":"dark"}})
+    );
     call(
         &app,
         "PUT",
