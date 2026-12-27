@@ -86,7 +86,7 @@ impl Dialog {
                 d.phone = u.phone.clone();
                 d.deleted = u.deleted;
                 d.partial = u.min;
-                d.username = u.username.clone();
+                d.username = crate::handle(&u.username, &u.usernames);
                 d.kind.is_bot = u.bot;
                 d.kind.is_user = !u.bot;
             }
@@ -122,7 +122,7 @@ impl Dialog {
                 d.peer = PeerRef::from(c);
                 d.avatar = ta_assets::avatar::Avatar::channel(c);
                 d.name = c.title.clone();
-                d.username = c.username.clone();
+                d.username = crate::handle(&c.username, &c.usernames);
                 d.kind.is_group = c.megagroup;
                 d.kind.is_channel = !c.megagroup;
                 d.participants = c.participants_count;

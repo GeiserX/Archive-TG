@@ -16,6 +16,7 @@ mod receipt;
 #[cfg(unix)]
 mod refused;
 mod staging;
+mod usernames;
 
 const CHAT: i64 = -1_000_000_000_007;
 const OWNER: i64 = 71;

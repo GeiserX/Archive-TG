@@ -1157,3 +1157,6 @@ fn peer(id: i64) -> User {
         first_name: String::new(),
     }
 }
+
+#[cfg(test)]
+mod tests;

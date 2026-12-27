@@ -19,7 +19,8 @@ use chrono::Utc;
 use dialogs::{Catalog, Dialog};
 pub use forwards::{name_forwards, session_names, unnamed_forwards};
 pub use mapping::{
-    Attachment, Extra, Mapped, Names, convert, map_content, names, preview_file, profiles, topic,
+    Attachment, Extra, Mapped, Names, convert, handle, map_content, names, preview_file, profiles,
+    topic,
 };
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
