@@ -1129,13 +1129,15 @@ const searchQuery = ref('')
 const searchActiveIndex = ref(-1)
 const filteredChats = ref([])
 const MESSAGE_SEARCH_MAX_OFFSET = 5000
-const messageSearch = ref({ results: [], loading: false, hasMore: false, error: '', total: 0, index: 0 })
+const messageSearch = ref({ results: [], offset: 0, loading: false, hasMore: false, error: '', total: 0, index: 0 })
+const searchGeneration = 0
+const messageRowsGeneration = 0
 let globalSearchNavSeq = 0
 const runMessageSearch = async () => {
     await AT_AWAIT()
     const state = messageSearch.value
     if (LOOKUP_FAILS) state.error = 'failed'
-    else state.results.push({ chat: CHATS.target, id: 42 })
+    else state.offset = state.results.push({ chat: CHATS.target, id: 42 })
     state.hasMore = false
 }
 // The date picker: the day has a message, 42.

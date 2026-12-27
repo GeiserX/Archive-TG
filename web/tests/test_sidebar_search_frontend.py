@@ -19,10 +19,12 @@ const searchActive = computed(() => searchQuery.value.trim().length > 0);
 const searchActiveIndex = ref(-1);
 const searchInput = ref({ focus() { focused.push('focus'); }, blur() { focused.push('blur'); } });
 const focused = [];
-const messageSearch = ref({ results: [], loading: false, hasMore: false, error: '', truncated: false, indexed: true });
+const messageSearch = ref({ results: [], offset: 0, loading: false, hasMore: false, error: '', truncated: false, indexed: true, total: 0, total_capped: false, index: 0 });
 const MESSAGE_SEARCH_MAX_OFFSET = 5000;
 const messageSearchSentinel = ref(null);
 let searchGeneration = 0;
+let chatRowsGeneration = 0;
+let messageRowsGeneration = 0;
 let messageSearchObserver = null;
 const searchResults = ref([]);
 const searchLoading = ref(false);
@@ -42,10 +44,7 @@ const selectChat = async chat => { opened.push(['chat', chat.ref]); };
 // The reader changes no view here: every jump stays current.
 const startViewJump = () => ({ current: () => true, pick: open => open() });
 const openNotificationTarget = async (chatRef, messageId) => { opened.push(['message', chatRef, messageId]); await new Promise(r => setTimeout(r, 5)); selectedChat.value = { ref: chatRef }; return openOutcome; };
-const selectGlobalMessageResult = async (row, index) => {
-    messageSearch.value.index = index;
-    await openMessageSearchResult(row);
-};
+globalThis.document = { getElementById: () => null };
 const requests = [];
 // Each request resolves when the test releases it, so answer order is under test control.
 const pending = new Map();
@@ -70,6 +69,13 @@ const chatUrl = q => `/api/chats?search=${encodeURIComponent(q)}&limit=1000`;
 const msgUrl = (q, offset = 0) => `/api/search/messages?q=${encodeURIComponent(q)}&limit=20&offset=${offset}`;
 """
 
+SIMPLE_CLICK = """
+const selectGlobalMessageResult = async (row, index) => {
+    messageSearch.value.index = index;
+    await openMessageSearchResult(row);
+};
+"""
+
 FUNCTIONS = (
     "onSearchInput",
     "dispatchSearch",
@@ -88,7 +94,7 @@ FUNCTIONS = (
 )
 
 
-def _script(body: str) -> str:
+def _script(body: str, navigation: str = SIMPLE_CLICK) -> str:
     html = INDEX_HTML.read_text(encoding="utf-8")
     lifted = [
         _extract_const_arrow_function(
@@ -111,7 +117,31 @@ def _script(body: str) -> str:
         )
         for name in FUNCTIONS
     ]
-    return "\n".join([PRELUDE, *lifted, body])
+    if "const searchRowIsCurrent = " in html:
+        lifted.append(_extract_const_arrow_function(html, "searchRowIsCurrent", asynchronous=False))
+    return "\n".join([PRELUDE, *lifted, navigation, body])
+
+
+def _navigation_script(body: str) -> str:
+    """The same program with the page's own row click and Previous/Next."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    names = ("selectGlobalMessageResult", "openGlobalMessageAt")
+    lifted = [_extract_const_arrow_function(html, name, asynchronous=True) for name in names]
+    helpers = """
+const hit = (id, chat = 'c') => ({ id, chat: { ref: chat } });
+const hits = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => hit(from - i));
+const ids = () => messageSearch.value.results.map(row => row.id);
+// Search for 'q' and answer both halves: no chat, and this first page.
+const firstPage = async body => {
+    searchQuery.value = 'q';
+    onSearchInput();
+    onSearchEnter();
+    answer(chatUrl('q'), { chats: [] });
+    answer(msgUrl('q'), body);
+    await sleep(1);
+};
+"""
+    return _script(helpers + body, "\n".join(["let globalSearchNavSeq = 0;", *lifted]))
 
 
 def test_one_keystroke_searches_chats_and_messages_after_the_debounce() -> None:
@@ -203,8 +233,6 @@ def test_enter_flushes_the_debounce_once_and_opens_the_highlighted_row() -> None
     await settle();
 
     // Down twice walks past the one chat hit onto the message hit; Enter opens it.
-    const document = { getElementById: () => null };
-    globalThis.document = document;
     moveSearchSelection(1);
     moveSearchSelection(1);
     assert.equal(searchActiveIndex.value, 1);
@@ -221,6 +249,216 @@ def test_enter_flushes_the_debounce_once_and_opens_the_highlighted_row() -> None
     assert.equal(searchQuery.value, '');
     onSearchEscape();
     assert.deepEqual(focused.slice(-2), ['focus', 'blur']);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_only_rows_of_the_current_query_can_be_selected() -> None:
+    """The old rows stay on screen, but Down and Enter must not open one of them."""
+    _run_node(
+        _navigation_script("""
+(async () => {
+    searchQuery.value = 'old';
+    onSearchInput();
+    onSearchEnter();
+    answer(chatUrl('old'), { chats: [{ ref: 'oldChat' }] });
+    answer(msgUrl('old'), { results: [hit(1), hit(2)], total: 2, has_more: false });
+    await sleep(1);
+
+    searchQuery.value = 'new';
+    onSearchInput();
+    // Once before the debounce, which Enter ends, and once before any answer.
+    for (const stage of ['debounce', 'answer']) {
+        moveSearchSelection(1);
+        assert.equal(searchActiveIndex.value, -1, `an old row was highlighted before the ${stage}`);
+        onSearchEnter();
+        await openGlobalMessageAt(1);
+        assert.deepEqual(opened, [], `an old row opened before the ${stage}`);
+    }
+    assert.deepEqual(requests.slice(2), [chatUrl('new'), msgUrl('new')]);
+    assert.deepEqual(searchResults.value.map(c => c.ref), ['oldChat'], 'the list does not blink');
+    assert.deepEqual(ids(), [1, 2]);
+
+    // The chats answered: they open, and a slow message search does not matter.
+    answer(chatUrl('new'), { chats: [{ ref: 'newChat' }] });
+    await sleep(1);
+    moveSearchSelection(1);
+    moveSearchSelection(1);
+    assert.equal(searchActiveIndex.value, 0, 'the old messages are not in the walk');
+    onSearchEnter();
+    await sleep(1);
+    assert.deepEqual(opened, [['chat', 'newChat']]);
+
+    answer(msgUrl('new'), { results: [hit(9)], total: 1, has_more: false });
+    await sleep(1);
+    moveSearchSelection(1);
+    onSearchEnter();
+    await sleep(10);
+    assert.deepEqual(opened[1], ['message', 'c', 9]);
+    assert.equal(opened.length, 2);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_a_click_opens_a_row_of_an_older_query_without_highlighting_its_successor() -> None:
+    _run_node(
+        _navigation_script("""
+(async () => {
+    await firstPage({ results: [hit(1), hit(2)], total: 2, has_more: false });
+    searchQuery.value = 'qu';
+    onSearchInput();
+    onSearchEnter();
+    await selectGlobalMessageResult(messageSearch.value.results[1], 1);
+    assert.deepEqual(opened, [['message', 'c', 2]]);
+    answer(chatUrl('qu'), { chats: [] });
+    answer(msgUrl('qu'), { results: [hit(8), hit(7)], total: 2, has_more: false });
+    await sleep(1);
+    onSearchEnter();
+    await sleep(10);
+    assert.equal(opened.length, 1, 'Enter opened a row that nobody highlighted');
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_messages_stay_selectable_while_the_chats_are_retried() -> None:
+    _run_node(
+        _navigation_script("""
+(async () => {
+    searchQuery.value = 'q';
+    onSearchInput();
+    onSearchEnter();
+    fail(chatUrl('q'), 503);
+    answer(msgUrl('q'), { results: [hit(5)], total: 1, has_more: false });
+    await sleep(1);
+    retryChatSearch();
+    moveSearchSelection(1);
+    onSearchEnter();
+    await sleep(10);
+    assert.deepEqual(opened, [['message', 'c', 5]]);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_a_failed_new_query_leaves_no_rows_and_no_count() -> None:
+    _run_node(
+        _navigation_script("""
+(async () => {
+    await firstPage({ results: hits(30, 11), total: 30, total_capped: true, has_more: true });
+    await openGlobalMessageAt(3);
+    opened.length = 0;
+    searchQuery.value = 'qu';
+    onSearchInput();
+    onSearchEnter();
+    answer(chatUrl('qu'), { chats: [] });
+    fail(msgUrl('qu'), 500);
+    await sleep(1);
+    const { results, offset, total, total_capped, index, hasMore, error } = messageSearch.value;
+    assert.deepEqual({ results, offset, total, total_capped, index, hasMore },
+        { results: [], offset: 0, total: 0, total_capped: false, index: 0, hasMore: false });
+    assert.equal(error, 'Search failed. Try again.');
+    moveSearchSelection(1);
+    onSearchEnter();
+    assert.deepEqual(opened, []);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_a_row_that_moved_into_the_next_page_is_shown_once() -> None:
+    """A newer message moves a row to the next page. Next still reaches the last hit."""
+    _run_node(
+        _navigation_script("""
+(async () => {
+    await firstPage({ results: hits(21, 2), total: 21, has_more: true });
+    const next = openGlobalMessageAt(20);
+    await sleep(1);
+    answer(msgUrl('q', 20), { results: [hit(2), hit(1)], total: null, has_more: false });
+    await next;
+    assert.deepEqual(ids(), hits(21, 1).map(row => row.id));
+    assert.deepEqual(opened, [['message', 'c', 1]]);
+    assert.equal(messageSearch.value.total, 21);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_the_same_message_id_in_two_chats_is_two_hits() -> None:
+    _run_node(
+        _navigation_script("""
+(async () => {
+    await firstPage({ results: [hit(7, 'a'), hit(7, 'b')], total: 3, has_more: true });
+    runMessageSearch(true);
+    await sleep(1);
+    answer(msgUrl('q', 2), { results: [hit(7, 'b'), hit(7, 'c')], total: null, has_more: false });
+    await sleep(1);
+    assert.deepEqual(messageSearch.value.results.map(row => row.chat.ref), ['a', 'b', 'c']);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_next_goes_past_a_page_of_repeats() -> None:
+    """A page can add no row and still not be the last one."""
+    _run_node(
+        _navigation_script("""
+(async () => {
+    await firstPage({ results: hits(40, 21), total: 21, has_more: true });
+    const next = openGlobalMessageAt(20);
+    await sleep(1);
+    answer(msgUrl('q', 20), { results: hits(40, 21), total: null, has_more: true });
+    await sleep(1);
+    assert.equal(ids().length, 20);
+    assert.ok(pending.has(msgUrl('q', 40)), 'the third page is asked for at the raw offset');
+    answer(msgUrl('q', 40), { results: [hit(20)], total: null, has_more: false });
+    await next;
+    assert.deepEqual(opened, [['message', 'c', 20]]);
+    assert.deepEqual(requests.slice(1), [msgUrl('q'), msgUrl('q', 20), msgUrl('q', 40)]);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_an_empty_page_ends_the_paging_and_settles_the_count() -> None:
+    _run_node(
+        _navigation_script("""
+(async () => {
+    await firstPage({ results: hits(20, 1), total: 25, total_capped: true, has_more: true });
+    runMessageSearch(true);
+    await sleep(1);
+    answer(msgUrl('q', 20), { results: [], total: null, has_more: true });
+    await sleep(1);
+    const { hasMore, total, total_capped, truncated } = messageSearch.value;
+    assert.deepEqual({ hasMore, total, total_capped, truncated },
+        { hasMore: false, total: 20, total_capped: false, truncated: false });
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_the_offset_ceiling_counts_repeats_and_keeps_the_servers_total() -> None:
+    _run_node(
+        _navigation_script("""
+(async () => {
+    // Every page starts with the last row of the page before it.
+    const page = n => hits(10000 - 19 * n, 10000 - 19 * n - 19);
+    await firstPage({ results: page(0), total: 9000, total_capped: true, has_more: true });
+    for (let n = 1; n < 250; n++) {
+        runMessageSearch(true);
+        await settle();
+        answer(msgUrl('q', 20 * n), { results: page(n), total: null, has_more: true });
+        await settle();
+    }
+    const before = requests.length;
+    runMessageSearch(true);
+    await settle();
+    assert.equal(requests.length, before, 'no request at the ceiling');
+    const { results, total, total_capped, truncated, hasMore } = messageSearch.value;
+    assert.deepEqual({ rows: results.length, total, total_capped, truncated, hasMore },
+        { rows: 4751, total: 9000, total_capped: true, truncated: true, hasMore: false });
 })().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
 """)
     )

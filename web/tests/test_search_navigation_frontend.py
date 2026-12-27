@@ -69,8 +69,11 @@ const assert = require('node:assert/strict');
 const ref = value => ({ value });
 const MESSAGE_SEARCH_MAX_OFFSET = 5000;
 const messageSearch = ref({
-    results: [], loading: false, hasMore: true, total: 60, total_capped: false, index: 0,
+    results: [], offset: 0, loading: false, hasMore: true, total: 60, total_capped: false, index: 0,
 });
+// The rows on screen answer the query in the field.
+const searchGeneration = 0;
+const messageRowsGeneration = 0;
 const searchQuery = ref('lantern');
 const filteredChats = ref([{ ref: 'c1' }]);
 const searchActiveIndex = ref(-1);
@@ -86,6 +89,7 @@ const runMessageSearch = async (append = false) => {
     const start = state.results.length;
     const rows = Array.from({ length: 20 }, (_, index) => ({ id: start + index + 1 }));
     state.results = append ? state.results.concat(rows) : rows;
+    state.offset = state.results.length;
     state.hasMore = state.results.length < state.total;
     if (!append) state.index = 0;
     pageLoads++;
@@ -923,6 +927,7 @@ def test_sidebar_walk_stops_when_the_query_changes() -> None:
         + """
 (async () => {
     messageSearch.value.results = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
+    messageSearch.value.offset = 20;
     messageSearch.value.index = 19;
     const walk = openGlobalMessageAt(20);
     // The reader types a new query while page two is loading.
@@ -949,9 +954,10 @@ const assert = require("node:assert/strict");
 const ref = value => ({ value });
 const MESSAGE_SEARCH_MAX_OFFSET = 5000;
 const searchQuery = ref('lantern');
-const messageSearch = ref({ results: [], loading: false, hasMore: true, error: '', truncated: false,
+const messageSearch = ref({ results: [], offset: 0, loading: false, hasMore: true, error: '', truncated: false,
     indexed: true, total: 0, total_capped: false, index: 0 });
 let searchGeneration = 0;
+let messageRowsGeneration = 0;
 const isAuthenticated = ref(true);
 const nextTick = async () => {};
 const observeMessageSearchSentinel = () => {};
@@ -1288,10 +1294,11 @@ def test_sidebar_walk_stops_when_the_same_words_are_searched_again() -> None:
         + """
 (async () => {
     messageSearch.value.results = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
+    messageSearch.value.offset = 20;
     messageSearch.value.index = 19;
     const walk = openGlobalMessageAt(20);
     // Cleared and typed again while page two loads: a new state, the same query.
-    messageSearch.value = { results: [], loading: false, hasMore: true, total: 60, total_capped: false, index: 0 };
+    messageSearch.value = { results: [], offset: 0, loading: false, hasMore: true, total: 60, total_capped: false, index: 0 };
     searchActiveIndex.value = -1;
     await runMessageSearch(false);
     await walk;
@@ -1313,6 +1320,7 @@ def test_sidebar_walk_stops_paging_as_soon_as_the_query_changes() -> None:
         + """
 (async () => {
     messageSearch.value.results = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
+    messageSearch.value.offset = 20;
     messageSearch.value.index = 19;
     const walk = openGlobalMessageAt(45);
     searchQuery.value = 'campfire';
@@ -1382,6 +1390,7 @@ const runMessageSearch = async () => {
     }
     messageSearch.value.error = '';
     messageSearch.value.results.push({ id: 21 });
+    messageSearch.value.offset = 21;
 };
 """
         + _functions(html, (("openGlobalMessageAt", True),))
@@ -1389,6 +1398,7 @@ const runMessageSearch = async () => {
 (async () => {
     const state = messageSearch.value;
     state.results = Array.from({ length: 20 }, (_, i) => ({ id: i + 1 }));
+    state.offset = 20;
     state.index = 19;
     await openGlobalMessageAt(20);
     assert.equal(pageLoads, 1, 'one click asked for one page');
