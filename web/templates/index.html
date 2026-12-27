@@ -8604,6 +8604,12 @@
                                     isSelectedMessage(msg) || isVersionsPanelOpenFor(msg) ? 'message-info-selected' : '',
                                     isJumpTarget(msg.id) && !isFirstInAlbum(msg, index) ? 'jump-target' : ''
                                 ]">
+                                <!-- In the pinned list: the way to the message in the chat, on
+                                     the free side of the bubble. -->
+                                <button v-if="showPinnedOnly && isOwnMessage(msg)" type="button" @click.stop="showPinnedInChat(msg)"
+                                    class="tg-icon-btn shrink-0" :aria-label="t('Show in chat')" :title="t('Show in chat')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                </button>
                                 <!-- Sender avatar gutter (#229): group + non-own only.
                                      The circle sits on the run's LAST bubble, beside the
                                      tail, as in every Telegram client; an empty gutter keeps
@@ -9491,6 +9497,10 @@
                                     </span>
                                     </div>
                                 </div>
+                                <button v-if="showPinnedOnly && !isOwnMessage(msg)" type="button" @click.stop="showPinnedInChat(msg)"
+                                    class="tg-icon-btn shrink-0" :aria-label="t('Show in chat')" :title="t('Show in chat')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                </button>
                             </div>
 
                             <!-- Date Separator - rendered AFTER message for flex-col-reverse (appears ABOVE visually).
@@ -22308,6 +22318,7 @@
                 let messageMenuSuppressClickUntil = 0
 
                 const MESSAGE_MENU_ICONS = {
+                    chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
                     copy: 'M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M16 17H7a2 2 0 0 1-2-2V7',
                     link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
                     media: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 15l4-4 3 3 3-3 2 2',
@@ -22331,10 +22342,24 @@
                     a.remove()
                 }
 
+                // Out of the pinned list, to the message in the chat around it.
+                const showPinnedInChat = async (msg) => {
+                    // A jump: a jump or a link still on its way stops here.
+                    startViewJump()
+                    closePinnedView()
+                    await loadMessagesAroundDate(msg.id, msg.date)
+                }
+
                 const messageMenuActions = computed(() => {
                     const msg = messageMenu.value?.msg
                     if (!msg) return []
                     const actions = []
+                    if (showPinnedOnly.value) {
+                        actions.push({
+                            id: 'showInChat', label: t('Show in chat'), icon: MESSAGE_MENU_ICONS.chat,
+                            run: () => showPinnedInChat(msg),
+                        })
+                    }
                     if (msg.text) {
                         actions.push({
                             id: 'copy', label: t('Copy text'), icon: MESSAGE_MENU_ICONS.copy,
@@ -24934,6 +24959,7 @@
                     handlePinnedClick,
                     openPinnedView,
                     closePinnedView,
+                    showPinnedInChat,
                     // Media Gallery (v7.10.0)
                     showMediaGallery,
                     mediaGalleryTab,
