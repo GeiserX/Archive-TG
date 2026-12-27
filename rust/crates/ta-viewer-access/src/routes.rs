@@ -122,30 +122,29 @@ impl Auth {
     // exceed the limit. Invalid or empty JSON never consumes a slot.
     pub(super) fn attempt(&self, ip: &str, record: bool, is_share: bool) -> Result<(), Failure> {
         let ip = &ip[..ip.floor_char_boundary(ADDRESS_BYTES)];
+        let too_many = || {
+            Failure::fixed(
+                429,
+                if is_share {
+                    "Too many attempts. Try again later."
+                } else {
+                    "Too many login attempts. Try again later."
+                },
+            )
+        };
         let mut attempts = self.attempts.lock().unwrap();
         if let Some(times) = attempts.get_mut(ip) {
             times.retain(|t| t.elapsed().as_secs() < 300);
             if times.len() >= 15 {
-                return Err(Failure::fixed(
-                    429,
-                    if is_share {
-                        "Too many attempts. Try again later."
-                    } else {
-                        "Too many login attempts. Try again later."
-                    },
-                ));
+                return Err(too_many());
+            }
+        } else if attempts.len() >= ATTEMPT_ADDRESSES {
+            attempts.retain(|_, v| v.last().is_some_and(|t| t.elapsed().as_secs() < 300));
+            if attempts.len() >= ATTEMPT_ADDRESSES {
+                return Err(too_many());
             }
         }
         if record {
-            if attempts.len() >= ATTEMPT_ADDRESSES && !attempts.contains_key(ip) {
-                attempts.retain(|_, v| v.last().is_some_and(|t| t.elapsed().as_secs() < 300));
-                if attempts.len() >= ATTEMPT_ADDRESSES {
-                    let oldest = attempts.iter().min_by_key(|(_, v)| v.last());
-                    if let Some(oldest) = oldest.map(|(ip, _)| ip.clone()) {
-                        attempts.remove(&oldest);
-                    }
-                }
-            }
             attempts
                 .entry(ip.to_owned())
                 .or_default()

@@ -905,7 +905,10 @@ impl Tx {
         if apply {
             kept = kept && self.keep_version(&v).await?;
         } else if backup && !truncated && !same_text && m.edit_date < edited {
-            self.keep_version(&Version {
+            // Telegram has already moved past this text, so a message-ID retry
+            // cannot fetch it again. Propagate a version-write failure instead
+            // of advancing the checkpoint and dropping the stale caption.
+            self.write_version(&Version {
                 text: Some(text),
                 since: if edit_hide {
                     m.date

@@ -934,16 +934,20 @@ async fn the_login_limit_remembers_a_bounded_number_of_addresses() {
         }
         assert!(limited("192.0.2.1:4711"));
     }
+    let mut rejected = 0;
     for n in 0..20_000 {
-        assert!(fail(&format!("198.51.100.3:{n}")).is_ok());
+        if fail(&format!("198.51.100.3:{n}")).is_err() {
+            rejected += 1;
+        }
     }
     let count = auth.attempts.lock().unwrap().len();
     assert!(count <= 10_000, "{count} addresses");
-    // The newest one is remembered.
-    for _ in 0..14 {
-        assert!(fail("198.51.100.3:19999").is_ok());
-    }
-    assert!(limited("198.51.100.3:19999"));
+    assert!(
+        rejected > 0,
+        "unseen addresses at live capacity must fail closed"
+    );
+    // Existing live budgets are never evicted by a flood.
+    assert!(limited("192.0.2.1:4711"));
 }
 
 #[tokio::test]

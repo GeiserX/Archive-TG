@@ -4629,18 +4629,19 @@ async fn a_buffered_page_keeps_a_removed_caption(db: &Database, a: &Archive) {
     assert_eq!(read().await.0, "");
     // Never edited, an older edit, the same edit, a newer edit, and a stored
     // row without an edit date.
-    for (stored, incoming, text) in [
-        (hour(2), None, ""),
-        (hour(2), hour(1), ""),
-        (hour(2), hour(2), "item 7"),
-        (hour(2), hour(3), "item 7"),
-        (None, None, "item 7"),
+    for (stored, incoming, text, expected_versions) in [
+        (hour(2), None, "", 1),
+        (hour(2), hour(1), "", 1),
+        (hour(2), hour(2), "item 7", 0),
+        (hour(2), hour(3), "item 7", 0),
+        (None, None, "item 7", 0),
     ] {
         let date = stored.map_or("NULL".into(), |t| format!("'{t}'"));
         sql(
             db,
             format!(
-                "UPDATE messages SET text='',edit_date={date} WHERE chat_id=44 AND id=7;
+                "DELETE FROM message_versions;
+                 UPDATE messages SET text='',edit_date={date} WHERE chat_id=44 AND id=7;
                  UPDATE sync_status SET last_message_id=0"
             ),
         )
@@ -4650,7 +4651,10 @@ async fn a_buffered_page_keeps_a_removed_caption(db: &Database, a: &Archive) {
             .unwrap();
         let (now, versions) = read().await;
         assert_eq!(now, text, "stored {stored:?}, incoming {incoming:?}");
-        assert!(versions > 0, "the older text is kept as a version");
+        assert_eq!(
+            versions, expected_versions,
+            "stored {stored:?}, incoming {incoming:?}"
+        );
     }
     sql(db, "DELETE FROM message_versions".into()).await;
     empty(db).await;
@@ -4660,6 +4664,58 @@ async fn a_buffered_page_keeps_a_removed_caption(db: &Database, a: &Archive) {
 async fn a_buffered_page_never_restores_a_removed_caption() {
     let (db, _, _dir, a) = setup().await;
     a_buffered_page_keeps_a_removed_caption(&db, &a).await;
+}
+
+#[tokio::test]
+async fn a_failed_stale_version_write_does_not_advance_the_checkpoint() {
+    let (db, _, _dir, a) = setup().await;
+    let two = 2.try_into().unwrap();
+    let hour = |n| Some(time() + TimeDelta::hours(n));
+    let page = |edit_date| {
+        Transport::new(vec![Message {
+            edit_date,
+            ..message(7)
+        }])
+    };
+    a.sweep(&mut page(hour(1)), time(), two).await.unwrap();
+    let removed = Update::Edit(Message {
+        text: String::new(),
+        edit_date: hour(2),
+        ..message(7)
+    });
+    a.listener()
+        .dispatch(&mut page(None), &user(44), removed, time())
+        .await
+        .unwrap();
+    sql(
+        &db,
+        "DELETE FROM message_versions;
+         UPDATE sync_status SET last_message_id=0;
+         CREATE TRIGGER no_stale_version BEFORE INSERT ON message_versions
+         WHEN NEW.message_id=7 BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+            .into(),
+    )
+    .await;
+    let _ = a
+        .sweep(&mut page(hour(1)), time() + TimeDelta::hours(4), two)
+        .await;
+    let Database::Sqlite(p) = &db else {
+        unreachable!()
+    };
+    let (text, cursor): (String, i64) = sqlx::query_as(
+        "SELECT COALESCE(m.text,''), COALESCE(s.last_message_id,0)
+         FROM messages m JOIN sync_status s ON s.chat_id=m.chat_id
+         WHERE m.chat_id=44 AND m.id=7",
+    )
+    .fetch_one(p)
+    .await
+    .unwrap();
+    assert_eq!(text, "", "removed caption stays empty");
+    assert_eq!(
+        cursor, 0,
+        "checkpoint must not advance when stale version write fails"
+    );
+    sql(&db, "DROP TRIGGER no_stale_version".into()).await;
 }
 
 /// A listener that starts during a long backup tells by this time which
