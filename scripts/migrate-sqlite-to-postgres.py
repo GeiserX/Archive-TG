@@ -60,6 +60,7 @@ from telegram_archive.db.migrate import (
     MIGRATION_MODELS,
     _count_model_records,
     backfill_avatar_history,
+    check_viewer_usernames,
     migrate_sqlite_to_postgres,
     verify_migration,
 )
@@ -164,6 +165,10 @@ async def run_migration(sqlite_path: str, postgres_url: str, batch_size: int, dr
                 async with source.get_session() as session:
                     count = await _count_model_records(session, model, missing_table_is_zero=True)
                     logger.info(f"  - {model.__tablename__}: {count:,} records")
+            await check_viewer_usernames(source)
+        except ValueError as e:
+            logger.error(f"The migration would be refused: {e}")
+            return False
         finally:
             await source.close()
         return True

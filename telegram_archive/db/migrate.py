@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from .base import DatabaseManager
-from .cleaning import storable_rows
+from .cleaning import clean_values, storable_rows
 from .models import (
     Account,
     AppSettings,
@@ -128,6 +128,31 @@ async def _count_model_records(session: AsyncSession, model: type[Base], missing
     return result.scalar() or 0
 
 
+async def check_viewer_usernames(source: DatabaseManager) -> None:
+    """Raise when PostgreSQL cannot hold a viewer's username exactly as it is.
+
+    The username is the identity a trusted proxy or a login presents. Shortened
+    or changed, a grant would belong to whoever has the new name. The message
+    names the row and the length only: a username is private.
+    """
+    limit = ViewerAccount.__table__.c.username.type.length
+    async with source.get_session() as session:
+        if not await _count_model_records(session, ViewerAccount, missing_table_is_zero=True):
+            return
+        accounts = (await session.execute(select(ViewerAccount.id, ViewerAccount.username))).all()
+    refused = [
+        f"id {row.id} ({len(row.username)} characters)"
+        for row in accounts
+        if clean_values(ViewerAccount, {"username": row.username}, postgresql=True)["username"] != row.username
+    ]
+    if refused:
+        raise ValueError(
+            f"viewer_accounts.username cannot be stored unchanged in PostgreSQL for {', '.join(refused)}. "
+            f"The limit is {limit} characters, without NUL characters. Nothing was copied. "
+            "Rename or delete these viewer accounts in the SQLite archive, then run the move again."
+        )
+
+
 async def migrate_sqlite_to_postgres(
     sqlite_path: str = None, postgres_url: str = None, batch_size: int = 1000
 ) -> dict[str, int]:
@@ -188,13 +213,16 @@ async def migrate_sqlite_to_postgres(
     target = DatabaseManager(postgres_url)
     await target.init()
 
-    # Create tables in PostgreSQL (checkfirst=True skips existing tables)
-    async with target.engine.begin() as conn:
-        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, checkfirst=True))
-
     counts = {}
 
     try:
+        # Before the first write to PostgreSQL.
+        await check_viewer_usernames(source)
+
+        # Create tables in PostgreSQL (checkfirst=True skips existing tables)
+        async with target.engine.begin() as conn:
+            await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, checkfirst=True))
+
         # Migration order matters due to foreign key relationships.
         for model in MIGRATION_MODELS:
             counts[model.__tablename__] = await _migrate_table(source, target, model, batch_size)

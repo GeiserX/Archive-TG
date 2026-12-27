@@ -221,6 +221,7 @@ It copies each table in primary-key order and merges rows, so a row that already
 !!! warning "Before you run the mover"
     - Point it only at an empty database.
     - Keep the backup container stopped for the whole copy. Rows written or deleted during the copy can be missed.
+    - A viewer username longer than 255 characters stops the move before anything is copied, because a shortened name could belong to someone else. Rename or delete that viewer first. `--dry-run` reports it too.
     - There is no way back from PostgreSQL to SQLite. Keep the SQLite file.
 
 ### Archives moved before 9.16.3

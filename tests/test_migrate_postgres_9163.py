@@ -18,7 +18,7 @@ from sqlalchemy.schema import CreateTable
 
 from telegram_archive.db import migrate
 from telegram_archive.db.base import DatabaseManager
-from telegram_archive.db.models import AvatarHistory, Base, Chat, Message
+from telegram_archive.db.models import AvatarHistory, Base, Chat, Message, ViewerAccount
 from tests.test_merge_command import sqlite_url, upgrade_to_head
 
 CHAT, OTHER_CHAT = -420900101, -420900102
@@ -279,3 +279,42 @@ async def test_an_empty_table_starts_at_one_after_the_move(source, target_url):
     await migrate.migrate_sqlite_to_postgres(str(source), target_url)
     table = Base.metadata.tables["viewer_tokens"]
     assert await run_on(target_url, insert(table).values(synthetic_row(table, 1)).returning(table.c.id)) == [(1,)]
+
+
+# ---------------------------------------------------------------------------
+# Viewer usernames: an identity is copied exactly or the move is refused
+# ---------------------------------------------------------------------------
+
+
+def viewer(number: int, username: str) -> dict:
+    return {"id": number, "username": username, "password_hash": "hash", "salt": "salt"}
+
+
+@pytest.mark.parametrize("name", ["x" * 256, "nul\x00name"], ids=["256_characters", "nul"])
+async def test_a_username_postgresql_cannot_hold_refuses_the_move_before_any_write(
+    source, require_postgres, make_postgres_database, name
+):
+    # "x" * 255 is another person, who would get the grant of a shortened name.
+    accounts = [viewer(1, "viewer"), viewer(7, name)]
+    await run_on(sqlite_url(source), insert(ViewerAccount).values(accounts))
+    url, _ = make_postgres_database("telegram_archive_pytest_9163")
+    with pytest.raises(ValueError, match="viewer_accounts.username") as refusal:
+        await migrate.migrate_sqlite_to_postgres(str(source), url)
+    assert f"id 7 ({len(name)} characters)" in str(refusal.value)
+    assert "id 1 " not in str(refusal.value) and name not in str(refusal.value)
+    tables = migrate.text("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
+    assert await run_on(url, tables) == [(0,)]
+
+    command = [sys.executable, SCRIPT, "--sqlite", source, "--postgres", url]
+    for options in ([], ["--dry-run"]):
+        done = await asyncio.to_thread(subprocess.run, [*command, *options], capture_output=True, text=True)
+        assert done.returncode == 1
+        assert f"id 7 ({len(name)} characters)" in done.stderr
+    assert await run_on(url, tables) == [(0,)]
+
+
+async def test_the_longest_username_postgresql_holds_moves_unchanged(source, target_url):
+    name = "\u00f1" * 255  # characters count, not bytes
+    await run_on(sqlite_url(source), insert(ViewerAccount).values(viewer(1, name)))
+    await migrate.migrate_sqlite_to_postgres(str(source), target_url)
+    assert await run_on(target_url, select(ViewerAccount.username)) == [(name,)]
