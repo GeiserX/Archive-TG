@@ -44,8 +44,9 @@ with an optional `+asyncpg` suffix and SQLx connection parameters.
   stopped. After commit PostgreSQL builds a partial index on completion
   time and id for finished transcripts with `CREATE INDEX CONCURRENTLY`.
   Writes can continue during this step. The next migration retries an
-  interrupted build. A role without permission to create this index can
-  continue without it. A read-only SQLite archive already at the head revision still
+  interrupted build. A role that does not own `media_transcripts`, or cannot
+  create in its schema, can continue without it: `Migrated::rights` holds what
+  the role lacks, and `Migrated::warning()` says how to give it. A read-only SQLite archive already at the head revision still
   migrates: `migrate_report()` lists the optional change feed indexes it could
   not create, and `Migrated::warning()` gives the line to show. A read-only
   archive that needs a required migration fails. Empty databases get all 24 tables, indexes, search objects,
@@ -91,10 +92,12 @@ with an optional `+asyncpg` suffix and SQLx connection parameters.
 ## Verification
 
 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
-`cargo test` in this crate. Run `python tests/parity.py` with the repository
-test dependencies, PostgreSQL tools and `pg_trgm` installed. It creates an
+`cargo test` in this crate. `tests/parity.py` compares the migrations with
+Python 9.14.2. Set `TA_PYTHON_REFERENCE` to a checkout of that release and run
+it with that checkout's Python environment, PostgreSQL tools and `pg_trgm`.
+`.github/workflows/rust.yml` has the exact steps. It creates an
 isolated socket-only cluster and temporary SQLite files, runs the otherwise
-ignored Rust fixture test, compares against the repository's ORM and Alembic
+ignored Rust fixture test, compares against the 9.14.2 ORM and Alembic
 schema snapshots, verifies synthetic rows and reopens results in Python.
 The fixtures cover fresh creation, ORM-only and Alembic head archives, all
 stamped revisions through `021`, every inferred rung from `002` to `018`,
