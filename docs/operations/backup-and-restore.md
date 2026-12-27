@@ -103,6 +103,16 @@ docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U telegram -d telegram_
 
 Return to the original directory. For a routine backup, resume with `docker compose up -d` if you removed the containers, or `docker compose start telegram-backup telegram-viewer` if you only stopped them. For an upgrade, leave both stopped.
 
+## 5-Year encrypted archive storage TCO calculator
+
+Estimate how much storage your encrypted Telegram backups will need over five years and compare one-time off-site cloud storage (**[pCloud](https://partner.pcloud.com/r/159820)**), a self-hosted home NAS (**[Unraid](https://unraid.net/pricing?via=b4de8c)**), and an always-on Linux VPS (**[Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB)** — **up to 20% off** first 12+ month plan, new customers — or **[Webdock](https://webdock.io/?via=d447af)**) to run the archiver 24/7.
+
+<div data-storage-tco-calculator data-default-size="250" data-default-growth="100">
+  <noscript>Enable JavaScript to use the interactive 5-year encrypted archive storage TCO calculator.</noscript>
+</div>
+
+<sub>Some links above may be affiliate links — if you use them, the author may earn a small commission at no extra cost to you, which helps keep Archive-TG maintained. Direct support: [GitHub Sponsors](https://github.com/sponsors/geiserx) · [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).</sub>
+
 ## Restore
 
 Restore the database and the media from the same backup. A database newer than its media points at files that are not there. Media newer than the database holds files no row points at.
