@@ -7,6 +7,7 @@ navigation functions under node with stubbed pages and check both the counter
 and the single scroll/open that belongs to the latest click.
 """
 
+import json
 import re
 
 import pytest
@@ -557,6 +558,8 @@ const chatSearchHitsError = ref(false);
 const loads = [];
 const loadChatSearchHitsPage = async seq => { loads.push(seq); };
 """
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "setChatSearchTagTab", asynchronous=True)
         + """
 (async () => {
@@ -790,6 +793,8 @@ const messageSearchTotalFromHits = ref(true);
 const messageSearchCountError = ref(true);
 const messageSearchTotalLoading = ref(true);
 """
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "resetChatSearchState", asynchronous=False)
         + """
 resetChatSearchState();
@@ -859,6 +864,8 @@ const goToSearchResult = async index => { jumps.push([index, messageSearchTotal.
         + _search_predicates(html)
         + "\nconst noteViewPick = () => {};\n"
         + _STILL_TICKET
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "startChatSearch", asynchronous=True)
         + """
 (async () => {
@@ -1245,6 +1252,8 @@ const goToSearchResult = async index => { jumps.push(index); };
         + _search_predicates(html)
         + "\nconst noteViewPick = () => {};\n"
         + _STILL_TICKET
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "startChatSearch", asynchronous=True)
         + """
 (async () => {
@@ -1726,6 +1735,8 @@ process.on('beforeExit', () => assert.ok(completed, 'assertions did not complete
         + _search_predicates(html)
         + "\nconst noteViewPick = () => {};\n"
         + _STILL_TICKET
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "startChatSearch", asynchronous=True)
         + """
 (async () => {
@@ -2108,6 +2119,7 @@ const goToSearchResult = async index => { searchJumps.push(index); };
             html,
             (
                 ("openNotificationTarget", True),
+                ("resetChatSearchResults", False),
                 ("openTagResultInChat", True),
                 ("startChatSearch", True),
                 ("searchMessages", True),
@@ -2351,3 +2363,55 @@ const toggleMessageVersions = async (msg) => {
 """
     )
     _run_node(script)
+
+
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        ("searchFilteredMessages()", [False, False, 0, True, None, "chat", 1, 1, 0]),
+        ("startChatSearch()", [True, False, 0, True, "#new", "chat", 1, 1, 0]),
+        ("resetChatSearchState()", [False, False, 0, False, None, "chat", 1, 1, 1]),
+        ("setChatSearchTagTab('all')", [True, False, 0, True, "#old", "all", 1, 1, 0]),
+        ("openTagResultInChat({chat_ref:'b', id:2})", [True, True, 3, False, None, "chat", 0, 0, 0]),
+    ],
+)
+def test_search_reset_before_the_next_response(action: str, expected: list) -> None:
+    """Capture each entry's state while its next request is still outstanding."""
+    html = INDEX_HTML.read_text()
+    _run_node(
+        """
+const assert = require('node:assert/strict')
+const ref = value => ({value})
+const selectedChat = ref({ref:'a'}), messageSearchQuery = ref('#new'), chatSearchTag = ref('#old')
+const chatSearchTagTab = ref('chat'), chatSearchListOpen = ref(true), chatSearchOpen = ref(true)
+const messageHighlight = ref(null), messages = ref([]), loading = ref(false)
+const chatSearchHits = ref([1]), chatSearchHitsHasMore = ref(true), chatSearchHitsLoading = ref(true)
+const chatSearchTagTruncated = ref(true), chatSearchHitsError = ref(true), messageSearchIndex = ref(3)
+const messageSearchTotal = ref(42), messageSearchTotalCapped = ref(true), messageSearchCountError = ref(true)
+const messageSearchTotalFromHits = ref(true), messageSearchTotalLoading = ref(false)
+let chatVersion = 0, chatSearchHitsOffset = 42, chatSearchHitsSeq = 0, messageSearchNavSeq = 0, messageSearchCountSeq = 0
+const chatSearchTagForQuery = q => q, chatSearchPanelOn = () => true, resetMessagePagination = () => {}
+const pending = () => new Promise(() => {})
+const loadChatSearchHitsPage = pending, loadMessageSearchTotal = pending, openNotificationTarget = pending, loadMessages = pending
+"""
+        + _functions(
+            html,
+            (
+                ("resetChatSearchResults", False),
+                ("searchFilteredMessages", True),
+                ("startChatSearch", True),
+                ("resetChatSearchState", False),
+                ("setChatSearchTagTab", True),
+                ("openTagResultInChat", True),
+            ),
+        )
+        + f"""
+{action}
+assert.deepEqual([chatSearchHits.value, chatSearchHitsOffset, chatSearchTagTruncated.value, chatSearchHitsError.value,
+    messageSearchTotal.value, messageSearchTotalCapped.value, messageSearchCountError.value, messageSearchTotalFromHits.value],
+    [[], 0, false, false, 0, false, false, false])
+assert.deepEqual([chatSearchHitsHasMore.value, chatSearchHitsLoading.value, messageSearchIndex.value,
+    messageSearchTotalLoading.value, chatSearchTag.value, chatSearchTagTab.value,
+    chatSearchHitsSeq, messageSearchNavSeq, messageSearchCountSeq], {json.dumps(expected)})
+"""
+    )

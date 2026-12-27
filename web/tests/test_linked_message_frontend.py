@@ -1225,6 +1225,7 @@ const selectedMessage = ref(null)
                 # The real chat search, and every other entry that jumps.
                 _setup_function(html, "const closeChatSearch = async () =>"),
                 _optional(html, "const dropChatSearch = () =>", ""),
+                _setup_function(html, "const resetChatSearchResults = (options) =>"),
                 _setup_function(html, "const resetChatSearchState = () =>"),
                 _setup_function(html, "const clearChatSearchView = async ("),
                 _setup_function(html, "const searchMessages = async () =>"),

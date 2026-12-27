@@ -18288,6 +18288,24 @@
                     loadNewerMessages()
                 }
 
+                const resetChatSearchResults = (options) => {
+                    chatSearchHits.value = []
+                    chatSearchHitsOffset = 0
+                    chatSearchTagTruncated.value = false
+                    chatSearchHitsError.value = false
+                    // Opening a tag result leaves paging alone until the chat opens.
+                    if (options.hasMore != null) {
+                        chatSearchHitsHasMore.value = options.hasMore
+                        chatSearchHitsLoading.value = false
+                        messageSearchIndex.value = 0
+                    }
+                    messageSearchTotal.value = 0
+                    messageSearchTotalCapped.value = false
+                    messageSearchCountError.value = false
+                    messageSearchTotalFromHits.value = false
+                    messageSearchTotalLoading.value = options.totalLoading
+                }
+
                 // The deleted/edited lists still replace the timeline, exactly as before.
                 // A plain text search does not: that is the Android chat mode, handled by
                 // startChatSearch below.
@@ -18302,25 +18320,12 @@
                     loading.value = false
                     messages.value = []
                     resetMessagePagination()
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = false
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: false, totalLoading: chatSearchPanelOn() })
                     chatSearchHitsSeq++
+                    messageSearchNavSeq++
                     chatSearchTag.value = null
                     chatSearchTagTab.value = 'chat'
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchNavSeq++
                     chatSearchListOpen.value = false
-                    // Only a filtered view has a total to wait for. Set before the
-                    // request so the bar says it is counting, never "No results".
-                    messageSearchTotalLoading.value = chatSearchPanelOn()
                     // Every row the filter shows matched this query: mark the words in each.
                     // Set before the load so the marks land as soon as the rows render, on
                     // this page and every page the scroll loads after it.
@@ -18451,18 +18456,7 @@
                     const seq = ++chatSearchHitsSeq
                     const wasTag = !!chatSearchTag.value
                     messageSearchNavSeq++
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchTotalLoading.value = true
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = true
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: true, totalLoading: true })
                     messageHighlight.value = null
                     const tag = chatSearchTagForQuery(query)
                     chatSearchTag.value = tag
@@ -18514,21 +18508,10 @@
                     chatSearchHitsSeq++
                     messageSearchNavSeq++
                     messageSearchCountSeq++
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = false
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: false, totalLoading: false })
                     chatSearchTag.value = null
                     chatSearchTagTab.value = 'chat'
                     chatSearchListOpen.value = false
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchTotalLoading.value = false
                 }
 
                 // A jump that ends a filter rebuilds the timeline under it, but the
@@ -18845,18 +18828,7 @@
                     messageHighlight.value = null
                     messageSearchNavSeq++
                     const seq = ++chatSearchHitsSeq
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchTotalLoading.value = true
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = true
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: true, totalLoading: true })
                     await loadChatSearchHitsPage(seq)
                 }
                 const toggleChatSearchList = async () => {
@@ -18897,16 +18869,8 @@
                     messageSearchQuery.value = ''
                     chatSearchTag.value = null
                     chatSearchTagTab.value = 'chat'
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchTotalLoading.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
+                    resetChatSearchResults({ totalLoading: false })
                     messageHighlight.value = null
-                    chatSearchHitsError.value = false
                     const opened = await openNotificationTarget(row.chat_ref, row.id, { jump })
                     if (opened && jump.current() && query && selectedChat.value?.ref === row.chat_ref) {
                         messageHighlight.value = { query, messageId: row.id }

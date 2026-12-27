@@ -599,6 +599,7 @@ const unseenMessageCount = ref(2);
 const loadMessages = async () => { order.push(['load', JSON.stringify(messageHighlight.value)]); };
 """,
             _extract_const_arrow_function(html, "resetMessagePagination", asynchronous=False),
+            _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False),
             _extract_const_arrow_function(html, "searchFilteredMessages", asynchronous=True),
             """
 (async () => {
