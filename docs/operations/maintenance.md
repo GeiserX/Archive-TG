@@ -200,7 +200,8 @@ Each source Telegram account is added to the target under the next free account 
 
 - its chats, messages, edit history, reactions and their history, media rows and transcripts
 - forum topics, folders and folder membership, its [positions](../reference/glossary.md#position) and avatar history
-- its per-account records: followed chat migrations, failed-message records and import progress
+- its per-account records: followed chat migrations, failed-message records, import progress, and which chats had their history cleared on Telegram
+- its unfinished work: edits and long texts that wait for another request, reactions that wait to be stored, and the time of the last reaction check
 
 Chats keep their chat ids and their [chat refs](../reference/glossary.md#chat-ref). A message keeps its media, its edit history and its reactions, because they share its chat id and message id. A transcript that was copied from another transcript still points at its copy in the target.
 

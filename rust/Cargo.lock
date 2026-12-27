@@ -4575,6 +4575,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
+ "ta-backup",
  "ta-config",
  "ta-db",
  "ta-files",

@@ -26,6 +26,7 @@ url = "2"
 
 [dev-dependencies]
 log = "0.4"
+ta-backup = { path = "../ta-backup" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

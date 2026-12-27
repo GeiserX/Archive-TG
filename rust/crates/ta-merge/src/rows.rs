@@ -130,8 +130,8 @@ pub(crate) async fn reserved_account_ceiling(target: &mut Db) -> Result<i64> {
         .strings("SELECT key FROM metadata".into(), &[])
         .await?;
     for key in keys.iter().flatten() {
-        if let Some((_, account)) = metadata_key_account(key) {
-            highest = highest.max(account);
+        if let Some(key) = AccountKey::parse(key) {
+            highest = highest.max(key.account);
         }
     }
     for table in GRANTS {
@@ -158,36 +158,116 @@ fn granted_ceiling(grant: &str) -> i64 {
         .unwrap_or(0)
 }
 
-/// The base and account id of a per-account metadata key. A key without a
-/// suffix belongs to account 1.
-fn metadata_key_account(key: &str) -> Option<(&str, i64)> {
-    let (base, account) = match key.rsplit_once("_account_") {
-        Some((base, id)) if id.bytes().all(|c| c.is_ascii_digit()) => (base, id.parse().ok()?),
-        _ => (key, 1),
-    };
-    match base {
-        "followed_migrations"
-        | "whitelist_unresolved_ids"
-        | "reaction_resweep_cycle_done"
-        | "import_progress"
-        | "import_progress_v10" => (),
-        _ => {
-            let id = base.strip_prefix("message_failures_")?;
-            let digits = id.strip_prefix('-').unwrap_or(id);
-            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-        }
-    }
-    Some((base, account))
+/// Per-account keys that end in `_account_N`, or have no suffix for account 1.
+/// The flag says whether a merge copies the record.
+const SUFFIXED: &[(&str, bool)] = &[
+    ("followed_migrations", true),
+    ("whitelist_unresolved_ids", true),
+    ("reaction_resweep_cycle_done", true),
+    ("import_progress", true),
+    ("import_progress_v10", true),
+    // The next backup still has to read the reactions that the listener missed.
+    ("listener_away_since", true),
+    // Followed by `:{chat}:{message}:{edit}`: a text that arrived cut. The next
+    // listener fetches the rest.
+    ("listener_rich", true),
+    // The state of the source's own listener. A copy would show a listener as
+    // running that never ran in the target.
+    ("listener_active_since", false),
+    ("listener_heartbeat", false),
+    ("listener_last_update", false),
+    ("listener_deletions_blocked", false),
+    ("listener_last_rate_limit", false),
+];
+
+/// Per-account keys that name the account after this prefix.
+const PREFIXED: &[(&str, bool)] = &[
+    // Without it, a later check can take cleared history for single deletions,
+    // and DELETION_MODE=hard then removes it.
+    ("history_cleared:", true),
+    ("held_edit:", true),
+    ("rich_part:", true),
+    ("reaction_observed_us:", true),
+    ("listener:reaction:", true),
+    // The next check only searches the copied messages again.
+    ("rich_part_scanned:", false),
+    // The deletions of one short window (MASS_OPERATION_WINDOW_SECONDS). They
+    // no longer count when it ends.
+    ("listener:deletion:", false),
+];
+
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit())
 }
 
+/// A per-account metadata key, split around its account id.
+struct AccountKey<'a> {
+    base: &'a str,
+    account: i64,
+    /// What follows the account, from its colon on.
+    rest: &'a str,
+    suffixed: bool,
+    copied: bool,
+}
+
+impl<'a> AccountKey<'a> {
+    fn parse(key: &'a str) -> Option<Self> {
+        for &(base, copied) in PREFIXED {
+            if let Some(tail) = key.strip_prefix(base) {
+                let (id, rest) = tail.split_at(tail.find(':').unwrap_or(tail.len()));
+                let account = digits(id).then(|| id.parse().ok())??;
+                return Some(Self {
+                    base,
+                    account,
+                    rest,
+                    suffixed: false,
+                    copied,
+                });
+            }
+        }
+        let (name, rest) = key.split_at(key.find(':').unwrap_or(key.len()));
+        let (base, account) = match name.rsplit_once("_account_") {
+            Some((base, id)) if digits(id) => (base, id.parse().ok()?),
+            _ => (name, 1),
+        };
+        // Only the journal of cut texts continues after the account.
+        if rest.is_empty() == (base == "listener_rich") {
+            return None;
+        }
+        let copied = match SUFFIXED.iter().find(|(known, _)| *known == base) {
+            Some(&(_, copied)) => copied,
+            None => {
+                let id = base.strip_prefix("message_failures_")?;
+                if !digits(id.strip_prefix('-').unwrap_or(id)) {
+                    return None;
+                }
+                true
+            }
+        };
+        Some(Self {
+            base,
+            account,
+            rest,
+            suffixed: true,
+            copied,
+        })
+    }
+
+    fn under(&self, account: i64) -> String {
+        let Self { base, rest, .. } = self;
+        match (self.suffixed, account) {
+            (false, _) => format!("{base}{account}{rest}"),
+            (true, 1) => format!("{base}{rest}"),
+            (true, _) => format!("{base}_account_{account}{rest}"),
+        }
+    }
+}
+
+/// The key of the same record under the account's id in the target. None for a
+/// record that a merge does not copy.
 pub fn remap_metadata_key(key: &str, map: &AccountMap) -> Option<String> {
-    let (base, account) = metadata_key_account(key)?;
-    Some(match map.get(&account)? {
-        1 => base.to_owned(),
-        target => format!("{base}_account_{target}"),
-    })
+    let key = AccountKey::parse(key).filter(|key| key.copied)?;
+    Some(key.under(*map.get(&key.account)?))
 }
 
 async fn clashes(target: &mut Db, table: &str, field: &str, rows: &[Record]) -> Result<usize> {

@@ -18,7 +18,7 @@ pub(crate) async fn find(
     batch: &wire::Batch<'_>,
 ) -> Result<Read<Option<i32>>> {
     let chat = peer.id.bot_api_dialog_id_unchecked();
-    let key = format!("history_cleared:{}:{chat}", store.account);
+    let key = ta_backup::history_cleared_key(store.account, chat);
     // A run checks only a part of a long chat. The next ones must decide alike.
     let known: Option<i32> = store.meta(&key).await?.and_then(|id| id.parse().ok());
     let newest = |ids: &[i32], first: Option<i32>| {
