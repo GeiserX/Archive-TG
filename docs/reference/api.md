@@ -16,13 +16,14 @@ The viewer serves its own generated OpenAPI document at `/openapi.json`, and it 
 
 There are no API keys for the `/api` routes. A script logs in, keeps the session cookie and sends it back on every request.
 
-The viewer supports three login modes. [Logins, viewer accounts and share links](../viewer/access.md) explains how to turn each one on.
+The viewer supports four login modes. [Logins, viewer accounts and share links](../viewer/access.md) explains how to turn each one on.
 
 | Mode | Turned on by | What a script does |
 |------|--------------|--------------------|
 | Password | `VIEWER_USERNAME` and `VIEWER_PASSWORD` both set | Posts to `/api/login` and keeps the cookie |
+| Single sign-on (SSO) | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `OIDC_REDIRECT_URI` set with password login on | Browser sign-in through `GET /api/oidc/login` and `GET /api/oidc/callback`, which set the `viewer_auth` cookie. Scripts use password login or a share token instead. |
 | Proxy identity | `AUTH_PROXY_HEADER` set | Goes through the proxy, which sets the identity header. Without the header the viewer falls back to the session cookie. |
-| Anonymous mode | `ALLOW_ANONYMOUS_VIEWER=true` with neither of the above | Calls routes directly with no login. It never gets master rights. |
+| Anonymous mode | `ALLOW_ANONYMOUS_VIEWER=true` with neither password login nor proxy identity set | Calls routes directly with no login. It never gets master rights. |
 
 With no mode configured, every protected route answers 503 `Viewer authentication is not configured`.
 
@@ -39,11 +40,11 @@ With no mode configured, every protected route answers 503 `Viewer authenticatio
 === "curl"
 
     ```bash
-    curl -s -c jar.txt -H 'Content-Type: application/json' \
+    curl -fsS -c jar.txt -H 'Content-Type: application/json' \
       -d '{"username":"admin","password":"your-password"}' \
       http://localhost:8000/api/login
 
-    curl -s -b jar.txt http://localhost:8000/api/chats
+    curl -fsS -b jar.txt http://localhost:8000/api/chats
     ```
 
 === "Python"
@@ -82,7 +83,7 @@ Sessions are stored in the database and survive a viewer restart. Each user hold
 A share token is a 64-character hex string created by the master. `POST /auth/token` takes `{"token": "..."}` and sets the `viewer_auth` cookie:
 
 ```bash
-curl -s -c jar.txt -H 'Content-Type: application/json' \
+curl -fsS -c jar.txt -H 'Content-Type: application/json' \
   -d '{"token":"<64 hex characters>"}' \
   http://localhost:8000/auth/token
 ```
@@ -150,7 +151,7 @@ Logins with `no_download` set get 403 `Downloads disabled for this account` on m
 
 | Kind | Fields |
 |------|--------|
-| Daily figures | `chats`, `messages`, `media_files`, `total_size_mb`, `stats_calculated_at`, `last_backup_time` |
+| Daily figures | `chats`, `messages`, `media_files`, `total_size_mb`, `stats_calculated_at`, `last_backup_time` (`media_files` and `total_size_mb` count downloaded files only) |
 | Settings and flags | `timezone`, `stats_calculation_hour`, `show_stats`, `listener_active`, `listener_active_since`, `backup_in_progress`, `push_notifications`, `push_enabled`, `enable_notifications` |
 
 For a restricted login the counts cover only its chats: `chats` is counted at the time of the request, and the other figures are the stored daily ones. `POST /api/stats/refresh` recounts the whole archive, which takes a while on a large one. Do not call it on a schedule.
@@ -200,7 +201,7 @@ All of these need any login.
 | Method and path | Parameters | Response |
 |-----------------|-----------|----------|
 | `GET /api/accounts` | None | `{accounts: [{id, label}]}`. `label` is `TG_ACCOUNT_<N>_LABEL` when set; otherwise `default` for the first account and `account<N>` for the others. |
-| `GET /api/chats` | `limit` default 50, 1 to 1000. `offset`. `search` matches the title, the first or last name, the full "first last" name, or the username with or without a leading `@`. `archived` true or false. `folder` is the `ref` of a folder from `GET /api/folders`. `folder_id` is the older numeric form. Two accounts can have a folder with the same id, and `folder_id` alone then lists the chats of both. Add `folder_account_id`, an `id` from `GET /api/accounts`, to choose one account. `folder` names one folder of one account, so it needs neither, and it wins when you send both forms. | `{chats, total, limit, offset, has_more}`, ordered newest `last_message_date` first (chats with no messages last). Each chat carries `ref`, `avatar_url`, `accounts`, `account_deleted_at` and `preview`, its newest message for the list's second line. See [The chat list preview](#the-chat-list-preview) and [Deleted accounts](#deleted-accounts). |
+| `GET /api/chats` | `limit` default 50, 1 to 1000. `offset`. `search` matches the title, the first or last name, the full "first last" name, or the username with or without a leading `@`. `archived` true or false. Archived chats are left out by default, and a second request with `archived=true` gets them. `folder` is the `ref` of a folder from `GET /api/folders`. `folder_id` is the older numeric form. Two accounts can have a folder with the same id, and `folder_id` alone then lists the chats of both. Add `folder_account_id`, an `id` from `GET /api/accounts`, to choose one account. `folder` names one folder of one account, so it needs neither, and it wins when you send both forms. | `{chats, total, limit, offset, has_more}`, ordered newest `last_message_date` first (chats with no messages last). Each chat carries `ref`, `avatar_url`, `accounts`, `account_deleted_at` and `preview`, its newest message for the list's second line. See [The chat list preview](#the-chat-list-preview) and [Deleted accounts](#deleted-accounts). |
 | `GET /api/chats/{chat_ref}` | None | One chat, with these fields: `ref`, `id`, `account_id`, `accounts`, `type`, `title`, `username`, `first_name`, `last_name`, `phone`, `description`, `participants_count`, `is_forum`, `is_archived`, `avatar_photo_id`, `avatar_url` and `account_deleted_at`. A field with no value is `null`. Four fields of a list row are not here: `last_message_date`, `last_synced_message_id`, `created_at` and `updated_at`. `preview` is not here either |
 | `GET /api/folders` | None | `{folders}`. Each folder has `ref`, `id`, `title`, `emoticon`, `sort_order` and `chat_count`. `ref` is the value for `folder` in `GET /api/chats`. `id` is the value for `folder_id`, and two accounts can use the same one. `chat_count` counts only the chats the caller can see, and a folder without any is left out |
 | `GET /api/archived/count` | None | `{count}` |
@@ -253,7 +254,7 @@ All of these need a login that can see the chat.
 | `GET /api/chats/{chat_ref}/messages/by-date` | `date` as `YYYY-MM-DD`. `timezone` as an IANA name, optional; defaults to the viewer's configured timezone. `topic_id`. | The first message on or after local midnight of that day; if none, the last message before that day. Answers 404 only when the chat (or topic) has no messages |
 | `GET /api/chats/{chat_ref}/messages/dates` | `month` as `YYYY-MM` and `timezone`, both required. `topic_id`. | `{month, timezone, topic_id, dates: ["YYYY-MM-DD", ...]}` |
 | `GET /api/chats/{chat_ref}/topics` | None | `{topics}` for a forum chat |
-| `GET /api/chats/{chat_ref}/stats` | None | `{chat_id, messages, media_files, total_size_bytes, total_size_mb, first_message_date, last_message_date, deleted_messages, edited_messages}`, cached for 60 seconds. `deleted_messages` counts the messages deleted in Telegram that the archive kept, `edited_messages` the messages edited at least once |
+| `GET /api/chats/{chat_ref}/stats` | None | `{chat_id, messages, media_files, total_size_bytes, total_size_mb, first_message_date, last_message_date, deleted_messages, edited_messages}`, cached for 60 seconds. `media_files`, `total_size_bytes` and `total_size_mb` count downloaded files only. `deleted_messages` counts the messages deleted in Telegram that the archive kept, `edited_messages` the messages edited at least once |
 | `GET /api/chats/{chat_ref}/avatars` | None | `[{photo_id, seen_at, url, available}]` |
 
 ### Paging through messages
@@ -635,7 +636,7 @@ The create body:
 
 | Field | Rule |
 |-------|------|
-| `username` | Required, at least 3 characters. Must not match the master name. |
+| `username` | Required, 3 to 255 characters. Must not match the master name. |
 | `password` | Required, at least 8 characters |
 | `allowed_accounts` | A list of account ids, or `null` for all |
 | `allowed_chat_refs` | A list of chat refs, or `null` for all. An empty list grants nothing. |
@@ -665,7 +666,7 @@ curl -s -b jar.txt -H 'Content-Type: application/json' \
 | `PUT /api/admin/tokens/{id}` | Change `label`, `allowed_chat_refs`, `is_revoked` or `no_download` |
 | `DELETE /api/admin/tokens/{id}` | Delete a token and end its sessions |
 
-The create body takes `label`, `allowed_chat_refs`, `no_download` and `expires_at` as ISO 8601. `allowed_chat_refs` is required and must be a non-empty list: a share token always has a scope. An `expires_at` that has already passed is refused with 400 `expires_at must be in the future`; 9.x created a link that could never sign in.
+The create body takes `label` (at most 255 characters), `allowed_chat_refs`, `no_download` and `expires_at` as ISO 8601. `allowed_chat_refs` is required and must be a non-empty list: a share token always has a scope. An `expires_at` that has already passed is refused with 400 `expires_at must be in the future`; 9.x created a link that could never sign in.
 
 ```bash
 curl -s -b jar.txt -H 'Content-Type: application/json' \
@@ -743,8 +744,8 @@ Errors come back as `{"detail": "..."}`, except 422 validation errors where `det
 
 | Status | Meaning |
 |--------|---------|
-| 400 | Bad JSON, a missing or invalid body field, an unrecognised hashtag in `/api/tags/{tag}`, or `scope=chat` without `chat_ref` |
-| 401 | Not logged in, or wrong credentials or token |
+| 400 | Bad JSON, a missing or invalid body field, an invalid date, an unrecognised hashtag in `/api/tags/{tag}`, or `scope=chat` without `chat_ref` |
+| 401 | Not logged in, or wrong credentials or token. Sign in again and do not repeat the request with the same credentials or cookie. |
 | 403 | Master only, `X-Viewer-Only` set, or downloads disabled for this login |
 | 404 | Not found, including chats the caller may not see |
 | 409 | A name clash, or a transcript that cannot be made |
@@ -753,6 +754,6 @@ Errors come back as `{"detail": "..."}`, except 422 validation errors where `det
 | 422 | Missing or invalid query or path parameter (`detail` is a list of `{loc, msg, type}` objects) |
 | 429 | Login rate limit, or a transcript ask limit. Comes with `Retry-After` on transcript asks |
 | 500 | Any other failure. On data routes, this includes a missing database table, a read-only database (SQLite code 8) or a full disk (SQLite code 13) on either SQLite or PostgreSQL (9.15.1 returned 503 for every SQLite `OperationalError`). The detail is `Internal server error`, with three exceptions. `POST /api/push/subscribe` answers `Failed to store subscription` when storing the subscription fails. `/media/open/*` and `/media/open-path/*` say why the command did not run: its template was refused, it failed to start or it exited with an error status. `POST /internal/push` answers `Internal push processing failed` |
-| 503 | Database unreachable, locked, busy or hitting a disk I/O error (SQLite code 10), database errors on authentication routes (including `POST /auth/token`), `POST /api/push/unsubscribe`, and pre-write checks on `POST /api/push/subscribe`, or no login mode configured |
+| 503 | Database unreachable, locked, busy or hitting a disk I/O error (SQLite code 10), database errors on authentication routes (including `POST /auth/token`), `POST /api/push/unsubscribe`, and pre-write checks on `POST /api/push/subscribe`, or no login mode configured. Wait and retry with a growing pause. |
 
 `CORS_ORIGINS` defaults to `*` with credentials off, so a browser page on another origin cannot send the cookie. List explicit origins to turn credentials on for them. Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` and a same-origin `Content-Security-Policy`.
