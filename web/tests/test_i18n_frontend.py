@@ -610,6 +610,7 @@ const plural = (count, one, many) => t(Number(count) === 1 ? one : many, { count
 const formatCount = (n) => String(n)
 const formatAgo = () => 'AGO'
 const formatShortDate = () => 'DATE'
+const formatLightboxDate = () => 'DATE at TIME'
 const grantAccountLabels = () => 'ACCOUNTS'
 const moment = { utc: (value) => ({ isBefore: () => value === 'past' }) }
 """
@@ -632,7 +633,7 @@ const moment = { utc: (value) => ({ isBefore: () => value === 'past' }) }
         "«2 chats» · «downloads off» · «inactive»",
         "«no chats»",
         "«every chat»",
-        "«1 chat» · «used 3 times» · «last used AGO» · «expired DATE» · «downloads off»",
+        "«1 chat» · «used 3 times» · «last used AGO» · «expired DATE at TIME» · «downloads off»",
         "«0 chats» · «not used yet»",
         "«Revoked»",
         "«Expired»",
@@ -670,6 +671,7 @@ console.log(JSON.stringify([
     texts({ action: 'token_updated:123456789', username: 'admin', role: 'master' }),
     texts({ action: 'token_deleted:987654321', username: 'admin', role: 'master' }),
     texts({ action: 'sessions_ended_all:kept_current', username: 'admin', role: 'master' }),
+    texts({ action: 'sessions_ended_all', username: 'admin', role: 'master' }),
     texts({ action: 'login_success', username: 'admin', role: 'master' }),
 ]));
 """
@@ -680,6 +682,7 @@ console.log(JSON.stringify([
         "Visor cambiado: viewer1",
         "Token cambiado: Test link",
         "Share token deleted: 987654321",
+        "Every other session ended",
         "Every session ended",
         "Signed in",
     ]

@@ -24137,6 +24137,7 @@
                 const adminTokenForm = ref({ label: '', allowed_chat_refs: [], no_download: false, expires_at: '' })
                 const adminTokenError = ref('')
                 const adminNewToken = ref('')
+                let adminNewTokenId = null
                 const adminNewTokenUrl = computed(() => {
                     if (!adminNewToken.value) return ''
                     const url = new URL(window.location.href)
@@ -24241,14 +24242,14 @@
                 }
                 const tokenExpired = (token) => !!token.expires_at && moment.utc(token.expires_at).isBefore(moment.utc())
                 const tokenState = (token) => token.is_revoked ? t('Revoked') : (tokenExpired(token) ? t('Expired') : '')
-                // "2 chats · used 5 times · last used yesterday · expires Oct 12"
+                // "2 chats · used 5 times · last used yesterday · expires Oct 12, 2026 at 18:00"
                 const tokenLine = (token) => {
                     const refs = token.allowed_chat_refs || []
                     const uses = Number(token.use_count) || 0
                     const parts = [plural(refs.length, '{count} chat', '{count} chats')]
                     parts.push(uses ? plural(uses, 'used {count} time', 'used {count} times') : t('not used yet'))
                     if (token.last_used_at) parts.push(t('last used {time}', { time: formatAgo(token.last_used_at) }))
-                    if (token.expires_at) parts.push(t(tokenExpired(token) ? 'expired {date}' : 'expires {date}', { date: formatShortDate(token.expires_at) }))
+                    if (token.expires_at) parts.push(t(tokenExpired(token) ? 'expired {date}' : 'expires {date}', { date: formatLightboxDate(token.expires_at) }))
                     if (token.no_download) parts.push(t('downloads off'))
                     return parts.join(' · ')
                 }
@@ -24265,11 +24266,13 @@
                     viewer_created: 'Viewer created', viewer_updated: 'Viewer changed', viewer_deleted: 'Viewer deleted',
                     token_created: 'Share token created', token_updated: 'Share token changed', token_deleted: 'Share token deleted',
                     setting_updated: 'Setting changed', sessions_ended_all: 'Every session ended',
+                    'sessions_ended_all:kept_current': 'Every other session ended',
                 }
                 // An action carries its subject after a colon ("viewer_updated:ana");
-                // the words come from the part before it.
+                // the words come from the part before it, or from the whole
+                // action when that has words of its own.
                 const auditAction = (action) => String(action || '').split(':')[0]
-                const auditWords = (action) => t(AUDIT_WORDS[auditAction(action)] || auditAction(action).replace(/_/g, ' '))
+                const auditWords = (action) => t(AUDIT_WORDS[action] || AUDIT_WORDS[auditAction(action)] || auditAction(action).replace(/_/g, ' '))
                 // What a change was about (#972): a viewer's username, a setting's
                 // key, or a share token, which reads as its label while the token
                 // still exists and as its id after. An archived name: never
@@ -24545,12 +24548,17 @@
                         }
                         const data = await res.json()
                         adminNewToken.value = data.token
+                        adminNewTokenId = data.id
                         adminTokenForm.value = { label: '', allowed_chat_refs: [], no_download: false, expires_at: '' }
                         adminTokenFormOpen.value = false
                         await loadAdminTokens()
                     } catch (e) { adminTokenError.value = t('Network error') }
                 }
 
+                // The box to copy the new link goes with its token.
+                const dropNewToken = (res, token) => {
+                    if (res.ok && token.id === adminNewTokenId) adminNewToken.value = ''
+                }
                 const revokeToken = async (token) => {
                     const sure = await askConfirm({ title: t('Revoke share token'), body: t('Revoke {name}? The link stops working; the token stays in the list.', { name: token.label || t('token {id}', { id: token.id }) }), action: t('Revoke') })
                     if (!sure) return
@@ -24564,6 +24572,7 @@
                             adminTokenError.value = t('Your session ended. Sign in again.')
                             return
                         }
+                        dropNewToken(res, token)
                         await loadAdminTokens()
                     } catch (e) { console.error('Failed to revoke token:', e) }
                 }
@@ -24579,6 +24588,7 @@
                             adminTokenError.value = t('Your session ended. Sign in again.')
                             return
                         }
+                        dropNewToken(res, token)
                         await loadAdminTokens()
                     } catch (e) { console.error('Failed to delete token:', e) }
                 }
