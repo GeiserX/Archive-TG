@@ -371,6 +371,49 @@ class TestTheReadingPosition(unittest.TestCase):
         )
         self.assertEqual(out, [0, "opening", {"a#": 101}, 100, {"a#": 101}])
 
+    def _failed_opening(self, change: str) -> list:
+        """Fail the first page, make a change, then retry. The page's own watcher runs."""
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        start = html.index("watch([isAuthenticated, selectedChat, selectedPaneTopic, ")
+        end = html.index("\n                })", start) + len("\n                })")
+        return self._run(
+            """
+            let runWatcher
+            const watch = (sources, callback) => {
+                let last = sources.map(source => source.value)
+                runWatcher = () => {
+                    const now = sources.map(source => source.value)
+                    if (now.some((value, i) => value !== last[i])) callback()
+                    last = now
+                }
+            }
+            """
+            + html[start:end]
+            + """
+            FAIL = () => true
+            // As in the page, the watcher sees the new chat before the answer comes.
+            ON_REQUEST = async () => runWatcher()
+            await selectChat(A)
+            OUT.push(messagesLoadError.value)
+            """
+            + change
+            + """
+            runWatcher()
+            OUT.push(messagesLoadError.value)
+            FAIL = () => false
+            await retryLoadMessages()
+            OUT.push(messages.value.length, messagesLoadError.value)
+            """
+        )
+
+    def test_a_search_without_hits_keeps_the_failed_opening_and_its_retry(self) -> None:
+        out = self._failed_opening("messageSearchQuery.value = 'nothing'")
+        self.assertEqual(out, ["opening", "opening", 50, False])
+
+    def test_a_filter_ends_the_failed_opening(self) -> None:
+        out = self._failed_opening("editedOnly.value = true")
+        self.assertEqual(out[:2], ["opening", False])
+
     def test_switch_during_stats_skips_the_old_pin_request(self) -> None:
         out = self._run("""
             ON_STATS = async () => {

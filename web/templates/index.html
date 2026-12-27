@@ -18775,7 +18775,9 @@
                     if (!chatSearchPanelOn()) chatSearchOpen.value = false
                 }
                 // A failed opening belongs to the view and session that requested it.
-                watch([isAuthenticated, selectedChat, selectedPaneTopic, messageSearchQuery, deletedOnly, editedOnly], () => {
+                // Words typed in the chat search leave the timeline as it is, and so its
+                // error and Retry.
+                watch([isAuthenticated, selectedChat, selectedPaneTopic, deletedOnly, editedOnly], () => {
                     if (messagesLoadError.value === 'opening') messagesLoadError.value = false
                 })
                 // Another chat or another topic opens with its header, not the last
