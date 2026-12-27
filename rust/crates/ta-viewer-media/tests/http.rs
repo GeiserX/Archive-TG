@@ -315,14 +315,88 @@ async fn gallery(app: &Router, restricted: &Router) {
     }
 }
 
+/// Which transcripts the gallery shows under each voice message: its own, or
+/// those of the same audio in this account that belong to this chat.
+const TWINS: &str = r#"
+INSERT INTO chats (account_id,id,ref,type,last_synced_message_id)
+ VALUES (1,-700,'twins','group',0),(1,-701,'elsewhere','group',0),(2,-700,'copy','group',0);
+INSERT INTO messages (account_id,chat_id,id,sender_id,date,text,is_outgoing,is_pinned)
+ VALUES (1,-700,1,7,'2024-01-02 12:01:00','',0,0),(1,-700,2,7,'2024-01-02 12:02:00','',0,0),
+ (1,-700,3,7,'2024-01-02 12:03:00','',0,0),(1,-700,4,7,'2024-01-02 12:04:00','',0,0),
+ (1,-700,5,7,'2024-01-02 12:05:00','',0,0),(1,-700,6,7,'2024-01-02 12:06:00','',0,0),
+ (1,-701,1,7,'2024-01-02 12:01:00','',0,0),(2,-700,1,7,'2024-01-02 12:01:00','',0,0);
+INSERT INTO media (account_id,chat_id,message_id,id,type,file_path,downloaded,content_hash)
+ VALUES (1,-700,1,'v1','voice','-700/1.ogg',1,'k1'),(1,-700,2,'v2','voice','-700/2.ogg',1,'k2'),
+ (1,-700,3,'v3','voice','-700/3.ogg',1,'k3'),(1,-700,4,'v4','voice','-700/4.ogg',1,'k4'),
+ (1,-700,5,'v5','voice','-700/5.ogg',1,'k5'),(1,-700,6,'v6','voice','-700/6.ogg',1,NULL),
+ (1,-700,1,'t1','document','-700/t.bin',1,NULL),
+ (1,-701,1,'far','voice','-701/1.ogg',1,'k2'),(1,-701,1,'-700_4_audio_v3','voice','-701/2.ogg',1,'k4'),
+ (2,-700,1,'v5','voice','-700/9.ogg',1,'k5'),(2,-700,1,'t1','voice','-700/8.ogg',1,'k5');
+INSERT INTO media_versions (account_id,chat_id,message_id,media_id,downloaded,date,captured_at)
+ VALUES (1,-701,1,'-700_4_audio_v4',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ (1,-700,3,'t3',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+INSERT INTO media_transcripts(id,account_id,media_id,status,requested_at,created_at,idempotency_key)
+ VALUES (901,1,'v1','failed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'other'),
+ (902,1,'t1','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k1'),
+ (903,1,'far','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k2'),
+ (904,1,'t1','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k3'),
+ (905,1,'t3','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k3'),
+ (906,1,'t1','pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k3'),
+ (907,1,'-700_4_audio_v2','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k4'),
+ (908,1,'-700_4_audio_v3','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k4'),
+ (909,1,'-700_4_audio_v4','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k4'),
+ (910,1,'-700_40_audio','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k4'),
+ (911,1,'-700x4_audio','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k4'),
+ (912,2,'t1','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k5'),
+ (913,2,'v5','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'k5');
+"#;
+
+async fn gallery_twins(router: &Router) {
+    let app = client(router, "viewer", false, r#"["twins"]"#);
+    let page = data(&app, "/api/chats/twins/media?types=voice").await;
+    let shown: Vec<_> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let ids = item["transcripts"].as_array().unwrap().iter();
+            let ids: Vec<_> = ids.map(|t| t["id"].as_i64().unwrap()).collect();
+            (
+                item["id"].as_str().unwrap(),
+                ids,
+                item["transcript"]["id"].as_i64(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("6_voice", vec![], None),
+            // Only the other account heard this audio.
+            ("5_voice", vec![], None),
+            // The deleted twin of this message, not one that another chat owns
+            // or owned, and not a name that is only similar.
+            ("4_voice", vec![907], Some(907)),
+            // A present and a past owner in this chat, newest first.
+            ("3_voice", vec![905, 904], Some(905)),
+            // The same audio in another chat.
+            ("2_voice", vec![], None),
+            // Its own failed transcript hides the finished twin.
+            ("1_voice", vec![901], None),
+        ]
+    );
+}
+
 async fn exercise(db: Database) {
     db.migrate().await.unwrap();
     match &db {
         Database::Sqlite(pool) => {
             sqlx::raw_sql(SEED).execute(pool).await.unwrap();
+            sqlx::raw_sql(TWINS).execute(pool).await.unwrap();
         }
         Database::Postgres(pool) => {
             sqlx::raw_sql(SEED).execute(pool).await.unwrap();
+            sqlx::raw_sql(TWINS).execute(pool).await.unwrap();
         }
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -350,6 +424,7 @@ async fn exercise(db: Database) {
     request(&app, "/media/group/3_document", &[], 404).await;
     request(&app, "/media/group/4_document", &[], 404).await;
     gallery(&app, &restricted).await;
+    gallery_twins(&router).await;
     for url in [
         "/media/other/1_photo",
         "/media/avatar/other",

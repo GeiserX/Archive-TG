@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::AssertSqlSafe;
 
 pub(super) async fn counts(
     State(app): State<Shared>,
@@ -318,31 +319,49 @@ fn turns(segments: Vec<Value>) -> Value {
 // same-account recording is used only when the row has no transcripts of its own,
 // and a current or historical owner must belong to this chat. Only a deleted
 // twin with neither owner can fall back to the exact chat_message_ prefix.
+//
+// `page` and `twins` are materialized, and `+0` hides chat_id from the planner.
+// Without statistics SQLite otherwise reads every media row of the chat and
+// every transcript of the account for one page. For the same reason the joins
+// take the account from `page`, not from the parameter.
+fn transcripts_sql(media_ids: &str) -> String {
+    const COLUMNS: &str = "t.id,t.status,t.error,t.text,t.language,t.source,t.engine_name,
+        t.engine_version,t.preset,t.models,t.confidence,t.duration_s,t.requested_at,t.completed_at,t.segments";
+    format!(
+        "WITH page AS MATERIALIZED (
+            SELECT m.id,m.account_id,m.chat_id,m.message_id,m.content_hash FROM media m
+            WHERE m.account_id=$1 AND m.id IN ({media_ids}) AND m.chat_id+0=$2
+        ), twins AS MATERIALIZED (
+            SELECT t.account_id,t.media_id,t.idempotency_key,{COLUMNS} FROM media_transcripts t
+            WHERE t.idempotency_key IN (SELECT content_hash FROM page)
+        )
+        SELECT p.id AS storage,{COLUMNS}
+        FROM page p JOIN media_transcripts t ON t.account_id=p.account_id AND t.media_id=p.id
+        UNION ALL
+        SELECT p.id AS storage,{COLUMNS}
+        FROM page p JOIN twins t ON t.idempotency_key=p.content_hash
+        WHERE t.account_id=p.account_id AND t.status='done'
+            AND NOT EXISTS (SELECT 1 FROM media_transcripts d WHERE d.account_id=p.account_id AND d.media_id=p.id)
+            AND (EXISTS (SELECT 1 FROM media o WHERE o.account_id=p.account_id AND o.id=t.media_id AND o.chat_id=p.chat_id)
+             OR EXISTS (SELECT 1 FROM media_versions v WHERE v.account_id=p.account_id AND v.media_id=t.media_id AND v.chat_id=p.chat_id)
+             OR (t.media_id LIKE (p.chat_id || '!_' || p.message_id || '!_%') ESCAPE '!'
+              AND NOT EXISTS (SELECT 1 FROM media o WHERE o.account_id=p.account_id AND o.id=t.media_id)
+              AND NOT EXISTS (SELECT 1 FROM media_versions v WHERE v.account_id=p.account_id AND v.media_id=t.media_id)))
+        ORDER BY 2 DESC"
+    )
+}
+
 async fn transcripts(app: &App, chat: &Chat, rows: &[Item]) -> Result<HashMap<String, Vec<Value>>> {
+    let ids: Vec<_> = (3..rows.len() + 3).map(|n| format!("${n}")).collect();
+    let sql = transcripts_sql(&ids.join(","));
     let records = with_pool!(app.db, |pool| {
-        let mut q=sqlx::QueryBuilder::new("SELECT m.id AS storage,t.id,t.status,t.error,t.text,t.language,t.source,
-            t.engine_name,t.engine_version,t.preset,t.models,t.confidence,t.duration_s,t.requested_at,t.completed_at,t.segments
-            FROM media m JOIN media_transcripts t ON t.account_id=m.account_id AND
-            (t.media_id=m.id OR (t.status='done' AND t.idempotency_key=m.content_hash AND NOT EXISTS
-             (SELECT 1 FROM media_transcripts d WHERE d.account_id=m.account_id AND d.media_id=m.id)
-             AND (EXISTS (SELECT 1 FROM media o WHERE o.account_id=m.account_id AND o.id=t.media_id AND o.chat_id=m.chat_id)
-              OR EXISTS (SELECT 1 FROM media_versions v WHERE v.account_id=m.account_id AND v.media_id=t.media_id AND v.chat_id=m.chat_id)
-              OR (t.media_id LIKE (m.chat_id || '!_' || m.message_id || '!_%') ESCAPE '!'
-               AND NOT EXISTS (SELECT 1 FROM media o WHERE o.account_id=m.account_id AND o.id=t.media_id)
-               AND NOT EXISTS (SELECT 1 FROM media_versions v WHERE v.account_id=m.account_id AND v.media_id=t.media_id)))))
-            WHERE m.account_id=");
-        q.push_bind(chat.account)
-            .push(" AND m.chat_id=")
-            .push_bind(chat.id)
-            .push(" AND m.id IN (");
-        let mut list = q.separated(",");
+        let mut query = sqlx::query_as::<_, Transcript>(AssertSqlSafe(sql))
+            .bind(chat.account)
+            .bind(chat.id);
         for row in rows {
-            list.push_bind(&row.id);
+            query = query.bind(&row.id);
         }
-        q.push(") ORDER BY t.id DESC")
-            .build_query_as::<Transcript>()
-            .fetch_all(pool)
-            .await
+        query.fetch_all(pool).await
     })?;
     let mut views: HashMap<String, Vec<Value>> = HashMap::new();
     for t in records {
@@ -354,4 +373,57 @@ async fn transcripts(app: &App, chat: &Chat, rows: &[Item]) -> Result<HashMap<St
         }))
     }
     Ok(views)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::transcripts_sql;
+    use sqlx::{AssertSqlSafe, Row};
+    use ta_db::Database;
+
+    /// A new archive has no planner statistics, and nothing runs ANALYZE.
+    #[tokio::test]
+    async fn one_page_reads_neither_all_transcripts_nor_all_media() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        let sql = format!("EXPLAIN QUERY PLAN {}", transcripts_sql("$3,$4,$5"));
+        let plan: Vec<String> = sqlx::query(AssertSqlSafe(sql))
+            .bind(1_i64)
+            .bind(8_i64)
+            .bind("m1")
+            .bind("m2")
+            .bind("m3")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>(3))
+            .collect();
+        let has = |table: &str, terms: &str| {
+            plan.iter()
+                .any(|line| line.starts_with(table) && line.contains(terms))
+        };
+        for (table, terms) in [
+            ("SEARCH m ", "(account_id=? AND id=?)"),
+            ("SEARCH t ", "(account_id=? AND media_id=?)"),
+            ("SEARCH t ", "(idempotency_key=?)"),
+        ] {
+            assert!(has(table, terms), "{table}{terms} missing: {plan:#?}");
+        }
+        for (table, terms) in [
+            ("SEARCH t ", "(account_id=?)"),
+            ("SEARCH t ", "status"),
+            ("SCAN t ", "media_transcripts"),
+            ("SEARCH m ", "(chat_id=?)"),
+            ("SCAN m", ""),
+            ("SCAN o", ""),
+            ("SCAN v", ""),
+            ("SCAN d", ""),
+        ] {
+            assert!(!has(table, terms), "{table}{terms} used: {plan:#?}");
+        }
+    }
 }
