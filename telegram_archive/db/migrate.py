@@ -81,18 +81,19 @@ MIGRATION_MODELS = [
 # PostgreSQL never drops one silently.
 MIGRATION_EXCLUDED: dict[str, str] = {}
 
-# Tables whose integer ``id`` is a serial. Rows are copied with their ids, so
-# the sequence has to move past them or the next insert collides with a copied row.
-SERIAL_ID_MODELS = [MediaTranscript, MediaVersion, ReactionHistory, MessageSnapshot, AvatarHistory]
+# Copied tables whose key PostgreSQL assigns from a sequence. Rows are copied with
+# their ids, so the sequence has to move past them or the next insert collides with
+# a copied row. Read from the models, so a new table cannot be forgotten.
+SERIAL_ID_MODELS = [model for model in MIGRATION_MODELS if model.__table__.autoincrement_column is not None]
 
 
 async def _reset_id_sequence(conn: AsyncConnection, model) -> None:
-    """Move a serial ``id`` sequence past the copied rows. The table name is a module constant."""
-    table = model.__tablename__
+    """Move a serial key's sequence past the copied rows. Both names come from the models."""
+    table, column = model.__tablename__, model.__table__.autoincrement_column.name
     await conn.execute(
         text(
-            f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
-            f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"
+            f"SELECT setval(pg_get_serial_sequence('{table}', '{column}'), "
+            f"COALESCE((SELECT MAX({column}) FROM {table}), 0) + 1, false)"
         )
     )
 

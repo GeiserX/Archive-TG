@@ -216,7 +216,7 @@ Mover options:
 
 Without `--sqlite`, the mover takes the first existing file from `SQLITE_PATH`, `DATABASE_PATH`, `DATABASE_DIR/telegram_backup.db` and `DB_PATH`. Then it tries `/data/db/telegram_backup.db`, `/data/backups/telegram_backup.db` and `./telegram_backup.db`. Without `--postgres`, it uses `DATABASE_URL` when that contains `postgresql`, otherwise the `POSTGRES_*` variables, where `POSTGRES_HOST` is required.
 
-It copies each table in primary-key order and merges rows, so a row that already exists in the target is overwritten. Afterwards it resets the `media_transcripts`, `media_versions`, `reaction_history` and `message_snapshots` id sequences and compares row counts table by table. The `reactions` sequence is not reset. The first new reaction after the move triggers the automatic recovery described in [Duplicate key errors on reactions](#duplicate-key-errors-on-reactions).
+It copies each table in primary-key order and merges rows, so a row that already exists in the target is overwritten. Afterwards it moves the id sequence of every copied table that has one past the copied rows, and compares row counts table by table.
 
 !!! warning "Before you run the mover"
     - Point it only at an empty database.
@@ -248,11 +248,25 @@ Back up a PostgreSQL archive with `pg_dump`, together with the media and session
 
 ## Duplicate key errors on reactions
 
-On PostgreSQL the `reactions` id sequence can fall behind the rows in the table, for example after a restore. Inserts then fail with `duplicate key value violates unique constraint "reactions_pkey"`. The backup detects this, resets the sequence and retries. You do not need to do anything.
+On PostgreSQL the id sequence of a table can fall behind the rows in it, for example after a manual restore. Inserts then fail with `duplicate key value violates unique constraint "reactions_pkey"`. The backup does not reliably repair this by itself.
 
-To fix it by hand, run the same statement, which is also in `scripts/fix_reactions_sequence.sql`:
+To fix the `reactions` table, stop both containers and run this statement, which is also in `scripts/fix_reactions_sequence.sql`:
 
 ```bash
 docker exec telegram-postgres psql -U telegram -d telegram_backup \
   -c "SELECT setval('reactions_id_seq', COALESCE((SELECT MAX(id) FROM reactions), 0) + 1, false);"
+```
+
+A move from SQLite before 9.16.3 left more sequences behind. Creating a share link, storing a push subscription or keeping the earlier text of an edited message can then fail too. Back up the database, stop both containers and run:
+
+```bash
+docker exec -i telegram-postgres psql -U telegram -d telegram_backup <<'SQL'
+SELECT setval(pg_get_serial_sequence('accounts', 'id'), COALESCE((SELECT MAX(id) FROM accounts), 0) + 1, false);
+SELECT setval(pg_get_serial_sequence('message_versions', 'id'), COALESCE((SELECT MAX(id) FROM message_versions), 0) + 1, false);
+SELECT setval(pg_get_serial_sequence('push_subscriptions', 'id'), COALESCE((SELECT MAX(id) FROM push_subscriptions), 0) + 1, false);
+SELECT setval(pg_get_serial_sequence('reactions', 'id'), COALESCE((SELECT MAX(id) FROM reactions), 0) + 1, false);
+SELECT setval(pg_get_serial_sequence('viewer_accounts', 'id'), COALESCE((SELECT MAX(id) FROM viewer_accounts), 0) + 1, false);
+SELECT setval(pg_get_serial_sequence('viewer_audit_log', 'id'), COALESCE((SELECT MAX(id) FROM viewer_audit_log), 0) + 1, false);
+SELECT setval(pg_get_serial_sequence('viewer_tokens', 'id'), COALESCE((SELECT MAX(id) FROM viewer_tokens), 0) + 1, false);
+SQL
 ```

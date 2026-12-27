@@ -11,11 +11,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import DateTime, String, delete, insert, select
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.schema import CreateTable
 
 from telegram_archive.db import migrate
 from telegram_archive.db.base import DatabaseManager
-from telegram_archive.db.models import AvatarHistory, Chat
+from telegram_archive.db.models import AvatarHistory, Base, Chat, Message
 from tests.test_merge_command import sqlite_url, upgrade_to_head
 
 CHAT, OTHER_CHAT = -420900101, -420900102
@@ -179,3 +182,100 @@ async def test_the_script_backfills_and_verifies(source, target_url):
     assert await script() == 0
     assert await stored_avatars(target_url) == LATER + AVATARS
     assert await script("--verify-only") == 0
+
+
+# ---------------------------------------------------------------------------
+# Id counters: after the move every copied table takes a new row at once
+# ---------------------------------------------------------------------------
+
+COPIED_ROWS = 3
+# The tables reported in #1046, by name: the derived list must never lose one of them.
+REPORTED = {
+    "accounts",
+    "avatar_history",
+    "media_transcripts",
+    "media_versions",
+    "message_snapshots",
+    "message_versions",
+    "push_subscriptions",
+    "reaction_history",
+    "reactions",
+    "viewer_accounts",
+    "viewer_audit_log",
+    "viewer_tokens",
+}
+
+
+def synthetic_row(table, number: int) -> dict:
+    """A valid row for any table with a serial key, without that key; every value differs per number."""
+    row = {}
+    for column in table.c:
+        if column.primary_key:
+            continue
+        if column.name in ("account_id", "message_id"):
+            row[column.name] = 1
+        elif column.name == "chat_id":
+            row[column.name] = CHAT
+        elif column.nullable:
+            continue
+        elif isinstance(column.type, String):
+            row[column.name] = f"{number}-{column.name}"[: column.type.length]
+        elif isinstance(column.type, DateTime):
+            row[column.name] = WHEN + timedelta(minutes=number)
+        else:
+            row[column.name] = number
+    return row
+
+
+def test_every_copied_table_with_a_serial_key_is_advanced():
+    """Judged by the DDL PostgreSQL gets, not by the attribute the list is built from."""
+    serial = {
+        model.__tablename__
+        for model in migrate.MIGRATION_MODELS
+        if "SERIAL" in str(CreateTable(model.__table__).compile(dialect=postgresql.dialect()))
+    }
+    assert {model.__tablename__ for model in migrate.SERIAL_ID_MODELS} == serial
+    assert serial >= REPORTED
+
+
+async def test_every_table_takes_a_new_row_on_the_first_try_after_the_move(source, target_url):
+    tables = [table for table in Base.metadata.sorted_tables if table.name in REPORTED]
+    tables += [m.__table__ for m in migrate.SERIAL_ID_MODELS if m.__tablename__ not in REPORTED]
+    message = {"account_id": 1, "chat_id": CHAT, "id": 1, "date": WHEN, "text": "demo"}
+    await run_on(
+        sqlite_url(source),
+        insert(Message).values(message),
+        *(delete(table) for table in tables),
+        *(
+            insert(table).values(id=number, **synthetic_row(table, number))
+            for table in tables
+            for number in range(1, COPIED_ROWS + 1)
+        ),
+    )
+    await migrate.migrate_sqlite_to_postgres(str(source), target_url)
+
+    # The database's own list of generated keys: no copied table may be missing.
+    generated = await run_on(
+        target_url,
+        migrate.text(
+            "SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' "
+            "AND (column_default LIKE 'nextval(%' OR is_identity = 'YES')"
+        ),
+    )
+    copied = {model.__tablename__ for model in migrate.MIGRATION_MODELS}
+    assert {name for (name,) in generated} & copied == {table.name for table in tables}
+
+    outcome = {}
+    for table in tables:
+        try:
+            statement = insert(table).values(synthetic_row(table, COPIED_ROWS + 1)).returning(table.c.id)
+            outcome[table.name] = (await run_on(target_url, statement))[0][0]
+        except IntegrityError as error:
+            outcome[table.name] = type(error.orig.__cause__).__name__
+    assert outcome == {table.name: COPIED_ROWS + 1 for table in tables}
+
+
+async def test_an_empty_table_starts_at_one_after_the_move(source, target_url):
+    await migrate.migrate_sqlite_to_postgres(str(source), target_url)
+    table = Base.metadata.tables["viewer_tokens"]
+    assert await run_on(target_url, insert(table).values(synthetic_row(table, 1)).returning(table.c.id)) == [(1,)]
