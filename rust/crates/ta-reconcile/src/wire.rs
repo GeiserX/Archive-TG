@@ -235,5 +235,5 @@ pub(crate) fn snapshot(m: &t::Message, expanded: Option<Value>) -> Value {
     };
     ta_messages::message_snapshot(&json!({"message":m.message,"media":media,
         "entities":m.entities.iter().flatten().map(entity).collect::<Vec<_>>(),
-        "rich_message":expanded.or_else(|| m.rich_message.as_ref().map(ta_capture::rich_message))}))
+        "rich_message":expanded.or_else(|| ta_capture::message_tree(m))}))
 }

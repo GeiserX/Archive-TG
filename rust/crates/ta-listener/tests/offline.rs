@@ -1385,6 +1385,68 @@ async fn marked_inline_text_survives_live_capture() {
     );
 }
 
+fn checklist(tasks: &[&str], done: &[i32]) -> t::Message {
+    let mut m = msg(7, 2, "");
+    let list = tasks.iter().zip(1..).map(|(name, id)| {
+        t::TodoItem {
+            id,
+            title: label(name),
+        }
+        .into()
+    });
+    let completions = done.iter().map(|&id| {
+        t::TodoCompletion {
+            id,
+            completed_by: t::PeerUser { user_id: 7 }.into(),
+            date: 41,
+        }
+        .into()
+    });
+    m.media = Some(
+        t::MessageMediaToDo {
+            todo: t::TodoList {
+                others_can_append: false,
+                others_can_complete: false,
+                title: label("Trip"),
+                list: list.collect(),
+            }
+            .into(),
+            completions: Some(completions.collect()),
+        }
+        .into(),
+    );
+    m
+}
+
+#[tokio::test]
+async fn a_live_checklist_and_its_edit_keep_every_task() {
+    let cfg = config(&[]);
+    let (mut listener, pool) = setup(&cfg).await;
+    for update in [
+        new(checklist(&["Milk", "Bread"], &[])),
+        edit(checklist(&["Milk", "Tea"], &[1]), 50),
+    ] {
+        listener
+            .apply(&mut Offline, &batch(vec![update]))
+            .await
+            .unwrap();
+    }
+    let texts: Vec<(String,)> = sqlx::query_as(
+        "SELECT text FROM message_versions WHERE account_id=1 AND chat_id=7 AND message_id=2
+         UNION ALL SELECT text FROM messages WHERE account_id=1 AND chat_id=7 AND id=2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        texts,
+        [
+            ("Trip\n☐ Milk\n☐ Bread".to_owned(),),
+            ("Trip\n☑ Milk\n☐ Tea".to_owned(),)
+        ]
+    );
+}
+
 // A message deleted while its file downloads must not get a media row, and
 // its envelope must still apply instead of failing on the missing parent.
 struct Vanishing(SqlitePool);
