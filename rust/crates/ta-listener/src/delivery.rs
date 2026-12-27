@@ -16,7 +16,9 @@ use ta_jobs::{
     transcription::{DrainSettings, ProviderOptions, TranscriptionClient, is_transcribable},
 };
 use ta_notify::{
-    event_webhook::{EventWebhookSender, MAX_WAITED, WebhookConfig, WebhookEvent, WebhookStats},
+    event_webhook::{
+        EventWebhookSender, MAX_WAITED, RetryPolicy, WebhookConfig, WebhookEvent, WebhookStats,
+    },
     realtime::RealtimeNotifier,
 };
 use ta_telegram::{Event, UpdateAndPeers, classify, tl::enums as tl};
@@ -360,7 +362,7 @@ impl Listener<'_> {
         });
         let cfg = self.config.base;
         let hook = &cfg.event_webhook;
-        let hooks = EventWebhookSender::new(WebhookConfig {
+        let mut hooks = EventWebhookSender::new(WebhookConfig {
             enabled: hook.enabled,
             url: hook.url.clone(),
             method: hook.method.clone(),
@@ -384,6 +386,11 @@ impl Listener<'_> {
             EventWebhookSender::new(WebhookConfig::default())
         })
         .map_err(|_| Error::Delivery)?;
+        hooks.store_undelivered(
+            self.db.clone(),
+            self.account_id().into(),
+            RetryPolicy::from_env(),
+        );
         let t = &cfg.transcription;
         let clients = if t.enabled && !t.url.is_empty() {
             let clients: Option<Vec<_>> = (0..AT_ONCE).map(|_| transcription(t)).collect();
@@ -606,6 +613,33 @@ mod tests {
         let outlet = l.outlet();
         assert_eq!(outlet.held.len(), LIMIT - 1);
         assert!(outlet.held.iter().all(|(key, _)| *key != (7, 1)));
+    }
+
+    #[tokio::test]
+    async fn an_event_that_does_not_arrive_waits_in_the_archive_database() {
+        let cfg = ta_config::Config::from_map([
+            ("LISTEN_EDITS", "true"),
+            ("EVENT_WEBHOOK_ENABLED", "true"),
+            ("EVENT_WEBHOOK_URL", "http://127.0.0.1:1/fixture"),
+        ])
+        .unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+            .with_delivery(RealtimeConfig::default())
+            .unwrap();
+        l.webhook(Hook::MessageEdited, (7, 1), Before::default(), Some("new"))
+            .await;
+        l.close_delivery().await;
+        assert_eq!(l.webhook_stats().webhook_pending, 1);
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        let sql = "SELECT count(*) FROM app_settings WHERE key LIKE 'event_webhook.queue.%.7.1'";
+        let rows: i64 = sqlx::query_scalar(sql).fetch_one(pool).await.unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[tokio::test]

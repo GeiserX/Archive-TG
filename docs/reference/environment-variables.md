@@ -55,6 +55,8 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `EVENT_WEBHOOK_EVENTS` | `message_edited,message_deleted` | backup |  | <span id="event_webhook_events"></span>Events to send: message_new, message_edited, message_deleted. message_new is off by default. |
 | `EVENT_WEBHOOK_HEADERS` | empty | backup | secret, `_FILE` | <span id="event_webhook_headers"></span>Extra request headers as a JSON object. They travel in cleartext unless EVENT_WEBHOOK_URL is https://. See [Settings](../configuration/event-webhook.md#settings). |
 | `EVENT_WEBHOOK_METHOD` | `POST` | backup |  | <span id="event_webhook_method"></span>HTTP method: POST or PUT. |
+| `EVENT_WEBHOOK_RETRY_HOURS` | `24` | backup |  | <span id="event_webhook_retry_hours"></span>Hours to keep sending an event that did not arrive. 0 gives up after the first attempts. |
+| `EVENT_WEBHOOK_RETRY_MAX_SECONDS` | `900` | backup |  | <span id="event_webhook_retry_max_seconds"></span>Longest wait in seconds between two of these retries. At least 30. |
 | `EVENT_WEBHOOK_URL` | empty | backup | secret, `_FILE` | <span id="event_webhook_url"></span>Address the events go to. |
 | `EXCLUDE_DELETE_EXISTING` | `false` | backup |  | <span id="exclude_delete_existing"></span>Delete what the archive holds for a chat whose exact id is in an exclude list that applies to it. |
 | `FILL_GAPS` | `false` | backup |  | <span id="fill_gaps"></span>Fill message id gaps after the startup backup and after each scheduled backup. |

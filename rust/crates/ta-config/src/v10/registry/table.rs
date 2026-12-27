@@ -256,6 +256,18 @@ pub(super) static SETTINGS: &[Setting] = &[
     )
     .backup(),
     row(
+        "EVENT_WEBHOOK_RETRY_HOURS",
+        Some("24"),
+        "Hours to keep sending an event that did not arrive. 0 gives up after the first attempts.",
+    )
+    .backup(),
+    row(
+        "EVENT_WEBHOOK_RETRY_MAX_SECONDS",
+        Some("900"),
+        "Longest wait in seconds between two of these retries. At least 30.",
+    )
+    .backup(),
+    row(
         "EVENT_WEBHOOK_URL",
         Some(""),
         "Address the events go to.",
