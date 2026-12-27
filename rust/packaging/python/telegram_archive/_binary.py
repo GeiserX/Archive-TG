@@ -125,26 +125,34 @@ def main(argv=None):
         # Replace this process, so signals, exit codes and the terminal belong
         # to the program exactly as if it had been started directly.
         os.execve(path, [path, *args], env)
-    # The console delivers Ctrl+Break to the program as well. Without a handler
-    # it ends this process at once, and the job then ends the program before it
-    # has shut down.
-    signal.signal(signal.SIGBREAK, lambda *_: None)
+    # The console delivers Ctrl+C and Ctrl+Break to the program as well, so this
+    # process only waits for it to shut down and returns its exit code. Without
+    # these handlers a press ends this process first, and a Ctrl+C while the
+    # program starts leaves it running outside the job.
+    presses = []
+
+    def note(*_):
+        presses.append(True)
+
+    signal.signal(signal.SIGBREAK, note)
+    interrupt = signal.signal(signal.SIGINT, note)
     job = _EndsWithThisProcess()
     try:
         with subprocess.Popen([path, *args], env=env) as child:
-            while True:
-                try:
-                    job.add(child.pid)
-                    code = child.wait()
-                    # An unhandled Ctrl+Break is 0xC000013A, which older Pythons
-                    # refuse as an exit code unless it is written as a C long.
-                    return code - 2**32 if code >= 2**31 else code
-                except KeyboardInterrupt:
-                    # The console delivers Ctrl+C to the child as well; wait for it
-                    # to shut down and return its own exit code.
-                    continue
+            job.add(child.pid)
+            if presses:
+                # The program may have started too late to get this press.
+                child.kill()
+                child.wait()
+                code = 0xC000013A  # as after a Ctrl+C that a program does not handle
+            else:
+                code = child.wait()
+            # Older Pythons refuse 0xC000013A as an exit code unless it is
+            # written as a C long.
+            return code - 2**32 if code >= 2**31 else code
     finally:
         job.close()
+        signal.signal(signal.SIGINT, interrupt or signal.SIG_DFL)
 
 
 async def run_backup(config=None, client=None, *, account_id=None, env_file=None):

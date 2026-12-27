@@ -706,12 +706,52 @@ class LauncherProcessCleanup(unittest.TestCase):
         def interrupted(process, timeout=None):
             if not pressed:
                 pressed.append(True)
-                raise KeyboardInterrupt
+                signal.raise_signal(signal.SIGINT)
             return wait(process, timeout)
 
+        before = signal.getsignal(signal.SIGINT)
         with mock.patch.object(subprocess.Popen, "wait", interrupted):
             self.assertEqual(B.main(["-c", "raise SystemExit(7)"]), 7)
+        self.assertEqual(pressed, [True])
         self.assertEqual(kernel32.calls[-1], ("CloseHandle", 41))
+        self.assertIs(signal.getsignal(signal.SIGINT), before)
+
+    def test_a_press_while_the_program_starts_stops_it_once_it_is_in_the_job(self):
+        for name in ("SIGINT", "SIGBREAK"):
+            for moment in ("inside Popen", "before the job"):
+                with self.subTest(press=name, moment=moment):
+                    kernel32, started = Kernel32(), []
+                    self.windows(lambda *args, _k=kernel32, **kwargs: _k)
+                    press = lambda _n=name: signal.raise_signal(getattr(signal, _n))  # noqa: E731
+
+                    class Starting(subprocess.Popen):
+                        def __init__(self, *args, _moment=moment, _press=press, _started=started, **kwargs):
+                            super().__init__(*args, **kwargs)
+                            _started.append(self)
+                            if _moment == "inside Popen":
+                                _press()
+
+                        def kill(self, _k=kernel32):
+                            _k.calls.append(("kill",))
+                            super().kill()
+
+                    if moment == "before the job":
+                        opened = kernel32.OpenProcess
+                        kernel32.OpenProcess = lambda *args, _p=press, _o=opened: (_p(), _o(*args))[1]
+                    begun = time.monotonic()
+                    try:
+                        with mock.patch.object(subprocess, "Popen", Starting):
+                            code = B.main(["-c", "import time; time.sleep(20)"])
+                        self.assertIsNotNone(started[0].returncode, "the program still runs")
+                    finally:
+                        for process in started:
+                            subprocess.Popen.kill(process)
+                            process.wait()
+                    self.assertLess(time.monotonic() - begun, 15)
+                    self.assertEqual(code, 0xC000013A - 2**32)
+                    calls = [call for call, *_ in kernel32.calls]
+                    self.assertLess(calls.index("AssignProcessToJobObject"), calls.index("kill"))
+                    self.assertEqual(kernel32.calls[-1], ("CloseHandle", 41))
 
     def test_ctrl_break_does_not_end_the_launcher(self):
         self.windows(lambda *args, **kwargs: Kernel32())
