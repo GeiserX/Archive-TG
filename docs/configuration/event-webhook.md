@@ -15,7 +15,7 @@ There are three events:
 The webhook never fires for:
 
 - reactions, pins or chat actions such as joins and title changes
-- messages that only the scheduled backup, gap filling or an import stored. If the backup stores a message before the listener does, `message_new` does not fire for it.
+- messages that only the scheduled backup, gap filling or an import stored. If a running backup stores a message before the listener handles it, `message_new` still fires once.
 - an old message that the listener stores because an edit of it arrived
 - edits and deletions that the listener skipped, and deletions that its [mass-operation protection](listener.md#mass-operation-protection) blocked because too many arrived at once
 - an edit that only changes formatting

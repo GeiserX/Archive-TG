@@ -1,5 +1,0 @@
-- Numeric settings now accept values such as `1_000` across the viewer, backup and health check. Invalid separators produce an error that names the setting. (#1057)
-- Settings files now warn when a Compose login name is ignored and show which name to use. The warning omits the value. (#1089)
-- Set `LOG_FORMAT=json` to write one JSON object per log line in the backup, scheduler, listener and viewer. Text remains the default. (#1096)
-- Set `HEALTHCHECK_REQUIRE_AUTH=true` to fail the backup health check when an account loses its Telegram login. The default check still reads only the heartbeat. (#1078)
-- The share form no longer warns that opening a link puts its token in server access logs. The token stays in the URL fragment. (#1097)
