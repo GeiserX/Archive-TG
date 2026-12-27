@@ -295,3 +295,38 @@ def test_a_gallery_shorter_than_its_count_ends_at_its_last_item() -> None:
             """,
         )
     )
+
+
+def test_an_album_sent_in_one_second_reads_first_to_last() -> None:
+    """The pictures of an album share one time. The grid and the viewer show
+    them in the order they were sent."""
+    parts = [
+        """
+"use strict";
+const assert = require('node:assert/strict');
+const ref = (value) => ({ value });
+const computed = (get) => ({ get value() { return get() } });
+const getGroupedId = (m) => m.raw_data?.grouped_id;
+const isImageDocument = () => false;
+const moment = { utc: (value) => ({ isValid: () => true, valueOf: () => Date.parse(value + 'Z') }) };
+const row = (id) => ({ id, date: '2026-03-15T10:00:00', media: { type: 'photo', file_path: 'p' + id }, raw_data: { grouped_id: 'g' } });
+// The page keeps its rows newest first.
+const messages = ref([6, 5, 4, 3, 2, 1].map(row));
+""",
+        HTML[HTML.index("const sortTimeCache = ") :].split("\n", 1)[0],
+        _extract_const_arrow_function(HTML, "messageSortTime", asynchronous=False),
+        _extract_const_arrow_function(HTML, "compareMessagesDesc", asynchronous=False),
+        "const sortedMessages = computed(() => [...messages.value].sort(compareMessagesDesc));",
+    ]
+    for name in ("albumsByGroupedId", "mediaMessages"):
+        start = HTML.index(f"const {name} = computed(() => {{")
+        parts.append(HTML[start : HTML.index("\n                })\n", start)] + "\n})")
+    parts.append(_extract_const_arrow_function(HTML, "getAlbumForMessage", asynchronous=False))
+    parts.append(
+        """
+const ids = (rows) => rows.map((m) => m.id);
+assert.deepEqual(ids(getAlbumForMessage(messages.value[0])), [1, 2, 3, 4, 5, 6], 'the grid is not in the order sent');
+assert.deepEqual(ids(mediaMessages.value), [1, 2, 3, 4, 5, 6], 'Next does not follow the grid');
+"""
+    )
+    _run_node(";\n".join(parts))

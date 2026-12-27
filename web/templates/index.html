@@ -12468,7 +12468,7 @@
                             m.media?.type === 'animation' ||
                             (m.media?.type === 'document' && isImageDocument(m))
                         )
-                    ).sort((a, b) => new Date(a.date) - new Date(b.date))  // Oldest first for intuitive prev/next
+                    ).sort((a, b) => compareMessagesDesc(b, a))  // Oldest first for intuitive prev/next, an album by id
                 })
 
                 // Check if media should show as image in lightbox
@@ -17498,9 +17498,9 @@
                     return gid != null ? String(gid) : null
                 }
 
-                // Every album in the loaded rows, keyed by grouped_id, members in row
-                // order. Built once per change of the rows, so each album lookup below
-                // is a Map read instead of a pass over every loaded message.
+                // Every album in the loaded rows, keyed by grouped_id, members in the
+                // order they were sent. Built once per change of the rows, so each album
+                // lookup below is a Map read instead of a pass over every loaded message.
                 const albumsByGroupedId = computed(() => {
                     const albums = new Map()
                     for (const m of sortedMessages.value) {
@@ -17510,6 +17510,8 @@
                         if (members) members.push(m)
                         else albums.set(gid, [m])
                     }
+                    // The rows run newest first.
+                    for (const members of albums.values()) members.sort((a, b) => compareMessagesDesc(b, a))
                     return albums
                 })
 
