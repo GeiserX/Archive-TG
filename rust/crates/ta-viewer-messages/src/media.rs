@@ -589,10 +589,7 @@ mod tests {
         use super::{AVATAR_CACHE_SETTLE_AGE, Avatars};
         use std::time::Duration;
 
-        let dir = std::env::temp_dir().join(format!(
-            "ta-avatar-mtime-tick-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("ta-avatar-mtime-tick-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("10_1.jpg"), b"a").unwrap();
@@ -610,7 +607,10 @@ mod tests {
             .unwrap()
             .set_modified(mtime)
             .unwrap();
-        let second = avatars.ids_at(&dir, mtime + Duration::from_secs(1)).await.unwrap();
+        let second = avatars
+            .ids_at(&dir, mtime + Duration::from_secs(1))
+            .await
+            .unwrap();
         assert!(
             second.contains_key(&10) && second.contains_key(&20),
             "avatar added in the same mtime tick must be visible on the next read: {second:?}"

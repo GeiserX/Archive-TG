@@ -653,10 +653,9 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let outcome =
-            settle_or_record_on_shutdown(&db, &mut shutdown, CLEAN_STOP_RECORD_TIMEOUT)
-                .await
-                .unwrap();
+        let outcome = settle_or_record_on_shutdown(&db, &mut shutdown, CLEAN_STOP_RECORD_TIMEOUT)
+            .await
+            .unwrap();
         trigger.await.unwrap();
         assert_eq!(outcome, None, "must report shutdown instead of continuing");
         assert_eq!(

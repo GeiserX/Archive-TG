@@ -1551,7 +1551,6 @@ async fn postgres_nul_byte_and_permission_denied_return_500_not_503() {
     );
 }
 
-
 #[tokio::test]
 async fn reactions_are_ordered_by_utf8_bytes_deterministically() {
     let db = sqlite().await;
@@ -1561,9 +1560,9 @@ async fn reactions_are_ordered_by_utf8_bytes_deterministically() {
     sqlx::raw_sql(
         "DELETE FROM reactions WHERE account_id=1 AND chat_id=7 AND message_id=2;
          INSERT INTO reactions(account_id,chat_id,message_id,emoji,user_id,count) VALUES
-             (1,7,2,'👍',10,1),
-             (1,7,2,'❤',11,1),
-             (1,7,2,'custom_73',12,1);",
+             (1,7,2,'👍',30,1),
+             (1,7,2,'❤',30,1),
+             (1,7,2,'custom_73',30,1);",
     )
     .execute(pool)
     .await

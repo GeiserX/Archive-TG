@@ -3483,7 +3483,9 @@ async fn a_refused_and_a_broken_socket_are_one_line_each() {
         assert!(child.status.success(), "{err}");
         let lines: Vec<_> = err
             .lines()
-            .filter(|l| l.contains("ebSocket") || l.contains("websocket"))
+            .filter(|l| {
+                (l.contains("ebSocket") || l.contains("websocket")) && !l.starts_with("INFO - ")
+            })
             .collect();
         assert_eq!(
             lines,
@@ -3494,6 +3496,15 @@ async fn a_refused_and_a_broken_socket_are_one_line_each() {
                 "ERROR - WebSocket error: the message is not a JSON object",
                 "ERROR - WebSocket error: the message is not text",
             ]
+        );
+        let lifecycle: Vec<_> = err
+            .lines()
+            .filter(|l| l.starts_with("INFO - WebSocket "))
+            .collect();
+        assert!(
+            lifecycle.contains(&"INFO - WebSocket connected. Total connections: 1")
+                && lifecycle.contains(&"INFO - WebSocket disconnected. Total connections: 0"),
+            "expected open/close INFO lines in child stderr: {lifecycle:?}"
         );
         return;
     }
@@ -3729,12 +3740,17 @@ async fn postgres_polled_frames_use_each_subscribers_sender_details() {
     polled_frames_use_each_subscribers_sender_details(events_postgres().await).await;
 }
 
-
 #[tokio::test]
 async fn websocket_connection_logs_open_and_close_counts_without_pii() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
-    let app = App::new(db, Settings { connections: 4, ..settings() });
+    let app = App::new(
+        db,
+        Settings {
+            connections: 4,
+            ..settings()
+        },
+    );
     let lines = ta_db::viewer_log::capture(async || {
         let first = socket::track_connection(&app).expect("first connection permit");
         let second = socket::track_connection(&app).expect("second connection permit");
@@ -3756,13 +3772,25 @@ async fn websocket_connection_logs_open_and_close_counts_without_pii() {
 #[tokio::test]
 async fn websocket_upgrade_tracks_and_releases_connection_count() {
     let (base, _pool) = fixture().await;
-    let app = App::new(base.db.clone(), Settings { connections: 4, ..settings() });
+    let app = App::new(
+        base.db.clone(),
+        Settings {
+            connections: 4,
+            ..settings()
+        },
+    );
     let mut first = open_socket(&app, "https://viewer.invalid").await.unwrap();
-    assert_eq!(exchange(&mut first, json!({"action": "ping"})).await, json!({"type": "pong"}));
+    assert_eq!(
+        exchange(&mut first, json!({"action": "ping"})).await,
+        json!({"type": "pong"})
+    );
     assert_eq!(socket::open_connections(&app), 1);
 
     let mut second = open_socket(&app, "https://viewer.invalid").await.unwrap();
-    assert_eq!(exchange(&mut second, json!({"action": "ping"})).await, json!({"type": "pong"}));
+    assert_eq!(
+        exchange(&mut second, json!({"action": "ping"})).await,
+        json!({"type": "pong"})
+    );
     assert_eq!(socket::open_connections(&app), 2);
 
     let _ = first.close(None).await;

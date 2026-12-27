@@ -3578,7 +3578,6 @@ async fn postgres_migrate_reports_index_owned_by_another_table() {
     }
 }
 
-
 #[tokio::test]
 #[ignore = "requires the PostgreSQL cluster from ci/integration.sh"]
 async fn postgres_migrate_logs_when_transcript_index_lock_is_held() {

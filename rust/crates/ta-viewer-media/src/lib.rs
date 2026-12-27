@@ -421,7 +421,10 @@ mod transcription_tests {
     fn invalid_transcription_url_disables_transcripts() {
         assert!(eval(&[]));
         assert!(eval(&[("TRANSCRIPTION_URL", "")]));
-        assert!(eval(&[("TRANSCRIPTION_URL", "https://example.invalid/api")]));
+        assert!(eval(&[(
+            "TRANSCRIPTION_URL",
+            "https://example.invalid/api"
+        )]));
         assert!(eval(&[("TRANSCRIPTION_URL", "http://127.0.0.1:9000")]));
         assert!(!eval(&[("TRANSCRIPTION_URL", "not-a-url")]));
         assert!(!eval(&[("TRANSCRIPTION_URL", "ftp://bad")]));

@@ -1245,7 +1245,10 @@ SELECT account_id,chat_id,id,date,'h' || chat_id || '-' || id,'old',date FROM me
                 .any(|l| l.contains("INDEX idx_messages_account_chat_date_desc")),
             "{after_plan:?}"
         );
-        assert!(newest_with_idx < 10_000, "newest_with_idx={newest_with_idx}");
+        assert!(
+            newest_with_idx < 10_000,
+            "newest_with_idx={newest_with_idx}"
+        );
         assert!(after_with_idx < 2_000, "after_with_idx={after_with_idx}");
 
         // Positive control: without the composite index, SQLite walks Account 2's 5,000 newer rows.
