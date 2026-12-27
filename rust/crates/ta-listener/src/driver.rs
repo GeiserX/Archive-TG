@@ -259,8 +259,17 @@ impl<'a> Listener<'a> {
             }
             .await;
             // Shutdown, failed checkpoint, transport stop or dispatch error.
-            // Keep that first error. The drain counts its own failures.
-            let drained = self.drain_reactions(client, &mut window).await;
+            // Keep that first error. The drain counts its own failures. What it
+            // does not reach stays stored for the next start.
+            let drain = self.drain_reactions(client, &mut window);
+            let drained = timeout(FINISH, drain).await.unwrap_or_else(|_| {
+                ta_say::say!(
+                    Warn,
+                    "listener",
+                    "Not every waiting reaction was written before the stop. The next start writes the rest."
+                );
+                Ok(())
+            });
             result.and(drained)
         };
         // This future runs concurrently even while the transport is waiting
@@ -269,10 +278,8 @@ impl<'a> Listener<'a> {
             r=process=>r,
             ()=status.beats(&mut rx)=>unreachable!(),
         };
-        let _ = timeout(WRITE_TIMEOUT, status.flush(&self.stats, false)).await;
-        status.write("listener_active_since", String::new()).await;
-        status.log_failed();
-        self.close_delivery().await;
+        let stats = self.stats.clone();
+        tokio::join!(status.end(&stats), self.close_delivery());
         if self.stats.errors > 0 {
             ta_say::say!(Warn, "listener", "   ⚠️ Errors: {}", self.stats.errors);
         }
@@ -357,6 +364,10 @@ async fn lost(db: &ta_db::Database) -> bool {
     }
 }
 
+/// The limit of each of the two steps at the end of a listener: the waiting
+/// reactions, and then the status beside the webhooks. Both together must end
+/// within the scheduler's own limit, `ta_schedule::runtime::TEARDOWN`.
+const FINISH: Duration = Duration::from_secs(2);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 struct Status {
     db: Database,
@@ -460,6 +471,18 @@ impl Status {
             self.write("listener_heartbeat", Utc::now().to_rfc3339())
                 .await
         }
+    }
+    /// The viewer shows the listener as running until the first write is done.
+    async fn end(&mut self, stats: &Stats) {
+        let writes = async {
+            self.write("listener_active_since", String::new()).await;
+            self.flush(stats, false).await;
+        };
+        if timeout(FINISH, writes).await.is_err() {
+            let reason = format!("no answer within {}s", FINISH.as_secs());
+            self.away.get_or_insert(reason);
+        }
+        self.log_failed();
     }
     async fn beats(&mut self, rx: &mut watch::Receiver<Stats>) {
         loop {
@@ -1116,6 +1139,80 @@ mod tests {
         assert!(matches!(again, Ok(false)));
         let line = "ERROR - telegram_archive.listener - Error storing a live update: archive operation failed. Trying again.";
         assert_eq!(log.take(), [line]);
+    }
+
+    /// Another program holds the SQLite file from the stop on. Both limits hold,
+    /// and the next start writes the reaction that waited.
+    #[tokio::test]
+    async fn a_locked_archive_does_not_hold_the_stop_and_no_reaction_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite:///{}", dir.path().join("archive.db").display());
+        let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
+        db.migrate().await.unwrap();
+        let cfg = ta_config::Config::from_map([("LISTEN_REACTIONS", "true")]).unwrap();
+        let open = || Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100);
+        let reaction = types::ReactionCount {
+            chosen_order: None,
+            reaction: types::ReactionEmoji {
+                emoticon: "👍".into(),
+            }
+            .into(),
+            count: 1,
+        };
+        let reactions = types::MessageReactions {
+            min: false,
+            can_see_list: false,
+            reactions_as_tags: false,
+            results: vec![reaction.into()],
+            recent_reactions: None,
+            top_reactors: None,
+        };
+        let reacted = types::UpdateMessageReactions {
+            peer: types::PeerUser { user_id: 7 }.into(),
+            msg_id: 2,
+            top_msg_id: None,
+            saved_peer_id: None,
+            reactions: reactions.into(),
+        };
+        let mut feed = Feed::new([vec![new(2, "one")], vec![reacted.into()]]);
+        let idle = feed.idle.clone();
+        let other = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let count = async |table: &str| {
+            let query = sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}"));
+            let count = sqlx::query_scalar(query).fetch_one(&other);
+            count.await.unwrap()
+        };
+        let mut locked = None;
+        let stop = async {
+            idle.notified().await;
+            let lock = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            locked = Some((lock, std::time::Instant::now()));
+        };
+        let log = ta_say::capture();
+        let mut l = open().await.unwrap();
+        l.drive(&mut feed, &mut Offline, stop).await.unwrap();
+        let (lock, since) = locked.unwrap();
+        assert!(since.elapsed() < FINISH * 2 + Duration::from_millis(900));
+        let mut said = log.take();
+        said.retain(|line| !line.starts_with("INFO"));
+        assert_eq!(
+            said,
+            [
+                "WARNING - telegram_archive.listener - Not every waiting reaction was written before the stop. The next start writes the rest.",
+                "ERROR - telegram_archive.db.adapter - Database error on set_metadata. Giving up. no answer within 2s"
+            ]
+        );
+        lock.rollback().await.unwrap();
+        let stored: i64 = count("reactions").await;
+        assert_eq!(stored, 0);
+        let mut feed = Feed::new([]);
+        let idle = feed.idle.clone();
+        let mut l = open().await.unwrap();
+        l.drive(&mut feed, &mut Offline, idle.notified())
+            .await
+            .unwrap();
+        let stored: i64 = count("reactions").await;
+        assert_eq!(stored, 1);
     }
 
     /// Without a request there is no answer: the journal must keep the text.

@@ -157,7 +157,14 @@ pub async fn with_open_error<T>(
     // that hangs, the close would hang with it. The process can end without
     // the close: all other work is over, and what it committed is saved.
     if ta_backup::resets().await {
-        db.close().await;
+        // A write that waits for a lock keeps its connection, and a stopped
+        // container has no time for that.
+        if ta_db::STOPPING.load(std::sync::atomic::Ordering::Relaxed) {
+            let limit = std::time::Duration::from_secs(1);
+            let _ = tokio::time::timeout(limit, db.close()).await;
+        } else {
+            db.close().await;
+        }
     }
     result
 }
@@ -323,6 +330,49 @@ mod tests {
         let (goes_on, url) = child.split_once(' ').unwrap();
         stop_while_locked(url, goes_on == "1");
         true
+    }
+
+    /// A write of the listener still waits for the lock when the process ends.
+    #[test]
+    fn a_stop_does_not_wait_for_a_write_that_waits_for_a_lock() {
+        const CHILD: &str = "TA_WAITING_WRITE_CHILD";
+        let name = "storage::tests::a_stop_does_not_wait_for_a_write_that_waits_for_a_lock";
+        let Ok(url) = std::env::var(CHILD) else {
+            let dir = tempfile::tempdir().unwrap();
+            let url = format!("sqlite:///{}", dir.path().join("archive.db").display());
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, url)
+                .output()
+                .unwrap();
+            let said = String::from_utf8([child.stdout, child.stderr].concat()).unwrap();
+            assert!(child.status.success(), "{said}");
+            return;
+        };
+        let env = Environment::from_map([("DATABASE_URL", &*url), ("DATABASE_TIMEOUT", "15")]);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (mut other, mut stopped) = (None, None);
+        let closed = runtime.block_on(with_db(&env, async |db| {
+            db.migrate().await.unwrap();
+            let Database::Sqlite(pool) = db else {
+                unreachable!()
+            };
+            // Taken out of the pool, so that its close does not wait for it.
+            let mut lock = pool.acquire().await.unwrap().detach();
+            let begin = sqlx::query("BEGIN IMMEDIATE");
+            begin.execute(&mut lock).await.unwrap();
+            other = Some(lock);
+            ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+            let write = sqlx::query("DELETE FROM metadata").execute(pool);
+            let limit = std::time::Duration::from_millis(200);
+            assert!(tokio::time::timeout(limit, write).await.is_err());
+            stopped = Some(std::time::Instant::now());
+            Ok(())
+        }));
+        assert!(closed.is_ok());
+        drop(runtime);
+        let took = stopped.unwrap().elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
     }
 
     const FAILED: &str = "Failed to clear backup_in_progress flag: ";
