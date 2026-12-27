@@ -13,6 +13,7 @@ use ta_telegram::{
 
 mod access;
 mod away;
+mod cleared;
 mod edits;
 mod parts;
 #[cfg(unix)]

@@ -2,6 +2,7 @@
 //! Revisit previously captured messages without moving the forward checkpoint.
 #![forbid(unsafe_code)]
 
+mod cleared;
 mod cycle;
 mod rich;
 mod source;
@@ -11,11 +12,11 @@ mod wire;
 use chrono::{NaiveDateTime as Time, TimeDelta, Utc};
 use cycle::Cycle;
 use source::Source;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use store::Store;
 use ta_backup::{Error, Result};
 use ta_capture::{CaptureError, Report};
-use ta_config::{AccountScopedConfig, Config};
+use ta_config::{AccountScopedConfig, Config, DeletionMode};
 use ta_db::Database;
 use ta_telegram::{
     Account, Error as ReadError, PeerRef,
@@ -32,6 +33,8 @@ pub struct Changes {
     pub failed_batches: usize,
     pub deferred: usize,
     pub rotation_flood: bool,
+    /// Chats with a cleared history, and how many rows stayed because of that.
+    cleared: BTreeMap<i64, usize>,
 }
 
 /// Drop-in replacement for the capture call inside the CLI media sweep.
@@ -290,6 +293,7 @@ async fn run(
         }
         passes.log(unfinished, chats, changes.rotation_flood);
     }
+    cleared::log(&changes.cleared);
     Ok(changes)
 }
 
@@ -413,6 +417,19 @@ async fn sync_batch(
         changes.failed_batches += usize::from(refused > 0);
         batch.unknown += refused;
         batch.deleted = deleted;
+    }
+    if cfg.listener.deletion_mode == DeletionMode::Hard && !batch.deleted.is_empty() {
+        match cleared::find(store, source, peer, &batch).await? {
+            Ok(last) => batch.cleared = last,
+            Err(e @ ReadError::Flood { .. }) => return Ok(BatchStatus::Flood(e)),
+            // Nothing tells the two apart, so no row goes in this run.
+            Err(e) => {
+                unread(scan, &e);
+                changes.failed_batches += 1;
+                batch.unknown += batch.deleted.len();
+                batch.deleted.clear();
+            }
+        }
     }
     if batch.present.is_empty() && batch.deleted.is_empty() {
         changes.unknown += batch.unknown;
