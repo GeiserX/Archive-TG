@@ -102,6 +102,8 @@ struct Provider {
     anonymous: AtomicBool,
     authorization: Mutex<HashMap<String, String>>,
     overrides: Mutex<Value>,
+    // Fields that replace those of the discovery document.
+    metadata: Mutex<HashMap<String, Value>>,
 }
 
 fn mock(db: &Database, mut cfg: Config, post: bool) -> (Router, Arc<Provider>) {
@@ -125,6 +127,8 @@ fn mock(db: &Database, mut cfg: Config, post: bool) -> (Router, Arc<Provider>) {
                     metadata["token_endpoint_auth_methods_supported"] =
                         json!(["client_secret_post"]);
                 }
+                let changed = p.metadata.lock().unwrap().clone();
+                metadata.as_object_mut().unwrap().extend(changed);
                 response(metadata)
             }
             "/keys" => {
@@ -866,6 +870,11 @@ async fn each_unusable_provider_configuration_names_its_cause() {
             "The provider has no jwks_uri, so OIDC_CLIENT_SECRET needs at least 32 bytes",
         ),
         (
+            SHORT,
+            edited(&[(ALGORITHMS, Some(json!(["ES256K"])))]),
+            "The provider lists no signing method that the viewer knows",
+        ),
+        (
             CLIENT_SECRET,
             edited(&[("jwks_uri", None), (ALGORITHMS, Some(json!(["RS256"])))]),
             "The provider has no jwks_uri and does not list HS256 as a signing method",
@@ -1000,6 +1009,40 @@ async fn oidc_logs_redact_provider_body_credentials_and_untrusted_forwarded_head
     }
 }
 
+/// The provider signs with EdDSA here.
+#[tokio::test]
+async fn an_unknown_signing_method_in_the_list_does_not_stop_the_login() {
+    let db = memory().await;
+    for (listed, accepted) in [
+        (json!(["RS256", "ES256K"]), false),
+        (json!(["RS256", "Ed25519"]), false),
+        (json!(["ES256K", "EdDSA", "Ed25519"]), true),
+    ] {
+        let (a, p) = mock(&db, settings(&[]), false);
+        let field = "id_token_signing_alg_values_supported".to_owned();
+        p.metadata.lock().unwrap().insert(field, listed);
+        // The login starts with each list. Only a listed method is accepted.
+        let reply = finish(&a, &p, json!({}), false).await;
+        if accepted {
+            session(&reply);
+        } else {
+            failed(&reply, "invalid_token");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_empty_logout_address_only_skips_the_logout_at_the_provider() {
+    let db = memory().await;
+    let (a, p) = mock(&db, settings(&[]), false);
+    let field = "end_session_endpoint".to_owned();
+    p.metadata.lock().unwrap().insert(field, json!(""));
+    let cookie = session(&finish(&a, &p, json!({}), false).await);
+    let cookie = format!("{cookie}; oidc_session=1");
+    let logout = request(&a, "/api/logout", "", &[("cookie", &cookie)], 200).await;
+    assert_eq!(logout.body, json!({"success":true}));
+}
+
 /// A provider that publishes `keys` and signs its ID token with `secret`. The
 /// token names `algorithm` in its header. The override `signature` cuts or
 /// fills the signature to that many bytes.
@@ -1061,6 +1104,7 @@ async fn a_key_document_without_keys_is_an_empty_key_set() {
             ("HS256", "another-client-secret-of-42-characters-xxx"),
             ("RS256", CLIENT_SECRET),
             ("none", CLIENT_SECRET),
+            ("ES256K", CLIENT_SECRET),
         ] {
             let (a, p) = shared_secret(&db, keys.clone(), algorithm, secret);
             failed(&finish(&a, &p, json!({}), false).await, "invalid_token");

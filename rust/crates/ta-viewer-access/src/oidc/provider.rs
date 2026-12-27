@@ -49,10 +49,21 @@ struct Document {
     issuer: IssuerUrl,
     authorization_endpoint: Url,
     token_endpoint: Url,
-    end_session_endpoint: Option<EndSessionUrl>,
+    // Only for the logout. An empty or unusable address skips it, as in 9.x.
+    end_session_endpoint: Option<String>,
     token_endpoint_auth_methods_supported: Option<Vec<CoreClientAuthMethod>>,
     jwks_uri: Option<JsonWebKeySetUrl>,
-    id_token_signing_alg_values_supported: Option<Vec<CoreJwsSigningAlgorithm>>,
+    // A provider can list methods the library has no name for. See `known`.
+    id_token_signing_alg_values_supported: Option<Vec<String>>,
+}
+
+/// The listed signing methods that the library can check. A token signed with
+/// any other method is refused.
+fn known(names: Vec<String>) -> Vec<CoreJwsSigningAlgorithm> {
+    names
+        .into_iter()
+        .filter_map(|name| serde_json::from_value(Value::String(name)).ok())
+        .collect()
 }
 
 #[derive(Clone)]
@@ -226,17 +237,21 @@ impl Oidc {
         // A provider without a key set may only sign with the shared secret.
         // Never accept an unsigned ID token or use public keys for HMAC.
         let jwks = metadata.jwks_uri.clone();
+        let listed = metadata.id_token_signing_alg_values_supported.map(known);
         let (keys, algorithms) = match metadata.jwks_uri {
             Some(uri) => {
                 if uri.url().scheme() != "https" {
                     return Err("Single sign-on endpoints must use https".to_owned());
                 }
-                let algs = metadata
-                    .id_token_signing_alg_values_supported
-                    .ok_or_else(|| {
-                        "The provider has a jwks_uri but no id_token_signing_alg_values_supported"
-                            .to_owned()
-                    })?;
+                let algs = listed.ok_or_else(|| {
+                    "The provider has a jwks_uri but no id_token_signing_alg_values_supported"
+                        .to_owned()
+                })?;
+                if algs.is_empty() {
+                    return Err(
+                        "The provider lists no signing method that the viewer knows".to_owned()
+                    );
+                }
                 let keys = CoreJsonWebKeySet::fetch_async(&uri, &self.discovery)
                     .await
                     .map_err(|e| match e {
@@ -252,11 +267,7 @@ impl Oidc {
             None => {
                 let hs = CoreJwsSigningAlgorithm::HmacSha256;
                 // First: without HS256 a longer secret does not help.
-                if metadata
-                    .id_token_signing_alg_values_supported
-                    .as_ref()
-                    .is_some_and(|v| !v.contains(&hs))
-                {
+                if listed.is_some_and(|v| !v.contains(&hs)) {
                     return Err(
                         "The provider has no jwks_uri and does not list HS256 as a signing method"
                             .to_owned(),
@@ -274,7 +285,7 @@ impl Oidc {
         let id = ClientId::new(self.client_id.clone());
         let logout = metadata
             .end_session_endpoint
-            .clone()
+            .and_then(|url| EndSessionUrl::new(url).ok())
             .filter(|u| u.url().scheme() == "https")
             .and_then(|endpoint| {
                 let mut back = redirect.url().clone();
