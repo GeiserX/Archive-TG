@@ -1,4 +1,0 @@
-- If a chat fails to open, **Retry** restores your place even if new messages arrive first.
-- When you reopen a chat, older replies can no longer replace its pinned messages or statistics.
-- Arrow keys and sideways swipes keep the same video on screen in fullscreen mode.
-- The viewer scrolls once to distant search results and reuses the sorted messages when it checks for updates.
