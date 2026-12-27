@@ -22,24 +22,33 @@ jobs:
   shellcheck:
     name: Check shell scripts
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install dependencies
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt update && sudo apt install -y shellcheck
       - name: shellcheck
         run: |
+          set -euo pipefail
           # Check tracked shell files and extensionless scripts. A shebang
           # embedded in Markdown or a Dockerfile belongs to an example.
           shell='^#!(/bin/|/usr/bin/env )(sh|bash|dash|ksh)([[:space:]]|$)'
-          git ls-files -z -- . ':(exclude).beads/**' |
-            while IFS= read -r -d '' path; do
-              [[ -f $path && ! -L $path ]] || continue
-              IFS= read -r -n 128 first < "$path" || true
-              if [[ $path == *.sh || $first =~ $shell ]]; then
-                printf '%s\0' "$path"
-              fi
-            done | xargs -0 -r shellcheck --
+          files=()
+          while IFS= read -r -d '' path; do
+            [[ -f $path && ! -L $path ]] || continue
+            IFS= read -r -n 128 first < "$path" || true
+            if [[ $path == *.sh || $first =~ $shell ]]; then
+              files+=("$path")
+            fi
+          done < <(git ls-files -z -- . ':(exclude).beads/**')
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No shell scripts matched for ShellCheck" >&2
+            exit 1
+          fi
+          shellcheck -- "${files[@]}"
