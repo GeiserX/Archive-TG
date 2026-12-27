@@ -150,7 +150,7 @@ You can also paste the token into the **Share Token** mode of the login page. A 
 
 The session is named `token:<label>`, and it sees only the chats of the token. A token with no label is named `token:token:<id>`, where `<id>` is its number in the token list. Tokens have no account grant; the chat list is the whole scope.
 
-Each token in the list shows a line such as `2 chats · used 5 times · last used yesterday · expires Oct 12, 14:30`, and "Revoked" or "Expired" when it no longer opens. A revoked token stays in the list, dimmed.
+Each token in the list shows a line such as `2 chats · used 5 times · last used yesterday · expires October 12, 2026 at 14:30`, and "Revoked" or "Expired" when it no longer opens. A revoked token stays in the list, dimmed.
 
 ![A share-link session: one chat, placeholders where downloads are off, and the menu naming the session "Shared link"](../images/screenshots/share-view.png)
 

@@ -86,7 +86,7 @@ def test_access_documents_share_link_while_signed_in_and_expiry_time() -> None:
     section = m.group(1)
     assert "already signed in" in section.lower()
     assert "session stays" in section.lower() or "current session" in section.lower()
-    assert re.search(r"expires [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}", section), (
+    assert re.search(r"expires [A-Z][a-z]+ \d{1,2}, \d{4} at \d{2}:\d{2}", section), (
         "Share token list example must include an expiry time"
     )
 
@@ -111,6 +111,7 @@ def test_using_the_viewer_documents_checklists_pinned_show_in_chat_and_export_ti
     pinned = re.search(r"^### Pinned messages\s*\n(.*?)(?=^### |\Z)", text, re.M | re.S)
     assert pinned, "Missing ### Pinned messages section"
     assert "**Show in chat**" in pinned.group(1)
+    assert "already loaded in the pane" not in pinned.group(1)
     export = re.search(r"^## Export a chat\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     assert export, "Missing ## Export a chat section"
     assert "time zone" in export.group(1).lower() or "timezone" in export.group(1).lower()

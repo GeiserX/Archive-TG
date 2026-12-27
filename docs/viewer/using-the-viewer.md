@@ -291,7 +291,7 @@ Your browser keeps the last 200 positions for each login. Another browser or ano
 
 ### Pinned messages
 
-A bar under the chat header shows the current pinned message. When more than one message is pinned, it reads "Pinned message #2" and its line splits into one segment per pin, up to four, with the one shown in the accent colour. A pinned photo or file with no text reads "Photo", "Video" and so on. Click the text to scroll to that message and move the bar to the next pin. This only works for a pinned message already loaded in the pane. For older pins, click the list button to open the view of every pinned message, titled for example "3 pinned messages". Each row in the pinned list has a **Show in chat** button that closes the list and jumps to that message in the chat.
+A bar under the chat header shows the current pinned message. When more than one message is pinned, it reads "Pinned message #2" and its line splits into one segment per pin, up to four, with the one shown in the accent colour. A pinned photo or file with no text reads "Photo", "Video" and so on. Click the text to scroll to that message and move the bar to the next pin. The viewer loads older messages as needed. Click the list button to see every pinned message under a heading such as "3 pinned messages". Each row in the pinned list has a **Show in chat** button that closes the list and jumps to that message in the chat.
 
 ### Jump to the newest message
 
