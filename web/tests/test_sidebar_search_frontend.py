@@ -348,6 +348,7 @@ def test_a_failed_new_query_leaves_no_rows_and_no_count() -> None:
         _navigation_script("""
 (async () => {
     await firstPage({ results: hits(30, 11), total: 30, total_capped: true, has_more: true });
+    messageSearch.value.truncated = true;
     await openGlobalMessageAt(3);
     opened.length = 0;
     searchQuery.value = 'qu';
@@ -357,6 +358,7 @@ def test_a_failed_new_query_leaves_no_rows_and_no_count() -> None:
     fail(msgUrl('qu'), 500);
     await sleep(1);
     const { results, offset, total, total_capped, index, hasMore, error } = messageSearch.value;
+    assert.equal(messageSearch.value.truncated, false);
     assert.deepEqual({ results, offset, total, total_capped, index, hasMore },
         { results: [], offset: 0, total: 0, total_capped: false, index: 0, hasMore: false });
     assert.equal(error, 'Search failed. Try again.');
