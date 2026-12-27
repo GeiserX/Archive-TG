@@ -5,7 +5,9 @@ use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 use ta_db::{Database, begin_viewer_write};
 
-use crate::{Admin, Error, Result, Revocation, bad, grants, integer, now, retry, timestamp};
+use crate::{
+    Admin, Error, Result, Revocation, bad, grants, integer, now, retry, timestamp, too_long,
+};
 
 #[derive(sqlx::FromRow)]
 struct Viewer {
@@ -71,6 +73,9 @@ pub async fn create(admin: Admin, body: Bytes) -> Result {
     let username = data["username"].as_str().unwrap_or_default().trim();
     if username.chars().count() < 3 {
         return Err(bad("Username must be at least 3 characters"));
+    }
+    if too_long(username) {
+        return Err(bad("Username must be at most 255 characters"));
     }
     let pwd = password(&data["password"])?;
     let master = ta_config::environment::var("VIEWER_USERNAME").unwrap_or_default();

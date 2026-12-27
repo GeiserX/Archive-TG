@@ -207,6 +207,13 @@ fn internal() -> Error {
     )
 }
 
+/// What the username and label columns hold. PostgreSQL refuses more.
+const NAME_MAX: usize = 255;
+
+fn too_long(name: &str) -> bool {
+    name.chars().count() > NAME_MAX
+}
+
 fn bad(detail: &str) -> Error {
     Error::new(StatusCode::BAD_REQUEST, json!(detail))
 }
