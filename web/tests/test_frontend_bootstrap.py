@@ -775,7 +775,7 @@ def test_topic_filter_mirrors_backend_default():
 
 
 def test_load_messages_handles_auth_expiry():
-    """A 401 from the messages endpoint must surface the login screen, and history retries must be capped."""
+    """A 401 from the messages endpoint must surface the login screen."""
     html = INDEX_HTML.read_text(encoding="utf-8")
 
     load_start = html.index("const loadMessages = async () =>")
@@ -785,7 +785,6 @@ def test_load_messages_handles_auth_expiry():
 
     assert "res.status === 401" in load_body
     assert "isAuthenticated.value = false" in load_body
-    assert "loadFailureStreak" in load_body
     assert "res.status === 401" in refresh_body
     assert "isAuthenticated.value = false" in refresh_body
 
@@ -2744,7 +2743,6 @@ const deletedOnly = { value: false }
 const editedOnly = { value: false }
 const selectedChat = { value: { id: 7, ref: 'r7', title: 'chat' } }
 let oldestMessageCursor = null
-let loadFailureStreak = 0
 let newestMessageId = null
 let newerLoadRequestSeq = 0
 let chatVersion = 0
@@ -3664,8 +3662,7 @@ _APPEND_DECLARATIONS = (
     "const sortTimeCache = new WeakMap()",
     "const messageSortTime = (msg) =>",
     "const compareMessagesDesc = (a, b) =>",
-    # Overshoots onto `let oldestMessageCursor` / `let loadFailureStreak`, which
-    # is what we want: those two are the real pagination state, lifted verbatim.
+    # Includes the real pagination boundary, `let oldestMessageCursor`.
     "const sortedLoadedMessages = () =>",
     "const messageWindowIsContiguous = ref(false)",
     "const messageIdKey = (msg) =>",
@@ -5472,15 +5469,15 @@ def test_the_tail_takes_the_bubble_bottom_colour():
             assert tokens["--tg-own-tail"] == tokens["--tg-own"], name
 
 
-def test_a_failed_load_is_not_an_empty_chat():
-    """After failed fetches the pane offers a retry instead of saying the chat is empty."""
+def test_a_failed_load_is_neither_an_empty_chat_nor_the_end_of_history():
+    """Retry replaces the scroll trigger and both empty and exhausted states."""
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert 'v-else-if="!loading && messagesLoadError && sortedMessages.length === 0"' in html
-    assert html.index("messagesLoadError && sortedMessages.length === 0") < html.index(
-        "No messages to show in this chat"
-    )
     assert "if (chatVersion === myVersion) messagesLoadError.value = true" in html
-    assert '@click="retryLoadMessages"' in html
+    edge = html[html.index('v-else-if="!loading && messagesLoadError"') : html.index('ref="scrollAnchor"')]
+    assert edge.index('@click="retryLoadMessages"') < edge.index("No messages to show in this chat")
+    assert 'v-else-if="hasMore && !loading && messages.length > 0" ref="loadMoreSentinel"' in edge
+    assert 'v-else-if="!hasMore && messages.length > 0"' in edge
+    assert "Nothing older in the archive" in edge
 
 
 def test_an_empty_chat_says_so():

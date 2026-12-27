@@ -192,7 +192,6 @@ def test_older_pages_follow_the_dates_when_ids_run_against_them() -> None:
             _extract_const_arrow_function(html, "oldestMessageFrom", asynchronous=False),
             """
 let oldestMessageCursor = null;
-let loadFailureStreak = 0;
 const loading = ref(false);
 const hasMore = ref(true);
 const page = ref(1);

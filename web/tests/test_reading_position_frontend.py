@@ -117,7 +117,6 @@ let messagesScrollObserver = null
 let messagesNewerObserver = null
 let messageSearchDebounceTimer = null
 let galleryReturnState = null
-let loadFailureStreak = 0
 let oldestMessageCursor = null
 let newestMessageId = null
 let chatVersion = 0
@@ -344,6 +343,39 @@ class TestTheReadingPosition(unittest.TestCase):
             """
         )
         self.assertEqual(out, [0, True, {"a#": 101}, 100, {"a#": 101}])
+
+    def test_failed_older_page_waits_for_retry_at_the_same_cursor(self) -> None:
+        observer = _setup_function(INDEX_HTML.read_text(encoding="utf-8"), "const setupMessagesScrollObserver = () =>")
+        out = self._run(
+            observer
+            + """
+            const updateFloatingDate = () => {}
+            class IntersectionObserver {
+                constructor(callback) { this.callback = callback }
+                observe() {}
+            }
+            await selectChat(A)
+            oldestMessageCursor = { id: 351, date: '2026-01-01T00:00:00Z' }
+            setupMessagesScrollObserver()
+            URLS.length = 0
+            FAIL = () => true
+            for (let i = 0; i < 3; i++) {
+                messagesScrollObserver.callback([{ isIntersecting: true }])
+                await sleep(0)
+            }
+            const state = () => ({ requests: URLS.length, oldest: messages.value.at(-1).id,
+                page: page.value, more: hasMore.value, error: messagesLoadError.value })
+            OUT.push(state())
+            FAIL = () => false
+            await retryLoadMessages()
+            OUT.push(state(), URLS)
+            """
+        )
+        failed, retried, urls = out
+        self.assertEqual(failed, {"requests": 1, "oldest": 351, "page": 1, "more": True, "error": True})
+        self.assertEqual(retried, {"requests": 2, "oldest": 301, "page": 2, "more": True, "error": False})
+        self.assertIn("before_id=351", urls[0])
+        self.assertEqual(urls[1], urls[0])
 
     def test_a_503_for_the_saved_window_shows_the_newest_page_and_keeps_the_position(self) -> None:
         out = self._run(

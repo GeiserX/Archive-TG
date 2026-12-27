@@ -8542,21 +8542,6 @@
                         <div v-if="loading && messages.length === 0" class="text-center py-4">
                             <span class="pane-note text-sm">{{ t('Loading messages...') }}</span>
                         </div>
-                        <!-- Nothing to show. A failed fetch says so and offers a retry; only a
-                             fetch that succeeded with no rows says the chat is empty. -->
-                        <div v-else-if="!loading && messagesLoadError && sortedMessages.length === 0" role="status"
-                            class="m-auto flex flex-col items-center gap-3 py-8 text-sm">
-                            <span class="pane-note is-error"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>{{ t('Could not load messages') }}</span>
-                            <button type="button" @click="retryLoadMessages"
-                                class="min-h-[40px] rounded-lg bg-tg-accent-strong px-4 text-tg-on-accent hover:bg-tg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-tg-focus focus-visible:ring-offset-2 focus-visible:ring-offset-tg-bg">
-                                {{ t('Retry') }}
-                            </button>
-                        </div>
-                        <div v-else-if="!loading && !hasMore && sortedMessages.length === 0" role="status"
-                            class="m-auto text-center py-8 text-sm">
-                            <span class="pane-note">{{ t(deletedOnly ? (messageSearchQuery ? 'No deleted messages match this search' : 'No deleted messages in this chat') : editedOnly ? (messageSearchQuery ? 'No edited messages match this search' : 'No edited messages in this chat') : messageSearchQuery ? 'No messages match this search' : 'No messages to show in this chat') }}</span>
-                        </div>
-
                         <!-- In flex-col-reverse the first children are the visual bottom (newer edge). -->
                         <div v-if="loadingNewer" role="status" aria-live="polite"
                             class="text-center py-2 text-xs">
@@ -9524,14 +9509,29 @@
                         <div v-if="loading && messages.length > 0" class="flex justify-center py-4">
                             <div class="loading-spinner"></div>
                         </div>
+                        <!-- Both the first page and older pages can fail. Keep Retry in
+                             place of the observer until a request succeeds. -->
+                        <div v-else-if="!loading && messagesLoadError" role="status"
+                            class="flex items-center justify-center"
+                            :class="sortedMessages.length ? 'gap-2 py-2 text-xs' : 'm-auto flex-col gap-3 py-8 text-sm'">
+                            <span class="pane-note is-error"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>{{ t('Could not load messages') }}</span>
+                            <button type="button" @click="retryLoadMessages"
+                                class="min-h-[40px] rounded-lg bg-tg-accent-strong px-4 text-tg-on-accent hover:bg-tg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-tg-focus focus-visible:ring-offset-2 focus-visible:ring-offset-tg-bg">
+                                {{ t('Retry') }}
+                            </button>
+                        </div>
+                        <div v-else-if="!loading && !hasMore && sortedMessages.length === 0" role="status"
+                            class="m-auto text-center py-8 text-sm">
+                            <span class="pane-note">{{ t(deletedOnly ? (messageSearchQuery ? 'No deleted messages match this search' : 'No deleted messages in this chat') : editedOnly ? (messageSearchQuery ? 'No edited messages match this search' : 'No edited messages in this chat') : messageSearchQuery ? 'No messages match this search' : 'No messages to show in this chat') }}</span>
+                        </div>
 
                         <!-- Scroll sentinel for intersection observer - triggers loading when visible -->
-                        <div v-if="hasMore && !loading && messages.length > 0" ref="loadMoreSentinel" class="h-1"></div>
+                        <div v-else-if="hasMore && !loading && messages.length > 0" ref="loadMoreSentinel" class="h-1"></div>
 
                         <!-- The top of what the archive holds, which may start later than
                              the chat itself: say so, and when the first message is known,
                              when that was. -->
-                        <div v-if="!hasMore && messages.length > 0" class="flex flex-col items-center gap-1 py-3 text-xs text-center">
+                        <div v-else-if="!hasMore && messages.length > 0" class="flex flex-col items-center gap-1 py-3 text-xs text-center">
                             <span class="pane-note">{{ t('Nothing older in the archive') }}</span>
                             <span v-if="chatStats?.first_message_date && !messageFilterOn() && !showPinnedOnly && !selectedPaneTopic" class="pane-note">{{ t('First message') }} {{ formatDateFull(chatStats.first_message_date) }}</span>
                             <!-- In a topic the chat's first date is the forum's; the oldest
@@ -12115,14 +12115,10 @@
                 // to it — this counter is what lets the GIF watcher see a video that
                 // appeared because its download finished after the row arrived.
                 const mediaRevision = ref(0)
-                // Pagination state: page/hasMore (refs, rendered) + oldestMessageCursor/loadFailureStreak
-                // (plain lets, never rendered). They move together: ONLY resetMessagePagination() may
-                // reset them; ONLY updateOldestMessageCursor() may advance the cursor (history pages,
-                // monotonically older).
+                // Only resetMessagePagination() resets the page and its boundary.
+                // Only updateOldestMessageCursor() advances the boundary, always older.
                 let oldestMessageCursor = null
-                let loadFailureStreak = 0
-                // The last page fetch failed. An empty pane then says it could not
-                // read the chat, never that the chat is empty.
+                // A failed request pauses the observer without exhausting the history.
                 const messagesLoadError = ref(false)
                 const hasMoreNewer = ref(false)
                 const loadingNewer = ref(false)
@@ -12227,7 +12223,6 @@
                     // date picker or scroll-to-latest reloads the timeline while
                     // the search stays. It resets in resetChatSearchState only.
                     oldestMessageCursor = null
-                    loadFailureStreak = 0
                     messagesLoadError.value = false
                     hasMoreNewer.value = false
                     loadingNewer.value = false
@@ -13882,7 +13877,7 @@
                     messagesScrollObserver = new IntersectionObserver(
                         (entries) => {
                             // When sentinel becomes visible, load more messages
-                            if (entries[0].isIntersecting && hasMore.value && !loading.value) {
+                            if (entries[0].isIntersecting && hasMore.value && !loading.value && !messagesLoadError.value) {
                                 loadMessages()
                             }
                         },
@@ -17985,16 +17980,13 @@
                     }
                 }
 
-                // Retry after failed fetches, from the empty pane's button.
+                // Retry the same page. Only a failed opening needs to restore the saved position.
                 const retryLoadMessages = async () => {
-                    loadFailureStreak = 0
-                    messagesLoadError.value = false
-                    hasMore.value = true
+                    const opening = messages.value.length === 0
                     const view = viewTicket()
                     const myVersion = chatVersion
                     await loadMessages()
-                    // The failed opening never reached the saved position.
-                    if (chatVersion === myVersion && chatPositionHeld && !messageFilterOn()) await restoreChatPosition(view)
+                    if (opening && chatVersion === myVersion && chatPositionHeld && !messageFilterOn()) await restoreChatPosition(view)
                 }
 
                 const loadMessages = async () => {
@@ -18054,16 +18046,8 @@
                                 isAuthenticated.value = false
                                 return
                             }
-                            // The sentinel remounts when loading flips back and re-fires while
-                            // visible; without a cap a persistent 5xx becomes a tight retry loop.
-                            loadFailureStreak++
-                            if (loadFailureStreak >= 3) {
-                                hasMore.value = false
-                                console.warn('[Messages] Pagination paused after repeated fetch failures; reopen the chat to retry')
-                            }
                             throw new Error(`Message fetch failed: ${res.status}`)
                         }
-                        loadFailureStreak = 0
 
                         const newMessages = await res.json()
                         // Re-check after the SECOND await (res.json): a chat/topic switch or a new
@@ -18627,7 +18611,7 @@
                             await loadMoreMessages()
                             await waitForMessagesIdle()
                             if (!live()) return
-                            if (target >= messages.value.length && !loading.value && !hasMore.value) break
+                            if (messagesLoadError.value) break
                         }
                         if (!live()) return
                         const msg = messages.value[target]
@@ -18685,6 +18669,7 @@
                                 await loadMoreMessages()
                                 await waitForMessagesIdle()
                                 if (!live()) return
+                                if (messagesLoadError.value) break
                             }
                         } else {
                             while (!messages.value.some(item => item.id === hit.id) &&
