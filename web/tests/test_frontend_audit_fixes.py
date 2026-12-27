@@ -1880,3 +1880,17 @@ const console = {error() {}};
 }})().catch(e => {{ process.stderr.write(e.stack); process.exit(1); }});
 """
     )
+
+
+def test_fullscreen_video_keeps_arrow_keys_and_swipes() -> None:
+    from test_lightbox_video_frontend import _run
+
+    _run("""
+        press('f');
+        for (const key of ['ArrowLeft', 'ArrowRight']) assert.equal(press(key, video).prevented, false);
+        swipe(-150, 0, video); swipe(150, 0, video);
+        assert.deepEqual(steps, []);
+        press('f');
+        press('ArrowLeft'); swipe(-150, 0);
+        assert.deepEqual(steps, ['prev', 'next']);
+    """)
