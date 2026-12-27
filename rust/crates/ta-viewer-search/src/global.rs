@@ -2,7 +2,7 @@ use super::{
     Error, Page, Params, Reply,
     avatars::{Avatars, Key},
     date,
-    sql::{CHAT, Chats, FOLD, Grants, ORDER, SENDER, access, scoped_query},
+    sql::{CHAT, Chats, FOLD, Grants, ORDER, SENDER, access, begin, scoped_query},
 };
 use axum::{
     Extension, Json,
@@ -222,19 +222,6 @@ impl Search {
         sql
     }
 
-    // Parallel workers share their hash tables in /dev/shm: a few searches of a
-    // large chat at once could fill a container's 64 MB of it. JIT takes longer
-    // than the search itself. A login with a few chats searches without both.
-    async fn begin(&self, pool: &sqlx::PgPool) -> sqlx::Result<sqlx::PgTransaction<'static>> {
-        let mut tx = pool.begin().await?;
-        if self.chats.is_some() {
-            sqlx::raw_sql("SET LOCAL max_parallel_workers_per_gather=0; SET LOCAL jit=off")
-                .execute(&mut *tx)
-                .await?;
-        }
-        Ok(tx)
-    }
-
     // The search as $1: finished for a few chats, otherwise as typed.
     fn words(&self) -> &str {
         self.chats.as_ref().map_or(&self.term, |chats| &chats.query)
@@ -274,7 +261,7 @@ impl Search {
                 if let Some(chats) = &self.chats {
                     query = query.bind(&chats.accounts).bind(&chats.ids);
                 }
-                let mut tx = self.begin(pool).await?;
+                let mut tx = begin(pool, self.chats.is_some()).await?;
                 let count = query.fetch_one(&mut *tx).await?;
                 tx.commit().await?;
                 count
@@ -350,7 +337,7 @@ impl Search {
                         None => query,
                     }
                 };
-                let mut tx = self.begin(pool).await?;
+                let mut tx = begin(pool, self.chats.is_some()).await?;
                 if dense {
                     sqlx::query("SET LOCAL statement_timeout = 2000")
                         .execute(&mut *tx)
@@ -358,7 +345,7 @@ impl Search {
                     match query(true).fetch_all(&mut *tx).await {
                         Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("57014") => {
                             tx.rollback().await?;
-                            tx = self.begin(pool).await?;
+                            tx = begin(pool, self.chats.is_some()).await?;
                         }
                         Err(error) => return Err(error),
                         Ok(rows) => {
@@ -909,6 +896,7 @@ mod tests {
             rows.split_once(' ').unwrap().0.parse().unwrap()
         };
         assert!(expected(&common) > 10 * expected(&rare), "{common}\n{rare}");
+        media_count_covers_every_file_the_search_reads(db, pool).await;
         // For a common word several chats are read from their media up to the
         // limit, one chat always. Media of other chats do not count, and no hit changes.
         let two = refs(r#"["quiet","only1"]"#);
@@ -925,7 +913,9 @@ mod tests {
             sqlx::query(
                 "INSERT INTO media(account_id,id,message_id,chat_id,downloaded)
                  SELECT 1,'file'||n,101,-6,1 FROM generate_series(1+(
-                     SELECT COUNT(*) FROM media WHERE account_id=1 AND chat_id IN (-11,-6)
+                     SELECT COUNT(*) FROM (
+                         SELECT chat_id FROM media UNION ALL SELECT chat_id FROM media_versions
+                     ) files WHERE chat_id IN (-11,-6)
                  ),$1) n",
             )
             .bind(files as i64)
@@ -1032,6 +1022,75 @@ mod tests {
             "DROP VIEW media_versions;
             ALTER TABLE media_versions_kept RENAME TO media_versions;
             DROP FUNCTION settings_hold();",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    // #1119: the limit counts the files the search reads. Those are the current
+    // and the replaced files of every pair of the login's accounts and chat ids,
+    // each once. "lantern" is common here, so the count alone decides.
+    async fn media_count_covers_every_file_the_search_reads(db: &Database, pool: &sqlx::PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO accounts(id) VALUES (3) ON CONFLICT DO NOTHING;
+            INSERT INTO chats(account_id,id,ref,type,last_synced_message_id,is_forum) VALUES
+            (1,-80,'a80','channel',0,0),(2,-80,'b80','channel',0,0),(2,-81,'b81','channel',0,0),
+            (1,-82,'a82','channel',0,0),(3,-80,'c80','channel',0,0);
+            INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned,is_deleted)
+            SELECT account_id,id,1,timestamp '2025-01-01',0,0,0 FROM chats WHERE id IN (-80,-81,-82);",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        // Half of the limit is replaced files. "b80" is not granted, but the
+        // search reads it for the pair of account 2 and chat -80.
+        let fill = async |table: &str, account: i32, chat: i64, files: usize| {
+            let (columns, values) = match table {
+                "media" => ("id,downloaded", "1"),
+                _ => ("media_id,downloaded,date,captured_at", "1,now(),now()"),
+            };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {table}(account_id,chat_id,message_id,{columns})
+                 SELECT $1,$2,1,'count'||$2||'_{table}'||n,{values} FROM generate_series(1,$3) n"
+            )))
+            .bind(account)
+            .bind(chat)
+            .bind(files as i64)
+            .execute(pool)
+            .await
+            .unwrap();
+        };
+        let by_media = async |refs| {
+            let scope = ChatScope::from_columns([], None, Some(refs), false);
+            let chats = Chats::granted(db, &scope, "lantern", true).await.unwrap();
+            chats.unwrap().by_media
+        };
+        let half = FEW_MEDIA / 2;
+        fill("media", 1, -82, half).await;
+        fill("media_versions", 1, -82, half).await;
+        let own = r#"["a80","a82"]"#;
+        assert!(by_media(own).await, "exactly the limit");
+        fill("media_versions", 1, -80, 1).await;
+        assert!(!by_media(own).await, "one replaced file over the limit");
+        // The pair of account 2 and chat -80, which these refs do not name.
+        let crossed = r#"["a80","b81"]"#;
+        assert!(by_media(crossed).await);
+        fill("media_versions", 2, -80, half).await;
+        fill("media", 2, -80, half - 1).await;
+        assert!(by_media(crossed).await, "exactly the limit");
+        // Two granted copies of one chat count its files once.
+        assert!(by_media(r#"["a80","b80"]"#).await);
+        // Account 3 is in no key of these logins. Its replaced files are not read.
+        fill("media_versions", 3, -80, 10).await;
+        assert!(by_media(crossed).await, "another account");
+        fill("media_versions", 2, -80 - 1, 1).await;
+        assert!(!by_media(crossed).await, "over the limit");
+        sqlx::raw_sql(
+            "DELETE FROM media WHERE chat_id IN (-80,-82);
+            DELETE FROM media_versions WHERE chat_id IN (-80,-81,-82);
+            DELETE FROM messages WHERE chat_id IN (-80,-81,-82);
+            DELETE FROM chats WHERE id IN (-80,-81,-82);",
         )
         .execute(pool)
         .await

@@ -47,11 +47,28 @@ pub(super) const FEW: usize = 100;
 
 /// For a common word, several chats with at most this many media files look up
 /// each file's transcript, as one chat does. More files take the text index.
+/// Earlier files of a message count too, because the search reads them as well.
 /// A tenth of it is looked up for every word: that is fast enough.
 pub(super) const FEW_MEDIA: usize = 10_000;
 
 /// A word in at most this many transcripts is rare: the text index is faster.
 pub(super) const FEW_HITS: usize = 5_000;
+
+// Parallel workers share their hash tables in /dev/shm: a few searches of a
+// large chat at once could fill a container's 64 MB of it. JIT takes longer
+// than the search itself. A login with a few chats searches without both.
+pub(super) async fn begin(
+    pool: &sqlx::PgPool,
+    few: bool,
+) -> sqlx::Result<sqlx::PgTransaction<'static>> {
+    let mut tx = pool.begin().await?;
+    if few {
+        sqlx::raw_sql("SET LOCAL max_parallel_workers_per_gather=0; SET LOCAL jit=off")
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(tx)
+}
 
 impl Chats {
     pub async fn granted(
@@ -74,11 +91,19 @@ impl Chats {
               OR (WITH hits AS MATERIALIZED (SELECT FROM media_transcripts WHERE text_search @@ {PG_TSQUERY_FROM_SEARCH})
                   SELECT COUNT(*) FROM (SELECT FROM hits LIMIT {FEW_HITS}+1) n)>{FEW_HITS})"
         );
-        // Media of every account count: the chat's index alone answers that.
+        // Count the files the search reads: every pair of the login's accounts
+        // and chat ids, also the pairs the grants drop later. Media of every
+        // account count, because only an index on the chat finds them. Each
+        // part stops at the limit.
         let media = |most| {
             format!(
-                "(SELECT COUNT(*) FROM (SELECT FROM chats c CROSS JOIN LATERAL (SELECT FROM media m WHERE m.chat_id=c.id
-                 LIMIT {most}+1) m WHERE c.ref=ANY($2) LIMIT {most}+1) n)<={most}"
+                "(SELECT COUNT(*) FROM (SELECT 1 FROM unnest(ids) c(id) CROSS JOIN LATERAL (
+                     (SELECT 1 FROM media m WHERE m.chat_id=c.id LIMIT {most}+1)
+                     UNION ALL
+                     (SELECT 1 FROM unnest(accounts) a(id) CROSS JOIN LATERAL (
+                         SELECT 1 FROM media_versions v WHERE v.account_id=a.id AND v.chat_id=c.id LIMIT {most}+1
+                     ) v)
+                 ) o LIMIT {most}+1) n)<={most}"
             )
         };
         let (tiny, few) = (media(FEW_MEDIA / 10), media(FEW_MEDIA));
@@ -87,17 +112,21 @@ impl Chats {
         } else {
             "FALSE".into()
         };
+        let mut tx = begin(pool, true).await?;
         let (accounts, ids, query, by_media) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT COALESCE(array_agg(DISTINCT account_id::bigint), '{{}}'),
-                    COALESCE(array_agg(DISTINCT id), '{{}}'),
-                    COALESCE({PG_TSQUERY_FROM_SEARCH}::text, ''),
-                    {by_media}
-             FROM chats WHERE ref=ANY($2)"
+            "WITH keys AS MATERIALIZED (
+                 SELECT COALESCE(array_agg(DISTINCT account_id::bigint), '{{}}') AS accounts,
+                        COALESCE(array_agg(DISTINCT id), '{{}}') AS ids
+                 FROM chats WHERE ref=ANY($2)
+             )
+             SELECT accounts, ids, COALESCE({PG_TSQUERY_FROM_SEARCH}::text, ''), {by_media}
+             FROM keys"
         )))
         .bind(search)
         .bind(refs)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(Some(Self {
             accounts,
             ids,
