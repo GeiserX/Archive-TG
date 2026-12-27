@@ -1,8 +1,10 @@
 //! Single-pass templates and bounded delivery for live new-message, edit and deletion events.
 
+mod queue;
+
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, LazyLock},
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, LazyLock, atomic::Ordering::Relaxed},
     time::Duration,
 };
 
@@ -14,15 +16,20 @@ use reqwest::{
 };
 use serde::{Serialize, Serializer};
 use serde_json::Value;
+use ta_db::Database;
 use tokio::{
     sync::{
         Semaphore,
         oneshot::{self, error::TryRecvError},
+        watch,
     },
     task::{JoinError, JoinSet},
+    time::timeout,
 };
 
 use crate::{ConfigError, http::Endpoint};
+use queue::{Counters, Queue};
+pub use queue::{MAX_STORED, RetryPolicy};
 
 pub const DEFAULT_BODY_TEMPLATE: &str = concat!(
     r#"{"event":"{event}","account_id":{account_id},"chat_id":{chat_id},"#,
@@ -34,6 +41,10 @@ pub const DEFAULT_BODY_TEMPLATE: &str = concat!(
 pub const MAX_IN_FLIGHT: usize = 100;
 /// The events that waited for a name and are not delivered yet.
 pub const MAX_WAITED: usize = 8192;
+/// The time to store undelivered events when the sender closes, and then the
+/// totals. The listener's own stop has a deadline of 5 s.
+const STORE_ON_CLOSE: Duration = Duration::from_millis(1500);
+const TOTALS_ON_CLOSE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
@@ -158,6 +169,8 @@ pub struct WebhookStats {
     pub webhook_sent: u64,
     pub webhook_failed: u64,
     pub webhook_dropped: u64,
+    /// The events that wait in the archive database for another try.
+    pub webhook_pending: u64,
 }
 
 /// The account, the chat and the message id.
@@ -167,8 +180,14 @@ type Key = (i64, i64, i64);
 struct Ended {
     key: Key,
     turn: u64,
-    sent: u64,
-    count: u64,
+}
+
+/// What came of one event.
+enum Outcome {
+    Sent,
+    /// The receiver answered that a retry cannot help.
+    Refused(String),
+    Unreached(String),
 }
 
 pub struct EventWebhookSender {
@@ -187,7 +206,13 @@ pub struct EventWebhookSender {
     places: Arc<Semaphore>,
     /// One place for each event that waited, until its delivery ends.
     waited: Arc<Semaphore>,
-    stats: WebhookStats,
+    counters: Arc<Counters>,
+    /// None until [`Self::store_undelivered`].
+    queue: Option<Arc<Queue>>,
+    /// The task that sends the stored events. Dropping the sender ends it.
+    retries: JoinSet<()>,
+    /// True while the sender closes and its deliveries store what is left.
+    closing: watch::Sender<bool>,
 }
 
 impl EventWebhookSender {
@@ -233,8 +258,33 @@ impl EventWebhookSender {
             newest: HashMap::new(),
             places: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             waited: Arc::new(Semaphore::new(MAX_WAITED)),
-            stats: WebhookStats::default(),
+            counters: Arc::default(),
+            queue: None,
+            retries: JoinSet::new(),
+            closing: watch::Sender::new(false),
         })
+    }
+
+    /// Store the events of this account that do not arrive in the archive
+    /// database, and send them again as the policy says. This starts with the
+    /// events that an earlier run left. A sender that is off stores nothing.
+    pub fn store_undelivered(&mut self, db: Database, account_id: i64, policy: RetryPolicy) {
+        if self.endpoint.is_some() {
+            let queue = Queue::new(db, account_id, policy, self.counters.clone());
+            self.queue = Some(Arc::new(queue));
+            self.start_retries();
+        }
+    }
+
+    /// A sender that closed starts them again with its next event.
+    fn start_retries(&mut self) {
+        if self.retries.is_empty()
+            && let (Some(queue), Some(endpoint)) = (&self.queue, &self.endpoint)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let run = queue.clone().run(endpoint.clone());
+            self.retries.spawn_on(run, &runtime);
+        }
     }
 
     pub fn wants(&self, event: Event, chat_id: i64) -> bool {
@@ -273,13 +323,13 @@ impl EventWebhookSender {
             None => self.tasks.len() >= MAX_IN_FLIGHT,
         };
         if full {
-            self.stats.webhook_dropped += count;
+            self.counters.dropped.fetch_add(count, Relaxed);
             let flying = self.tasks.len();
             log::debug!("Event webhook dropped: {flying} deliveries already in flight");
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            self.stats.webhook_failed += count;
+            self.counters.failed.fetch_add(count, Relaxed);
             return;
         };
         let Some(endpoint) = self.endpoint.clone() else {
@@ -291,7 +341,12 @@ impl EventWebhookSender {
             let kind = context["event"].as_str().unwrap_or_default();
             (kind.to_owned(), body)
         };
-        let bodies: Vec<_> = events.into_iter().map(render).collect();
+        let mut left: VecDeque<_> = events.into_iter().map(render).collect();
+        self.start_retries();
+        let queue = self.queue.clone();
+        let counters = self.counters.clone();
+        let mut closing = self.closing.subscribe();
+        counters.flying.fetch_add(count, Relaxed);
         let places = self.places.clone();
         self.turn += 1;
         let turn = self.turn;
@@ -304,17 +359,36 @@ impl EventWebhookSender {
             if let Some((_, before)) = before {
                 let _ = before.await;
             }
-            let _place = places.acquire().await;
-            let mut sent = 0;
-            for (event, body) in &bodies {
-                sent += u64::from(deliver(&endpoint, event, body).await);
+            let message = (key.1, key.2);
+            let behind = match &queue {
+                Some(queue) => queue.holds(message).await,
+                None => false,
+            };
+            if !behind {
+                let _place = places.acquire().await;
+                while let Some((event, body)) = left.front() {
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = closing.wait_for(|closing| *closing) => break,
+                        outcome = deliver(&endpoint, event, body) => outcome,
+                    };
+                    let counter = match outcome {
+                        Outcome::Sent => &counters.sent,
+                        // Its later events wait behind it in the database.
+                        Outcome::Unreached(_) if queue.is_some() => break,
+                        _ => &counters.failed,
+                    };
+                    counter.fetch_add(1, Relaxed);
+                    counters.flying.fetch_sub(1, Relaxed);
+                    left.pop_front();
+                }
             }
-            Ended {
-                key,
-                turn,
-                sent,
-                count,
+            if let Some(queue) = queue.filter(|_| !left.is_empty()) {
+                let count = left.len() as u64;
+                queue.park(message, left).await;
+                counters.flying.fetch_sub(count, Relaxed);
             }
+            Ended { key, turn }
         };
         self.tasks.spawn_on(delivery, &runtime);
     }
@@ -322,8 +396,6 @@ impl EventWebhookSender {
     fn record(&mut self, result: Result<Ended, JoinError>) {
         match result {
             Ok(ended) => {
-                self.stats.webhook_sent += ended.sent;
-                self.stats.webhook_failed += ended.count - ended.sent;
                 // A newer delivery of the message keeps its own entry.
                 if self
                     .newest
@@ -335,7 +407,7 @@ impl EventWebhookSender {
             }
             Err(e) if e.is_cancelled() => (),
             Err(_) => {
-                self.stats.webhook_failed += 1;
+                self.counters.failed.fetch_add(1, Relaxed);
                 self.newest
                     .retain(|_, (_, ended)| ended.try_recv() == Err(TryRecvError::Empty));
                 log::warn!("Event webhook delivery task failed: panic");
@@ -351,44 +423,73 @@ impl EventWebhookSender {
 
     pub fn stats(&mut self) -> WebhookStats {
         self.reap();
-        self.stats
+        WebhookStats {
+            webhook_sent: self.counters.sent.load(Relaxed),
+            webhook_failed: self.counters.failed.load(Relaxed),
+            webhook_dropped: self.counters.dropped.load(Relaxed),
+            webhook_pending: self.counters.pending.load(Relaxed),
+        }
     }
 
-    /// Wait for deliveries, including pending retries.
+    /// Wait for deliveries, including their attempts that remain. Events that
+    /// wait in the archive database stay there.
     pub async fn drain(&mut self) {
         while let Some(result) = self.tasks.join_next().await {
             self.record(result);
         }
     }
 
-    /// Abort outstanding work without waiting out the backoffs.
+    /// End outstanding work without waiting out the backoffs. Events that did
+    /// not arrive go to the archive database, if the sender has one.
     pub async fn close(&mut self) {
+        self.retries.shutdown().await;
+        if self.queue.is_some() {
+            self.closing.send_replace(true);
+            let _ = timeout(STORE_ON_CLOSE, self.drain()).await;
+        }
         self.tasks.abort_all();
         self.drain().await;
         self.newest.clear();
+        let lost = self.counters.flying.swap(0, Relaxed);
+        if let Some(queue) = &self.queue {
+            // Without a queue the caller asked to forget them.
+            self.counters.dropped.fetch_add(lost, Relaxed);
+            let _ = timeout(TOTALS_ON_CLOSE, queue.save_totals()).await;
+            self.closing.send_replace(false);
+        }
     }
 }
 
-async fn deliver(endpoint: &Endpoint, event: &str, body: &str) -> bool {
-    let mut reason = String::new();
-    for delay in [0, 1, 4] {
-        if delay != 0 {
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+/// Up to three attempts, a few seconds apart.
+async fn deliver(endpoint: &Endpoint, event: &str, body: &str) -> Outcome {
+    let mut outcome = attempt(endpoint, body).await;
+    for delay in [1, 4] {
+        if !matches!(outcome, Outcome::Unreached(_)) {
+            break;
         }
-        match endpoint.send_headers(body).await {
-            Ok(status) if status.is_success() => {
-                log::debug!("Event webhook delivered ({event})");
-                return true;
-            }
-            Ok(status) => {
-                reason = format!("HTTP {}", status.as_u16());
-                if status != StatusCode::TOO_MANY_REQUESTS && status.as_u16() < 500 {
-                    break;
-                }
-            }
-            Err(kind) => reason = kind.to_owned(),
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        outcome = attempt(endpoint, body).await;
+    }
+    match &outcome {
+        Outcome::Sent => log::debug!("Event webhook delivered ({event})"),
+        Outcome::Refused(reason) | Outcome::Unreached(reason) => {
+            log::warn!("Event webhook delivery failed ({event}: {reason})");
         }
     }
-    log::warn!("Event webhook delivery failed ({event}: {reason})");
-    false
+    outcome
+}
+
+async fn attempt(endpoint: &Endpoint, body: &str) -> Outcome {
+    match endpoint.send_headers(body).await {
+        Ok(status) if status.is_success() => Outcome::Sent,
+        Ok(status) => {
+            let reason = format!("HTTP {}", status.as_u16());
+            if status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() >= 500 {
+                Outcome::Unreached(reason)
+            } else {
+                Outcome::Refused(reason)
+            }
+        }
+        Err(kind) => Outcome::Unreached(kind.to_owned()),
+    }
 }

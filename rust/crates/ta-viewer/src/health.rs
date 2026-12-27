@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::{
     PgPool, SqlitePool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -16,7 +16,12 @@ use sqlx::{
 use crate::Shared;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(1);
 const COUNT: &str = "SELECT COUNT(id) FROM chats";
+/// One row for each account whose backup sends event webhooks. ta-notify
+/// writes them.
+const WEBHOOK: &str =
+    "SELECT value FROM app_settings WHERE substr(key,1,21)='event_webhook.totals.'";
 
 /// Reuse an archive pool, or open a lazy pool solely for the public health probe.
 pub enum DatabaseProbe {
@@ -112,12 +117,46 @@ impl DatabaseProbe {
     }
 }
 
+impl DatabaseProbe {
+    /// The event webhook totals of all accounts. None when no backup sends
+    /// events, and when they cannot be read: they never fail the check.
+    async fn webhook(&self) -> Option<Value> {
+        let rows: Vec<String> = match self {
+            Self::Sqlite(pool) => sqlx::query_scalar(WEBHOOK).fetch_all(pool).await,
+            Self::Postgres(pool) => sqlx::query_scalar(WEBHOOK).fetch_all(pool).await,
+        }
+        .ok()?;
+        let rows: Vec<Value> = rows
+            .iter()
+            .filter_map(|row| serde_json::from_str(row).ok())
+            .collect();
+        let total = |name: &str| {
+            let counts = rows.iter().filter_map(|row| row[name].as_u64());
+            counts.fold(0, u64::saturating_add)
+        };
+        (!rows.is_empty()).then(|| {
+            json!({
+                "pending": total("pending"),
+                "failed": total("failed"),
+                "dropped": total("dropped"),
+            })
+        })
+    }
+}
+
 pub(super) async fn check(State(config): State<Shared>) -> Response {
     let Some(probe) = &config.database else {
         return Json(json!({"status":"ok"})).into_response();
     };
     match tokio::time::timeout(TIMEOUT, probe.count()).await {
-        Ok(Ok(_)) => Json(json!({"status":"ok","database":"connected"})).into_response(),
+        Ok(Ok(_)) => {
+            let mut answer = json!({"status":"ok","database":"connected"});
+            let webhook = tokio::time::timeout(WEBHOOK_TIMEOUT, probe.webhook()).await;
+            if let Ok(Some(webhook)) = webhook {
+                answer["event_webhook"] = webhook;
+            }
+            Json(answer).into_response()
+        }
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"status":"degraded","database":"unreachable"})),
@@ -136,5 +175,51 @@ mod tests {
             DatabaseProbe::from_url("not-a-url").err(),
             Some("Invalid DATABASE_URL (percent-encode @ / ? # in the password)")
         );
+    }
+
+    async fn answer(database: DatabaseProbe) -> (StatusCode, Value) {
+        let mut config = crate::ViewerConfig::new("web");
+        config.database = Some(database);
+        let answer = check(State(config.into())).await;
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 4096)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// The counts of all accounts, and nothing else of the webhook.
+    #[tokio::test]
+    async fn health_adds_up_the_webhook_totals_and_never_fails_for_them() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let run = async |sql: &'static str| {
+            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        };
+        let plain = json!({"status":"ok","database":"connected"});
+        let probe = || answer(DatabaseProbe::Sqlite(pool.clone()));
+        run("CREATE TABLE chats (id INTEGER)").await;
+        assert_eq!(probe().await, (StatusCode::OK, plain.clone()));
+        run(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO app_settings VALUES
+             ('event_webhook.queue.1.-7.3', '{\"pending\":100}'),
+             ('event_webhook.totals', '{\"pending\":100}')",
+        )
+        .await;
+        assert_eq!(probe().await, (StatusCode::OK, plain));
+        run("INSERT INTO app_settings VALUES
+             ('event_webhook.totals.1', '{\"failed\":2,\"dropped\":0,\"pending\":5}'),
+             ('event_webhook.totals.2', '{\"failed\":1,\"dropped\":4,\"pending\":0}'),
+             ('event_webhook.totals.3', 'not json')")
+        .await;
+        let totals = json!({
+            "status":"ok", "database":"connected",
+            "event_webhook":{"pending":5,"failed":3,"dropped":4},
+        });
+        assert_eq!(probe().await, (StatusCode::OK, totals));
     }
 }
