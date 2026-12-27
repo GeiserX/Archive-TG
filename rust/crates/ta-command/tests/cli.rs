@@ -729,7 +729,8 @@ fn validate_credentials_only_on_telegram_paths() {
     let (_, err) = invalid.expect(BIN, &["stats"], 1);
     assert!(err.contains("ENABLE_LISTENER"));
     let (_, err) = invalid.expect(BIN, &["check-media"], 1);
-    assert!(!err.contains("ENABLE_LISTENER"));
+    assert!(err.contains("ENABLE_LISTENER"), "{err}");
+    assert!(!err.contains("sometimes"), "{err}");
     let mut indexed = Fixture::new(&[
         ("TG_ACCOUNT_1_API_ID", "1"),
         ("TG_ACCOUNT_1_API_HASH", "fixture"),
@@ -1625,5 +1626,44 @@ fn only_a_merge_that_did_not_commit_says_so() {
         f.handler.merge_fails = Some(failure.into());
         let (_, err) = f.expect(BIN, &["merge", "--source", "other"], 1);
         assert_eq!(err.lines().last(), Some(shown));
+    }
+}
+
+
+#[test]
+fn type_only_commands_explain_invalid_settings_without_leaking_runtime_details() {
+    let mut invalid = Fixture::new(&[("TELEGRAM_API_ID", "secret-typo")]);
+    for (args, prefix) in [
+        (&["export-chat", "--chat", "x"][..], "Export failed:"),
+        (&["check-media"][..], "Media check failed:"),
+        (&["backfill-details"][..], "Details backfill failed:"),
+    ] {
+        let (_, err) = invalid.expect(BIN, args, 1);
+        assert!(err.starts_with(prefix), "{err}");
+        assert!(err.contains("TELEGRAM_API_ID must be the numeric API ID"), "{err}");
+        assert!(!err.contains("secret-typo"), "{err}");
+    }
+
+    for (args, prefix) in [
+        (&["export-chat", "--chat", "x"][..], "Export failed:"),
+        (&["check-media"][..], "Media check failed:"),
+        (&["backfill-details"][..], "Details backfill failed:"),
+    ] {
+        let cmd = parse(args).unwrap().command.unwrap();
+        let line = cmd.settings_failure("TELEGRAM_API_ID: must be an integer");
+        assert_eq!(line, format!("{prefix} TELEGRAM_API_ID: must be an integer"));
+    }
+
+    // Runtime/DB errors on the same commands still hide details behind the type name.
+    let mut runtime = Fixture::new(LOGIN);
+    runtime.handler.ends = Some("Database error: sensitive /var/lib/archive.db row");
+    for (args, expected) in [
+        (&["export-chat", "--chat", "x"][..], "Export failed: DatabaseError\n"),
+        (&["check-media"][..], "Media check failed: DatabaseError\n"),
+        (&["backfill-details"][..], "Details backfill failed: DatabaseError\n"),
+    ] {
+        let (_, err) = runtime.expect(BIN, args, 1);
+        assert!(err.ends_with(expected), "{err}");
+        assert!(!err.contains("sensitive"), "{err}");
     }
 }

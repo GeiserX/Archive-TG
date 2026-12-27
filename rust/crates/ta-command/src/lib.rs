@@ -219,6 +219,15 @@ impl Diagnostic {
         }
     }
 
+    fn settings(self, detail: &str) -> String {
+        match self {
+            Self::Detail(prefix) | Self::TypeOnly(prefix) => format!("{prefix} {detail}"),
+            Self::Merge => {
+                format!("Merge failed: {detail}. Nothing was committed to the target database.")
+            }
+        }
+    }
+
     fn operation(self, message: String) -> String {
         // Explicit refusals, typed failures and command summaries already
         // have their final text. A lost commit acknowledgement is one of them,
@@ -274,7 +283,7 @@ impl Command {
     pub fn settings_failure(&self, error: &str) -> String {
         self.diagnostic()
             .unwrap_or(Diagnostic::Detail("error:"))
-            .render(error, "ValueError")
+            .settings(error)
     }
 }
 
@@ -282,12 +291,10 @@ fn config_failure(cmd: &Command, error: ConfigError) -> Failure {
     let diagnostic = cmd
         .diagnostic()
         .unwrap_or(Diagnostic::Detail("Configuration error:"));
-    let kind = if matches!(error, ConfigError::Invalid { .. }) {
-        "ValueError"
-    } else {
-        "ConfigError"
-    };
-    Failure::Failed(diagnostic.render(&config_message(&error), kind))
+    if matches!(error, ConfigError::Invalid { .. }) {
+        return Failure::Failed(diagnostic.settings(&config_message(&error)));
+    }
+    Failure::Failed(diagnostic.render(&config_message(&error), "ConfigError"))
 }
 
 fn config_message(error: &ConfigError) -> String {
