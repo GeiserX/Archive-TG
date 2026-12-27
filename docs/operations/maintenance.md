@@ -330,9 +330,9 @@ The rows that point at them are then copied as they are. The report and the dry 
 
 ## Maintenance scripts (9.x only) { #maintenance-scripts }
 
-These scripts are for a 9.x archive. They ship in the 9.x backup image, `drumsergio/telegram-archive:9.16.2`, under `/app/scripts`. Their source is in [`scripts/` at 9.16.2](https://github.com/GeiserX/Archive-TG/tree/v9.16.2/scripts). The 10.0 image has no Python and refuses them. They are not part of the PyPI package.
+These scripts are for a 9.x archive. They ship in the 9.x backup image, `drumsergio/telegram-archive:9.16.3`, under `/app/scripts`. Their source is in [`scripts/` at 9.16.3](https://github.com/GeiserX/Archive-TG/tree/v9.16.3/scripts). The 10.0 image has no Python and refuses them. They are not part of the PyPI package.
 
-Run a script from the folder of your 9.x Compose file, with the backup image pinned to `9.16.2`. When a script has `--dry-run`, always run it with that flag first:
+Run a script from the folder of your 9.x Compose file, with the backup image pinned to `9.16.3`. When a script has `--dry-run`, always run it with that flag first:
 
 ```bash
 docker compose run --rm telegram-backup python scripts/detect_albums.py --dry-run
@@ -359,11 +359,11 @@ The folder also holds three SQL helpers:
 
 | File | What it does |
 |------|--------------|
-| `fix_reactions_sequence.sql` | PostgreSQL only. Resets the reactions id sequence after a restore or manual import. Current releases detect and fix this themselves, so the file is a manual fallback. |
+| `fix_reactions_sequence.sql` | PostgreSQL only. Resets the reactions id sequence after a restore or manual import. 10.x checks the sequences each time the backup starts and on `archive-tg migrate`. On 9.x run the file by hand. See [Duplicate key errors on PostgreSQL](../configuration/database.md#duplicate-key-errors-on-reactions). |
 | `migrate_to_marked_ids.sql` | PostgreSQL. Converts chat ids in archives from 4.0.5 and earlier from raw positive ids to marked ids. |
 | `migrate_to_marked_ids_sqlite.sql` | The same conversion for SQLite. |
 
-The app images contain no `psql` or `sqlite3` client. Run a SQL helper from a checkout of `v9.16.2` with your own client, for example through the PostgreSQL container from the stock compose file:
+The app images contain no `psql` or `sqlite3` client. Run a SQL helper from a checkout of `v9.16.3` with your own client, for example through the PostgreSQL container from the stock compose file:
 
 ```bash
 docker exec -i telegram-postgres psql -U telegram -d telegram_backup < scripts/fix_reactions_sequence.sql

@@ -129,12 +129,12 @@ If the SQLite build has no FTS5, the migration skips the index. Message search t
 
 ## Move an existing SQLite archive to PostgreSQL
 
-You can move an archive that already runs 10.0, and an archive on 9.14.2 or later. Only the 9.x backup image has the mover script, so one step runs the `9.16.2` image for the copy. That step reads your SQLite file and never contacts Telegram. The rest of your installation keeps its version.
+You can move an archive that already runs 10.0, and an archive on 9.14.2 or later. Only the 9.x backup image has the mover script, so one step runs the `9.16.3` image for the copy. That step reads your SQLite file and never contacts Telegram. The rest of your installation keeps its version.
 
 !!! warning "Read this before the first step"
-    - **Earlier profile photos do not move.** The mover skips the table `avatar_history`. The photo files stay on disk and the current photo carries over, but the viewer no longer lists the earlier ones.
+    - **Long or invalid viewer usernames stop the move.** A viewer username longer than 255 characters, or one with a NUL character, stops the move before anything is copied. Rename or delete that viewer first. `--dry-run` reports it too.
     - **Chat folders get a new `ref`.** The folders, their names and their chats move. Only the id that the API uses for a folder changes. A script that stored a folder's `ref` gets an empty list, so read `GET /api/folders` again. The folder tabs in the viewer work after a reload.
-    - PostgreSQL refuses some values that SQLite accepts. The mover replaces NUL characters in a text and shortens a text that is too long for its column. It compares only the number of rows, so a successful check does not prove that every text is unchanged. The SQLite file keeps the original text.
+    - PostgreSQL refuses some values that SQLite accepts. The mover replaces NUL characters in a text and shortens a text that is too long for its column, except for viewer usernames. It compares only the number of rows, so a successful check does not prove that every text is unchanged. The SQLite file keeps the original text.
     - Everything else moves: messages, edits, reactions, media records, transcripts, viewer accounts, login sessions, share links and settings. A share link names chats, not folders, so it opens the same chats as before.
     - Point the mover only at an empty PostgreSQL database.
     - Keep the backup and the viewer stopped for the whole copy. Rows written or deleted during the copy can be missed.
@@ -172,47 +172,27 @@ You can move an archive that already runs 10.0, and an archive on 9.14.2 or late
     docker network ls
     ```
 
-6. Run the mover from the `9.16.2` image, also when you run an older 9.x. Older movers stop at a value that only SQLite accepts. Supply your network name. In `DATABASE_URL`, use your own PostgreSQL user, password, host, port and database name, the same as in step 4. Mount the folder, not only the file, and keep it writable. SQLite can need to create a helper file beside the database, even to read it.
+6. Run the mover from the `9.16.3` image, also when you run an older 9.x. Older movers stop at a value that only SQLite accepts, and they leave out earlier profile photos. Supply your network name. In `DATABASE_URL`, use your own PostgreSQL user, password, host, port and database name, the same as in step 4. Mount the folder, not only the file, and keep it writable. SQLite can need to create a helper file beside the database, even to read it.
 
     ```bash
     docker run --rm -it \
       --network telegram-archive_telegram-network \
       -v ./data/backups:/data/backups \
       -e DATABASE_URL=postgresql://telegram:change-me@postgres:5432/telegram_backup \
-      drumsergio/telegram-archive:9.16.2 \
+      drumsergio/telegram-archive:9.16.3 \
       python scripts/migrate-sqlite-to-postgres.py --sqlite /data/backups/telegram_backup.db
     ```
 
-    The image first creates the tables in PostgreSQL at the newest revision. The script then copies every table except `avatar_history` and compares the row counts. Go on only when it ends with `All tables match! Migration verified successfully.`
+    The image first creates the tables in PostgreSQL at the newest revision. The script then copies every table and compares the row counts. Go on only when it ends with `All tables match! Migration verified successfully.`
 
-7. Only if you stay on 9.x: move the id sequences that the mover left behind. A 9.x start does not do this, and new rows, such as a new share link, can then fail with a duplicate key. Run this while both containers are still stopped, with your own user and database name:
-
-    ```bash
-    docker compose exec -T postgres psql -U telegram -d telegram_backup -v ON_ERROR_STOP=1 <<'SQL'
-    DO $$
-    DECLARE t text;
-    BEGIN
-      FOR t IN SELECT table_name FROM information_schema.columns
-        WHERE table_schema = current_schema() AND column_name = 'id'
-          AND column_default LIKE 'nextval(%'
-      LOOP
-        EXECUTE format('SELECT setval(pg_get_serial_sequence(%L, ''id''),
-          COALESCE(max(id), 0) + 1, false) FROM %I WHERE id < 2000000000', t, t);
-      END LOOP;
-    END $$;
-    SQL
-    ```
-
-    It ends with `DO`. With an external server, run the same statement with `psql` there. On 10.0, skip this step: the next one does it.
-
-8. Start the backup first. On 10.0, this start creates the new folder ids and moves the id sequences that the mover left behind.
+7. Start the backup first. On 10.0, this start creates the new folder ids and checks the id sequences.
 
     ```bash
     docker compose up -d --force-recreate --wait telegram-backup
     docker compose logs telegram-backup | grep -E 'Database schema is up to date|Capture mode|id counters'
     ```
 
-9. If a line says `Could not check the id counters of …`, new rows can fail with a duplicate key. Solve the cause that the line names, then run both commands of step 8 again. `--force-recreate` gives the backup a new, empty log, so an old warning does not show up again. See [Duplicate key errors on PostgreSQL](#duplicate-key-errors-on-reactions).
+8. If a line says `Could not check the id counters of …`, new rows can fail with a duplicate key. Solve the cause that the line names, then run both commands of step 7 again. `--force-recreate` gives the backup a new, empty log, so an old warning does not show up again. See [Duplicate key errors on PostgreSQL](#duplicate-key-errors-on-reactions).
 
     When the other two lines appear and there is no such warning, start the viewer. With `LOG_LEVEL=WARNING` or higher, wait only for `Database schema is up to date.` On 9.x the log has other lines, so check instead that `docker compose exec telegram-backup alembic current` prints `044 (head)`.
 
@@ -220,7 +200,7 @@ You can move an archive that already runs 10.0, and an archive on 9.14.2 or late
     docker compose up -d telegram-viewer
     ```
 
-10. Check the result. Compare the counts with your old archive and open sample chats, a search and a media file in the viewer. Verify [live updates](../viewer/live-updates.md) if you use the listener. On 10.0 also run:
+9. Check the result. Compare the counts with your old archive and open sample chats, a search and a media file in the viewer. Verify [live updates](../viewer/live-updates.md) if you use the listener. On 10.0 also run:
 
     ```bash
     docker compose run --rm --no-deps telegram-backup config check
@@ -250,10 +230,45 @@ Messages, viewer accounts and other changes saved after the move stay in Postgre
 | `--batch-size N` | `1000` | Rows per batch. |
 | `--dry-run` | off | Show what would be copied, write nothing. |
 | `--verify-only` | off | Only compare row counts between the two databases. |
+| `--only-avatar-history` | off | Only add earlier profile photos that a move before 9.16.3 left out. See [Archives moved before 9.16.3](#archives-moved-before-9163). |
 
 Without `--sqlite`, the mover takes the first existing file from `SQLITE_PATH`, `DATABASE_PATH`, `DATABASE_DIR/telegram_backup.db` and `DB_PATH`. Then it tries `/data/db/telegram_backup.db`, `/data/backups/telegram_backup.db` and `./telegram_backup.db`. Without `--postgres`, it uses `DATABASE_URL` when that contains `postgresql`, otherwise the `POSTGRES_*` variables, where `POSTGRES_HOST` is required.
 
-It copies each table in primary-key order and merges rows, so a row that already exists in the target is overwritten. Afterwards it resets the `media_transcripts`, `media_versions`, `reaction_history` and `message_snapshots` id sequences and compares row counts table by table. It leaves the sequences of the other tables at the start. The first start of the 10.0 backup moves them, and on 9.x you move them in step 7. See [Duplicate key errors on PostgreSQL](#duplicate-key-errors-on-reactions).
+It copies each table in primary-key order and merges rows, so a row that already exists in the target is overwritten. Afterwards it resets the id sequence of every copied table that has one and compares row counts table by table. See [Duplicate key errors on PostgreSQL](#duplicate-key-errors-on-reactions).
+
+### Archives moved before 9.16.3 { #archives-moved-before-9163 }
+
+Moves before 9.16.3 skipped the table `avatar_history`. The photo files stayed on disk, but the viewer does not list earlier profile photos. If you still have the old SQLite file, you can copy those rows into your running PostgreSQL archive. Only the image for this command is `9.16.3`. The rest of your installation keeps its version.
+
+!!! warning "Always pass `--only-avatar-history`"
+    Without `--only-avatar-history`, the mover overwrites newer rows of an archive in use.
+
+1. Stop the backup and the viewer, and keep `postgres` running. Back up the PostgreSQL database first.
+
+    ```bash
+    docker compose stop telegram-backup telegram-viewer
+    ```
+
+2. Run the mover from the `9.16.3` image with `--entrypoint python` and `--only-avatar-history`. Without `--entrypoint python`, the 9.x image runs its own migration on the archive first. Mount the folder that holds the SQLite file at `/data/backups`, writable, as in step 6.
+
+    ```bash
+    docker run --rm -it \
+      --entrypoint python \
+      --network telegram-archive_telegram-network \
+      -v ./data/backups:/data/backups \
+      -e DATABASE_URL=postgresql://telegram:change-me@postgres:5432/telegram_backup \
+      drumsergio/telegram-archive:9.16.3 \
+      scripts/migrate-sqlite-to-postgres.py --sqlite /data/backups/telegram_backup.db --only-avatar-history
+    ```
+
+3. Start the backup first, then the viewer.
+
+    ```bash
+    docker compose up -d --wait telegram-backup
+    docker compose up -d telegram-viewer
+    ```
+
+The mover adds only missing rows and leaves every other table unchanged. You can run it again without adding rows twice. `--dry-run` only counts missing rows. `--verify-only` fails while rows are missing.
 
 To combine two archives, SQLite or PostgreSQL in any mix, use `archive-tg merge`. See [Merge two archives](../operations/maintenance.md#merge-two-archives).
 
@@ -265,13 +280,33 @@ Back up a PostgreSQL archive with `pg_dump`, together with the media and session
 
 On PostgreSQL an id sequence can fall behind the rows in its table, for example after a move from SQLite or a manual import. Inserts then fail with `duplicate key value violates unique constraint`, for example `"reactions_pkey"`.
 
-The backup checks the id sequences of all tables each time it migrates the database, so also at every start of the backup container. It moves a sequence that is behind and leaves the others alone. If rows with their own ids arrive while the backup runs, restart the backup. With a native install, run `archive-tg migrate`. The viewer never moves a sequence, so start the backup before the viewer.
+On 10.x, the backup checks the id sequences of all tables each time it migrates the database, so also at every start of the backup container. It moves a sequence that is behind and leaves the others alone. If rows with their own ids arrive while the backup runs, restart the backup. With a native install, run `archive-tg migrate`. The viewer never moves a sequence, so start the backup before the viewer. On 9.x, the backup does not reliably repair a sequence by itself.
 
-The database user needs `SELECT` and `UPDATE` on the sequences and `UPDATE` on the tables. The user that created the tables has all of these. If a right is missing, or if another program uses a table for more than 10 seconds, the start continues. A warning then names the tables and the cause. A table with an id above 2,000,000,000 also gets a warning: its sequence ignores that id, because it ends at 2,147,483,647.
+On 10.x, the database user needs `SELECT` and `UPDATE` on the sequences and `UPDATE` on the tables. The user that created the tables has all of these. If a right is missing, or if another program uses a table for more than 10 seconds, the start continues. A warning then names the tables and the cause. A table with an id above 2,000,000,000 also gets a warning: its sequence ignores that id, because it ends at 2,147,483,647.
 
-To fix `reactions` by hand, run this statement, which is also in [`fix_reactions_sequence.sql`](https://github.com/GeiserX/Archive-TG/blob/v9.16.2/scripts/fix_reactions_sequence.sql) of 9.x:
+To fix `reactions` by hand, run this statement, which is also in [`fix_reactions_sequence.sql`](https://github.com/GeiserX/Archive-TG/blob/v9.16.3/scripts/fix_reactions_sequence.sql) of 9.x:
 
 ```bash
 docker exec telegram-postgres psql -U telegram -d telegram_backup \
   -c "SELECT setval('reactions_id_seq', COALESCE((SELECT MAX(id) FROM reactions), 0) + 1, false);"
 ```
+
+For an archive that stays on 9.x and moved from SQLite before 9.16.3, older movers left other sequences behind too. Back up PostgreSQL, stop both containers and reset every table sequence with your own user and database name:
+
+```bash
+docker compose exec -T postgres psql -U telegram -d telegram_backup -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+DECLARE t text;
+BEGIN
+  FOR t IN SELECT table_name FROM information_schema.columns
+    WHERE table_schema = current_schema() AND column_name = 'id'
+      AND column_default LIKE 'nextval(%'
+  LOOP
+    EXECUTE format('SELECT setval(pg_get_serial_sequence(%L, ''id''),
+      COALESCE(max(id), 0) + 1, false) FROM %I WHERE id < 2000000000', t, t);
+  END LOOP;
+END $$;
+SQL
+```
+
+It ends with `DO`. With an external server, run the same statement with `psql` there.
