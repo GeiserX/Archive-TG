@@ -149,11 +149,33 @@ impl Backup<'_> {
 
     /// All transports share one private staging path. Dropping this future
     /// drops outstanding reads and unlinks the staging path before publication.
+    /// A saved file is on disk, and so is its name.
     pub async fn download_with(
         &self,
         source: &Download,
         destination: &Path,
         options: &DownloadOptions<'_>,
+    ) -> Result<FileOutcome> {
+        self.receive(source, destination, options, true).await
+    }
+
+    /// As [`Self::download_with`], for a caller that moves the file to its
+    /// place and flushes it there. Until then a power cut can lose it.
+    pub async fn download_staged(
+        &self,
+        source: &Download,
+        destination: &Path,
+        options: &DownloadOptions<'_>,
+    ) -> Result<FileOutcome> {
+        self.receive(source, destination, options, false).await
+    }
+
+    async fn receive(
+        &self,
+        source: &Download,
+        destination: &Path,
+        options: &DownloadOptions<'_>,
+        durable: bool,
     ) -> Result<FileOutcome> {
         if source.max_bytes == 0
             || source.max_bytes > i64::MAX as u64
@@ -217,7 +239,11 @@ impl Backup<'_> {
         if bytes == 0 && source.expected_bytes != Some(0) {
             return Err(Error::Size);
         }
-        file.sync_all().await?;
+        let mut sync: fn(&Directory) -> std::io::Result<()> = |_| Ok(());
+        if durable {
+            file.sync_all().await?;
+            sync = sync_directory;
+        }
         drop(file);
         publish(
             temp,
@@ -226,7 +252,7 @@ impl Backup<'_> {
             rename_new,
             link_new,
             unlink_temp,
-            sync_directory,
+            sync,
         )
         .await
     }

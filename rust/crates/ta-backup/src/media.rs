@@ -573,6 +573,15 @@ fn copy_new(target: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The bytes are on disk already. The name of the file must follow before the
+/// archive counts it as saved.
+fn flush_name(path: &Path) -> Result<()> {
+    let real = path.canonicalize()?;
+    Ok(ta_media::atomic::sync_dir(
+        real.parent().ok_or(Error::Storage)?,
+    )?)
+}
+
 // Keep the legacy byte adapter out of the file-backed transport path.
 pub(super) async fn save_bytes(path: &Path, bytes: Vec<u8>) -> Result<()> {
     let path = path.to_owned();
@@ -831,6 +840,7 @@ impl Destination {
             {
                 return Err(e);
             }
+            flush_name(&self.path)?;
             return Ok(FileRecord {
                 path: self.stored,
                 name: self.name,
@@ -859,6 +869,7 @@ impl Destination {
                     _ => Error::Storage,
                 });
             }
+            flush_name(&target)?;
             target
         };
         link(&self.path, &self.shared, &target)?;
@@ -1137,6 +1148,40 @@ mod tests {
                 if repair { b"abc" } else { before }
             );
             assert_eq!(fs::read(blob).unwrap(), b"abc");
+        }
+    }
+
+    /// Nobody can open this folder for the flush. The file is there, but it
+    /// does not count as saved.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_folder_is_not_flushed_is_not_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        for deduplicate in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let publish = |mode: u32| {
+                let name = format!("{mode:o}.bin");
+                let (dest, _) =
+                    Destination::prepare(root.path(), 7, name, None, deduplicate).unwrap();
+                let stage = Stage::new(dest.staging().unwrap()).unwrap();
+                fs::write(stage.path(), b"abc").unwrap();
+                let hash = hex::encode(Sha256::digest(b"abc"));
+                let folder = if deduplicate {
+                    dest.shared.join(&hash[..2])
+                } else {
+                    dest.path.parent().unwrap().to_owned()
+                };
+                fs::create_dir_all(&folder).unwrap();
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+                let readable = fs::File::open(&folder).is_ok();
+                let result = dest.publish(stage, 3, hash, None);
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+                (result.is_ok(), readable)
+            };
+            assert_eq!(publish(0o755), (true, true));
+            // Root opens it all the same.
+            let (saved, readable) = publish(0o300);
+            assert_eq!(saved, readable, "{deduplicate}");
         }
     }
 
