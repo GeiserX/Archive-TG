@@ -465,7 +465,7 @@ pub(crate) async fn stats(db: &Database, c: &Chat) -> Result<Value, Error> {
         WHERE v.account_id=$1 AND v.chat_id=$2 AND (m.edit_date IS NULL OR COALESCE(m.edit_hide,0)<>0)
     ), files AS (
         SELECT COUNT(*) AS n, CAST(COALESCE(SUM(file_size),0) AS BIGINT) AS bytes
-        FROM media WHERE account_id=$1 AND chat_id=$2
+        FROM media WHERE account_id=$1 AND chat_id=$2 AND downloaded=1
     ) SELECT msg.messages,msg.first_date,msg.last_date,msg.deleted,msg.marked+unmarked.n,files.n,files.bytes
       FROM msg CROSS JOIN unmarked CROSS JOIN files";
     type Stats = (
