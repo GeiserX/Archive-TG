@@ -3007,15 +3007,26 @@ fn windows_never_renames_a_store_over_an_existing_one() {
     fs::write(from.join("new"), b"new").unwrap();
     let to = root.path().join("store");
     fs::create_dir(&to).unwrap();
-    // The plain rename, without the check before it: Windows itself refuses
-    // to rename a directory over an existing, even empty, one.
-    assert!(fs::rename(&from, &to).is_err());
+    // No check comes before the move, so this is also the case of a folder that
+    // another start creates at the last moment.
     assert_eq!(
         rename_new(&from, &to).unwrap_err().kind(),
         std::io::ErrorKind::AlreadyExists
     );
     assert!(from.join("new").is_file());
     assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+
+    // To a free name it moves, also where the path is longer than 260 characters.
+    fs::remove_dir(&to).unwrap();
+    let deep = root.path().join("d".repeat(150)).join("e".repeat(150));
+    fs::create_dir_all(&deep).unwrap();
+    for to in [to, deep.join("store")] {
+        rename_new(&from, &to).unwrap();
+        assert!(to.join("new").is_file() && !from.exists());
+        rename_new(&to, &from).unwrap();
+    }
+    let missing = rename_new(&root.path().join("none"), &root.path().join("free"));
+    assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
 }
 
 #[cfg(unix)]

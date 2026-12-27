@@ -1095,7 +1095,30 @@ fn publish(staged: &Path, store_dir: &Path, parent: &Path) -> Result<()> {
 }
 
 // Never replace a directory another process created meanwhile, even an empty
+// one. `fs::rename` replaces an empty one. tempfile calls MoveFileExW without
+// MOVEFILE_REPLACE_EXISTING, which refuses in the same step as the move.
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    // `canonicalize` gives the form that has no limit of 260 characters.
+    let target = std::path::absolute(to)?;
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let target = fs::canonicalize(folder)?.join(name);
+    let mut source = tempfile::TempPath::try_from_path(fs::canonicalize(from)?)?;
+    source.disable_cleanup(true);
+    source.persist_noclobber(&target).map_err(|e| {
+        if target.symlink_metadata().is_ok() {
+            std::io::ErrorKind::AlreadyExists.into()
+        } else {
+            e.error
+        }
+    })
+}
+
+// Never replace a directory another process created meanwhile, even an empty
 // one. Where the kernel has no such rename, check first.
+#[cfg(not(windows))]
 fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     {
@@ -1108,20 +1131,12 @@ fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
             result => return result.map_err(Into::into),
         }
     }
-    // Where the flag is missing. On Unix an empty directory created between
-    // this check and the rename can still be replaced. Windows never renames a
-    // directory over an existing one, so there the rename itself refuses and
-    // the check after it only gives that error its kind.
+    // Where the flag is missing, an empty directory created between this check
+    // and the rename can still be replaced.
     match to.symlink_metadata() {
         Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    fs::rename(from, to).map_err(|e| {
-        if cfg!(windows) && to.symlink_metadata().is_ok() {
-            std::io::ErrorKind::AlreadyExists.into()
-        } else {
-            e
-        }
-    })
+    fs::rename(from, to)
 }
