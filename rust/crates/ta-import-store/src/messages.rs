@@ -272,7 +272,14 @@ impl Version<'_> {
             .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
         let mut identity = json!({"chat_id":self.chat,"message_id":self.id,"text":self.text,
             "date":self.since.format("%FT%T%.6f").to_string()});
-        for formatted in [false, true] {
+        for level in 0..3 {
+            // A collision is salted with the entities, the next with the tree too.
+            if level > 0 {
+                identity["entities"] = json!(entities);
+            }
+            if level == 2 {
+                identity["rich_message"] = json!(rich);
+            }
             // Python's frozen identity uses compact, recursively sorted UTF-8.
             identity.sort_all_objects();
             let hash = hex::encode(Sha256::digest(identity.to_string()));
@@ -285,23 +292,23 @@ impl Version<'_> {
                 break;
             }
             // A suppressed write is safe only when the version exists.
-            let (saved, source): (Option<String>, Option<String>) = rows!(
+            type Saved = (Option<String>, Option<String>, Option<String>);
+            let (saved, tree, source): Saved = rows!(
                 tx,
                 fetch_one,
-                "SELECT entities,source FROM message_versions WHERE account_id=$1 AND change_hash=$2",
+                "SELECT entities,rich_message,source FROM message_versions WHERE account_id=$1 AND change_hash=$2",
                 self.account,
                 &hash
             );
-            if formatted || source.is_none() {
+            if level == 2 || source.is_none() {
                 break;
             }
-            let saved = saved
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()));
-            if saved.as_ref() == entities {
+            let parse = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let saved = parse(saved).filter(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+            let tree = parse(tree).filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
+            if saved.as_ref() == entities && tree.as_ref() == rich {
                 break;
             }
-            identity["entities"] = json!(entities);
         }
         Ok(())
     }

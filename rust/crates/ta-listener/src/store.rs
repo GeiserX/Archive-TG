@@ -1188,28 +1188,46 @@ impl Listener<'_> {
                 payload.sort_all_objects();
                 let entities = previous
                     .get("entities")
-                    .filter(|v| v.as_array().is_some_and(|spans| !spans.is_empty()))
-                    .map(archive_json);
-                let rich = previous
-                    .get("rich_message")
-                    .filter(|v| !v.is_null())
-                    .map(archive_json);
-                let mut hash = hex::encode(Sha256::digest(payload.to_string()));
-                let conflict: Option<(Option<String>,)> = rows!(
-                    tx,
-                    fetch_optional,
-                    "SELECT entities FROM message_versions WHERE account_id=$1 AND change_hash=$2 AND source IS NOT NULL",
-                    a,
-                    &hash
-                );
-                if conflict.is_some_and(|(prior,)| prior != entities) {
-                    payload["entities"] = previous["entities"].clone();
-                    payload.sort_all_objects();
-                    hash = hex::encode(Sha256::digest(payload.to_string()));
+                    .filter(|v| v.as_array().is_some_and(|spans| !spans.is_empty()));
+                let rich = previous.get("rich_message").filter(|v| v.is_object());
+                // The frozen hash first. A state that differs only in its
+                // formatting has the same one, so salt that collision with the
+                // entities, and the next one with the block tree too.
+                for level in 0..3 {
+                    if level > 0 {
+                        // Earlier releases salted with the archived value as it
+                        // is, an empty list included. Another value here would
+                        // store their versions a second time.
+                        payload["entities"] = previous["entities"].clone();
+                        if level == 2 {
+                            payload["rich_message"] = json!(rich);
+                        }
+                        payload.sort_all_objects();
+                    }
+                    let hash = hex::encode(Sha256::digest(payload.to_string()));
+                    let added = changed!(tx,"INSERT INTO message_versions(account_id,chat_id,message_id,text,date,change_hash,captured_at,entities,rich_message,source)
+                        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'listener') ON CONFLICT(account_id,change_hash) DO NOTHING",
+                        a,c,id,old.as_deref(),Stamp(since),&hash,Stamp(ta_clock::now().naive_utc()),
+                        entities.map(archive_json),rich.map(archive_json));
+                    if added > 0 || level == 2 {
+                        break;
+                    }
+                    type Kept = (Option<String>, Option<String>, Option<String>);
+                    let (prior, tree, source): Kept = rows!(
+                        tx,
+                        fetch_one,
+                        "SELECT entities,rich_message,source FROM message_versions WHERE account_id=$1 AND change_hash=$2",
+                        a,
+                        &hash
+                    );
+                    let parse =
+                        |s: Option<String>| s.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                    if source.is_none()
+                        || (parse(prior).as_ref() == entities && parse(tree).as_ref() == rich)
+                    {
+                        break;
+                    }
                 }
-                write!(tx,"INSERT INTO message_versions(account_id,chat_id,message_id,text,date,change_hash,captured_at,entities,rich_message,source)
-                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'listener') ON CONFLICT(account_id,change_hash) DO NOTHING",
-                    a,c,id,old.as_deref(),Stamp(since),hash,Stamp(ta_clock::now().naive_utc()),entities,rich);
                 Ok(())
             }
             .await;

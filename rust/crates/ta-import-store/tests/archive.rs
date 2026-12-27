@@ -812,6 +812,87 @@ async fn a_failed_message_version_keeps_the_old_text_on_postgres() {
     a_version_that_fails_keeps_the_old_text(db).await;
 }
 
+/// Two states of a message can differ only in the block tree. Each is a version,
+/// and the same state again is none.
+async fn versions_that_differ_only_in_the_block_tree_are_all_kept(db: Database) {
+    const RESET: &str = "UPDATE messages SET text='prior',edit_date=NULL,raw_data=$1";
+    db.migrate().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let opts = Options {
+        merge: true,
+        ..Default::default()
+    };
+    run!(
+        db,
+        "INSERT INTO chats(id,ref,type,last_synced_message_id) VALUES(4,'stable','private',0);
+        INSERT INTO messages(chat_id,id,text,date,is_pinned,is_outgoing) VALUES
+            (4,7,'prior','2000-01-01 00:00:00',0,0)"
+    );
+    fs::write(
+        dir.path().join("result.json"),
+        r#"{"id":4,"type":"personal_chat","messages":[
+        {"id":7,"date":"2000-01-01T00:00:00","edited":"2000-01-01T00:00:09","text":"after"}
+    ]}"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        for state in 1..=3 {
+            let raw =
+                json!({"entities":[{"type":"bold"}],"rich_message":{"blocks":[{"id":state}]}})
+                    .to_string();
+            match &db {
+                Database::Sqlite(p) => sqlx::query(RESET).bind(raw).execute(p).await.map(drop),
+                Database::Postgres(p) => sqlx::query(RESET).bind(raw).execute(p).await.map(drop),
+            }
+            .unwrap();
+            import(&db, dir.path(), &dir.path().join("media"), &opts)
+                .await
+                .unwrap();
+        }
+        // Another writer may store the same JSON with other spacing.
+        run!(
+            db,
+            "UPDATE message_versions SET entities=REPLACE(entities,':',' : '),
+             rich_message=REPLACE(rich_message,':',' : ')"
+        );
+    }
+    const KEPT: &str = "SELECT change_hash,rich_message FROM message_versions ORDER BY id";
+    let kept: Vec<(String, String)> = match &db {
+        Database::Sqlite(p) => sqlx::query_as(KEPT).fetch_all(p).await,
+        Database::Postgres(p) => sqlx::query_as(KEPT).fetch_all(p).await,
+    }
+    .unwrap();
+    let trees: Vec<Value> = kept
+        .iter()
+        .map(|(_, tree)| serde_json::from_str(tree).unwrap())
+        .collect();
+    assert_eq!(trees, [1, 2, 3].map(|id| json!({"blocks":[{"id":id}]})));
+    // The hashes that earlier releases wrote.
+    for (at, frozen) in [
+        r#"{"chat_id":4,"date":"2000-01-01T00:00:00.000000","message_id":7,"text":"prior"}"#,
+        r#"{"chat_id":4,"date":"2000-01-01T00:00:00.000000","entities":[{"type":"bold"}],"message_id":7,"text":"prior"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(kept[at].0, hex::encode(Sha256::digest(frozen)), "{frozen}");
+    }
+}
+
+#[tokio::test]
+async fn versions_with_other_block_trees_are_kept_on_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    versions_that_differ_only_in_the_block_tree_are_all_kept(db).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn versions_with_other_block_trees_are_kept_on_postgres() {
+    let (_cluster, db) = people::postgres().await;
+    versions_that_differ_only_in_the_block_tree_are_all_kept(db).await;
+}
+
 /// Two attachments wait for their files, and the message of the first is deleted
 /// meanwhile. The next run leaves that one out and imports the other.
 async fn a_deleted_message_ends_its_waiting_attachment(db: Database) {

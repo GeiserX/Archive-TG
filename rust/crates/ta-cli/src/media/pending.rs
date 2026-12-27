@@ -624,8 +624,11 @@ impl Pass<'_> {
                 // edit date stays too, so the next check for edits sees the edit.
                 sqlx::query("SAVEPOINT message_version").execute(&mut *$tx).await?;
                 let stored: ta_backup::Result<()> = async {
-                    for salted in [false, true] {
-                        if salted { payload["entities"] = json!(spans); }
+                    // The frozen hash, then one salted with the entities, then
+                    // one salted with the block tree too.
+                    for level in 0..3 {
+                        if level > 0 { payload["entities"] = json!(spans); }
+                        if level == 2 { payload["rich_message"] = json!(rich); }
                         payload.sort_all_objects();
                         let hash = hex::encode(Sha256::digest(payload.to_string()));
                         let inserted = sqlx::query(
@@ -635,11 +638,12 @@ impl Pass<'_> {
                             .bind(a).bind(c).bind(i).bind(&text).bind(since).bind(&hash)
                             .bind(spans.map(Value::to_string)).bind(rich.map(Value::to_string))
                             .execute(&mut *$tx).await?;
-                        if inserted.rows_affected() != 0 || salted { break; }
-                        let (prior, source): (Option<String>, Option<String>) = sqlx::query_as(
-                            "SELECT entities,source FROM message_versions WHERE account_id=$1 AND change_hash=$2")
+                        if inserted.rows_affected() != 0 || level == 2 { break; }
+                        let (prior, tree, source): (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+                            "SELECT entities,rich_message,source FROM message_versions WHERE account_id=$1 AND change_hash=$2")
                             .bind(a).bind(&hash).fetch_one(&mut *$tx).await?;
-                        if source.is_none() || prior.and_then(|s| serde_json::from_str::<Value>(&s).ok()).as_ref() == spans {
+                        let parse = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                        if source.is_none() || (parse(prior).as_ref() == spans && parse(tree).as_ref() == rich) {
                             break;
                         }
                     }

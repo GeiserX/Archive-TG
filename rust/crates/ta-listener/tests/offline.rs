@@ -1447,6 +1447,78 @@ async fn a_live_checklist_and_its_edit_keep_every_task() {
     );
 }
 
+// Two states of a message can differ only in the block tree. Each is a version,
+// and the same state again is none.
+#[tokio::test]
+async fn versions_that_differ_only_in_the_block_tree_are_all_kept() {
+    use sha2::{Digest, Sha256};
+    let cfg = config(&[]);
+    let (mut listener, pool) = setup(&cfg).await;
+    listener
+        .apply(&mut Offline, &batch(vec![new(msg(7, 2, "prior"))]))
+        .await
+        .unwrap();
+    let versions = async || -> Vec<(String, String)> {
+        sqlx::query_as("SELECT change_hash,rich_message FROM message_versions ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let mut replace = async |state: i32| {
+        sqlx::query(
+            "UPDATE messages SET text='prior',edit_date=NULL,edit_hide=NULL,raw_data=$1 WHERE id=2",
+        )
+        .bind(format!(
+            r#"{{"entities":[],"rich_message":{{"blocks":[{{"id":{state}}}]}}}}"#
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        listener
+            .apply(&mut Offline, &batch(vec![edit(msg(7, 2, "after"), 50)]))
+            .await
+            .unwrap();
+    };
+    for _ in 0..2 {
+        for state in 1..=3 {
+            replace(state).await;
+        }
+        // Another writer may store the same JSON with other spacing.
+        sqlx::query("UPDATE message_versions SET rich_message=REPLACE(rich_message,':',' : ')")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let kept = versions().await;
+    let trees: Vec<serde_json::Value> = kept
+        .iter()
+        .map(|(_, tree)| serde_json::from_str(tree).unwrap())
+        .collect();
+    assert_eq!(
+        trees,
+        [1, 2, 3].map(|id| serde_json::json!({"blocks":[{"id":id}]}))
+    );
+    // The hashes that earlier releases wrote. The listener salts with the
+    // archived entities as they are, here an empty list.
+    for (at, frozen) in [
+        r#"{"chat_id":7,"date":"1970-01-01T00:00:40.000000","message_id":2,"text":"prior"}"#,
+        r#"{"chat_id":7,"date":"1970-01-01T00:00:40.000000","entities":[],"message_id":2,"text":"prior"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(kept[at].0, hex::encode(Sha256::digest(frozen)), "{frozen}");
+    }
+    // A row without a source never recorded its formatting, so nothing tells
+    // whether this state is another one.
+    sqlx::query("UPDATE message_versions SET source=NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    replace(4).await;
+    assert_eq!(versions().await.len(), 3);
+}
+
 // A message deleted while its file downloads must not get a media row, and
 // its envelope must still apply instead of failing on the missing parent.
 struct Vanishing(SqlitePool);
