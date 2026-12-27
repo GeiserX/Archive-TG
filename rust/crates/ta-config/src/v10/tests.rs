@@ -649,16 +649,27 @@ fn only_a_valid_webhook_asks_for_the_listener() {
     );
 }
 
-/// Previews of 10.0 listed LOG_FORMAT, and nothing read it.
 #[test]
-fn a_leftover_log_format_is_silent() {
-    assert!(super::registry::lookup("LOG_FORMAT").is_none());
+fn both_roles_accept_json_logs_and_default_to_text() {
+    assert_eq!(
+        registry::lookup("LOG_FORMAT").unwrap().default,
+        Some("text")
+    );
     for role in [Role::Backup, Role::Viewer] {
-        let said = |values: &[(&str, &str)]| {
-            let report = read(role, values).report;
-            (report.errors, report.warnings)
-        };
-        assert_eq!(said(&[("LOG_FORMAT", "json")]), said(&[]));
+        for format in ["text", "json"] {
+            let loaded = read(role, &[("LOG_FORMAT", format)]);
+            assert!(loaded.config().is_some());
+            assert_eq!(loaded.get("LOG_FORMAT").map(String::as_str), Some(format));
+        }
+        let invalid = read(role, &[("LOG_FORMAT", "unknown")]);
+        assert!(invalid.config().is_none());
+        assert!(
+            invalid
+                .report
+                .errors
+                .iter()
+                .any(|e| e.contains("LOG_FORMAT"))
+        );
     }
 }
 

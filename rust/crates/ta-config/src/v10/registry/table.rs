@@ -410,6 +410,11 @@ pub(super) static SETTINGS: &[Setting] = &[
     )
     .backup(),
     row(
+        "LOG_FORMAT",
+        Some("text"),
+        "Set json for one JSON object per log line with time, level, logger and message. LOG_CHAT_TITLES still controls chat titles.",
+    ),
+    row(
         "LOG_LEVEL",
         Some("INFO"),
         "Least severe level written: DEBUG, INFO, WARNING, ERROR or CRITICAL. An unknown value prints a warning and counts as INFO. The viewer always logs at INFO.",

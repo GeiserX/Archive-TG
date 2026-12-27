@@ -212,6 +212,9 @@ impl Report {
                 continue;
             }
             match name.as_str() {
+                "LOG_FORMAT" if !matches!(low.as_str(), "text" | "json") => {
+                    self.errors.push("LOG_FORMAT must be text or json.".into());
+                }
                 "ALLOW_ANONYMOUS_VIEWER" | "TRUST_PROXY_HEADERS" | "DB_ECHO" => {
                     if matches!(boolean(name, clean, false), Ok(true))
                         && !value.eq_ignore_ascii_case("true")
