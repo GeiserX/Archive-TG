@@ -436,6 +436,20 @@ const STAGED_PREFIX: &str = ".telegram-archive-database.json.";
 const STAGED_SUFFIX: &str = ".tmp";
 const STAGED_RANDOM: usize = 20;
 
+/// What a killed writer leaves: nothing yet, the start of a marker, or all of
+/// it. Anything else under a staged name belongs to someone else.
+fn cut_marker(file: &fs::File) -> bool {
+    let mut bytes = Vec::new();
+    let read = file.take(MARKER_LIMIT as u64 + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > MARKER_LIMIT {
+        return false;
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) => value["kind"].is_string() && value["revision"].is_string(),
+        Err(e) => e.is_eof() && (bytes.is_empty() || bytes.starts_with(b"{")),
+    }
+}
+
 /// A killed process cannot run NamedTempFile's destructor. Remove the staged
 /// markers that no writer holds locked. Where locking is unavailable, they are
 /// left alone, and so is any file that `stage` could not have written.
@@ -453,12 +467,7 @@ fn collect_stale(root: &Path) {
                 n.len() == STAGED_RANDOM && n.bytes().all(|b| b.is_ascii_alphanumeric())
             });
         // Does not follow a symbolic link.
-        let small = || {
-            entry
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= MARKER_LIMIT as u64)
-        };
-        if !staged || !small() {
+        if !staged || !entry.metadata().is_ok_and(|m| m.is_file()) {
             continue;
         }
         // Some network filesystems lock only a file open for writing.
@@ -468,6 +477,7 @@ fn collect_stale(root: &Path) {
             .open(entry.path());
         if let Ok(file) = opened
             && file.try_lock().is_ok()
+            && cut_marker(&file)
         {
             let _ = fs::remove_file(entry.path());
         }
@@ -476,20 +486,28 @@ fn collect_stale(root: &Path) {
 
 /// An empty staged marker, locked so that no other process collects it.
 fn stage(root: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    loop {
+    stage_with(root, fs::File::try_lock)
+}
+
+fn stage_with(
+    root: &Path,
+    lock: impl Fn(&fs::File) -> std::result::Result<(), fs::TryLockError>,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    for _ in 0..8 {
         let staged = tempfile::Builder::new()
             .prefix(STAGED_PREFIX)
             .rand_bytes(STAGED_RANDOM)
             .suffix(STAGED_SUFFIX)
             .tempfile_in(root)?;
-        // Another process can collect the file before it is locked.
-        match staged.as_file().try_lock() {
-            Err(fs::TryLockError::WouldBlock) => {}
-            Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Ok(()) if !staged.path().try_exists()? => {}
-            _ => return Ok(staged),
+        match lock(staged.as_file()) {
+            Ok(()) if matches!(staged.path().try_exists(), Ok(true)) => return Ok(staged),
+            // Another process collected the file before it was locked.
+            Ok(()) | Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(_)) => break,
         }
     }
+    // Without a lock, take a name that is never collected.
+    tempfile::NamedTempFile::new_in(root)
 }
 
 fn publish(root: &Path, value: &Value) -> Result<()> {
@@ -765,8 +783,9 @@ mod tests {
     fn only_staged_markers_are_collected() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let marker = sqlite(&root.join("archive.db"), HEAD).unwrap().to_string();
         let token = "a".repeat(STAGED_RANDOM);
-        let staged = format!("{STAGED_PREFIX}{token}{STAGED_SUFFIX}");
+        let staged = root.join(format!("{STAGED_PREFIX}{token}{STAGED_SUFFIX}"));
         let others = [
             ".tmpAbC123".to_owned(),
             format!("{STAGED_PREFIX}saved-copy{STAGED_SUFFIX}"),
@@ -776,19 +795,52 @@ mod tests {
             ),
             format!("{STAGED_PREFIX}{token}"),
         ];
-        for name in others.iter().chain([&staged]) {
-            fs::write(root.join(name), b"{}").unwrap();
+        for name in &others {
+            fs::write(root.join(name), &marker).unwrap();
         }
-        collect_stale(root);
+        // A writer can be killed after any byte.
+        for end in 0..=marker.len() {
+            fs::write(&staged, &marker[..end]).unwrap();
+            collect_stale(root);
+            assert!(!staged.exists(), "{end}");
+        }
         for name in &others {
             assert!(root.join(name).exists(), "{name}");
         }
-        assert!(!root.join(&staged).exists());
 
-        // No marker is this large, whatever the name says.
-        fs::write(root.join(&staged), vec![0; MARKER_LIMIT + 1]).unwrap();
+        // The name alone does not make a file ours.
+        let long = format!("{marker}{}", " ".repeat(MARKER_LIMIT));
+        for content in ["SQLite format 3\0", "{}", "[1,", "notes", &long] {
+            fs::write(&staged, content).unwrap();
+            collect_stale(root);
+            assert_eq!(fs::read_to_string(&staged).unwrap(), content);
+        }
+        fs::remove_file(&staged).unwrap();
+        fs::create_dir(&staged).unwrap();
         collect_stale(root);
-        assert!(root.join(&staged).exists());
+        assert!(staged.is_dir());
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&staged).unwrap();
+            std::os::unix::fs::symlink(root.join(&others[0]), &staged).unwrap();
+            collect_stale(root);
+            assert!(staged.is_symlink());
+            assert!(root.join(&others[0]).exists());
+        }
+    }
+
+    #[test]
+    fn a_staged_marker_without_a_lock_is_never_collected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let failed = || fs::TryLockError::Error(std::io::ErrorKind::Interrupted.into());
+        for error in [failed, || fs::TryLockError::WouldBlock] {
+            let staged = stage_with(root, |_| Err(error())).unwrap();
+            collect_stale(root);
+            assert!(staged.path().exists());
+            staged.persist(root.join(MARKER)).unwrap();
+            assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        }
     }
 
     #[test]
