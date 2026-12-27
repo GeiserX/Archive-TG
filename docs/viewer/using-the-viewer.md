@@ -341,7 +341,15 @@ Items load 50 at a time, and the next 50 load as you reach the end. A **Load mor
 
 A photo or video whose message was deleted in Telegram carries a dark pill in its tile's bottom left corner, the same pill a photo's time uses in the chat, with a trash and the word "deleted". Small tiles show the trash alone. Hover the tile to see when it was deleted.
 
-Photos, videos and GIFs open in the lightbox. It shows the sender, the date and the caption, and "deleted" after the date when Telegram deleted the message, whether you opened it from the chat or from here. **Show in chat** closes it and goes to the message in the chat around it, leaving the pinned-only view or an in-chat search if one is open. A round video tile opens in the lightbox like other videos, so the counter matches the **Photos & Videos** tab total; **Show in chat** goes to its message. In the chat itself, round videos still play in place. Press <kbd>Esc</kbd> to close the lightbox and <kbd>Left</kbd> or <kbd>Right</kbd> to move between items. Pictures add zoom: use the controls, the mouse wheel, a double-click, or a pinch on a phone; drag a zoomed picture to pan, as far as its edges. While a picture is zoomed on a phone, a tap on its sides does not move to the next item. Files have a download button and a go-to-message button. Download buttons are hidden for [no-download logins](access.md#no-download-logins).
+Photos, videos and GIFs open in the lightbox. It shows the sender, the date and the caption, and "deleted" after the date when Telegram deleted the message, whether you opened it from the chat or from here. **Show in chat** closes it and goes to the message in the chat around it, leaving the pinned-only view or an in-chat search if one is open. A round video tile opens in the lightbox like other videos, so the counter matches the **Photos & Videos** tab total; **Show in chat** goes to its message. In the chat itself, round videos still play in place. Press <kbd>Esc</kbd> to close the lightbox and <kbd>Left</kbd> or <kbd>Right</kbd> to move between items. Clicking the dark backdrop outside a picture or video closes the lightbox. Pictures add zoom: use the controls, the mouse wheel, a double-click, or a pinch on a phone; drag a zoomed picture to pan, as far as its edges. While a picture is zoomed on a phone, a tap on its sides does not move to the next item. Videos have no zoom or pan. Files have a download button and a go-to-message button. Download buttons are hidden for [no-download logins](access.md#no-download-logins).
+
+### Video player
+
+Videos open in a Telegram-style player with a full-width seek bar, the buffered track, the current and total time, play or pause, mute, volume on a desktop, playback speed (`0.2×`, `0.5×`, `1×`, `1.5×`, `2×`), loop, Picture-in-Picture when the browser offers it, and fullscreen. The bars hide after three seconds while a clip plays; they stay while it is paused, buffering or showing an error, while the pointer is on them, the seek bar is being dragged, a menu is open, or Picture-in-Picture is active, and while keyboard focus is inside the controls. A blocked autoplay shows a centred **Play** button and a short hint. A file that cannot be played shows **Retry**. Clips of 30 seconds or less loop by default; the menu can turn looping on or off for the clip you are watching. Playback speed and volume stay when you move to the next or previous clip and reset when the lightbox closes.
+
+A desktop mouse click on the video pauses or resumes it, and the dark area outside the video closes the lightbox. On a touch screen, a single tap toggles the bars and the centred disc toggles playback while it is visible. A double tap in the left or right third of a clip longer than 15 seconds seeks back or forward 10 seconds (a forward seek waits until less than 10 seconds remain, and a backward seek does not pass the first second). Pressing and holding a playing video temporarily plays it at double speed with a small `2×` badge, and releasing restores the chosen speed. Swipe left or right to move to the previous or next item; swipe down to close. GIFs loop muted, have no player bar, and show a centred **Play** button if the browser blocks autoplay. A GIF's forced mute never changes the mute setting of normal videos.
+
+In fullscreen, the video keeps these controls, and moving or clicking over the black bars brings them back. <kbd>Esc</kbd> closes an open player menu first, then leaves fullscreen, then closes the lightbox. Where the browser supports locking screen orientation during fullscreen, a wider video requests landscape, a taller video requests portrait, and a square or unknown-sized video leaves the orientation unchanged, matching Chrome's fullscreen behaviour for a video element; the lock is released when fullscreen ends, the clip changes, or the lightbox closes. Browsers without that API, and the iPhone and iPad native player fallback, leave orientation to the system.
 
 How thumbnails are made and cached is on [Media downloads](../configuration/media.md).
 
@@ -575,6 +583,13 @@ After you upgrade the viewer, reload any open tabs or app windows. An open page 
 | <kbd>Up</kbd> <kbd>Down</kbd> | search results | moves between chats and messages |
 | <kbd>Up</kbd> <kbd>Down</kbd> | open info panel | selects the previous or next message |
 | <kbd>Left</kbd> <kbd>Right</kbd> | lightbox | previous or next item |
+| <kbd>Left</kbd> <kbd>Right</kbd> | lightbox video in fullscreen | seeks back or forward 5 seconds |
+| <kbd>Space</kbd> <kbd>K</kbd> | lightbox video | plays or pauses |
+| <kbd>J</kbd> <kbd>L</kbd> | lightbox video (not GIF) | seeks back or forward 10 seconds |
+| <kbd>M</kbd> | lightbox video (not GIF) | mutes or unmutes |
+| <kbd>F</kbd> | lightbox video (not GIF) | enters or leaves fullscreen |
+| <kbd>Alt</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd> | lightbox video (not GIF) | enters or leaves fullscreen |
+| <kbd>0</kbd>–<kbd>9</kbd> | lightbox video (not GIF) | jumps to 0%–90% of the clip |
 | arrow keys | Jump to date | moves between days |
 | <kbd>Page Up</kbd> <kbd>Page Down</kbd> | Jump to date | the previous or next month |
 | <kbd>Left</kbd> <kbd>Right</kbd> | focused resize handle | resizes the pane by 16 px |
@@ -584,4 +599,4 @@ After you upgrade the viewer, reload any open tabs or app windows. An open page 
 
 "Nothing over it" means no lightbox, menu or dialog is open, and no info panel lies over the chat. Below 1024 px an open info panel lies over the chat, so these two shortcuts wait until you close it.
 
-There are no single-letter shortcuts such as `j` and `k`.
+The single-letter shortcuts (`J`, `K`, `L`, `M`, `F`) and number keys belong to the lightbox video player only; elsewhere there are no single-letter shortcuts such as `j` and `k`. They keep working after you use the seek or volume slider, while typing in a text field keeps the field's own keys.

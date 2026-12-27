@@ -831,5 +831,19 @@
   "Enter both the date and the time, or clear the field.": "أدخل التاريخ والوقت معًا، أو امسح الحقل.",
   "Viewer authentication is not configured": "مصادقة العارض غير مُعدّة",
   "Password sign-in is not configured": "تسجيل الدخول بكلمة المرور غير مُعدّ",
-  "Database temporarily unavailable, please try again later": "قاعدة البيانات غير متاحة مؤقتًا، يُرجى المحاولة لاحقًا"
+  "Database temporarily unavailable, please try again later": "قاعدة البيانات غير متاحة مؤقتًا، يُرجى المحاولة لاحقًا",
+  "Exit fullscreen": "إنهاء ملء الشاشة",
+  "Exit picture in picture": "إنهاء صورة داخل صورة",
+  "Fullscreen": "ملء الشاشة",
+  "Loop video": "تكرار الفيديو",
+  "Mute": "كتم الصوت",
+  "Pause": "إيقاف مؤقت",
+  "Picture in picture": "صورة داخل صورة",
+  "Play": "تشغيل",
+  "Playback position": "موضع التشغيل",
+  "The file is missing or its format is not supported.": "الملف مفقود أو صيغته غير مدعومة.",
+  "Unable to play": "تعذّر التشغيل",
+  "Unmute": "إلغاء كتم الصوت",
+  "Video player": "مشغّل الفيديو",
+  "Volume": "مستوى الصوت"
 }

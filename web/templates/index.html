@@ -2803,10 +2803,7 @@
             backdrop-filter: blur(8px);
             pointer-events: none;
         }
-        .lightbox-caption.is-hidden,
-        .lightbox-zoom-control.is-hidden,
-        .lightbox-arrow.is-hidden,
-        .lightbox-segments.is-hidden {
+        .lightbox-caption.is-hidden {
             opacity: 0;
             visibility: hidden;
             pointer-events: none;
@@ -2823,10 +2820,10 @@
             justify-content: center;
             outline: none;
             overflow: hidden;
-            /* The stage spans the scrim but must not sit on top of the close,
-               download and prev/next buttons. The clip and its controls opt
-               back into hit testing individually. */
-            pointer-events: none;
+            /* The stage fills the scrim and catches pointer moves and clicks
+               over the black bars (including in fullscreen); the close,
+               download and prev/next buttons sit above it at z-index 60. */
+            pointer-events: auto;
         }
         .lightbox-video {
             pointer-events: auto;
@@ -2848,8 +2845,6 @@
             max-width: 100vw;
             object-fit: contain;
             background: #000;
-            transform-origin: center center;
-            transition: transform .22s cubic-bezier(.2, .8, .2, 1);
         }
         @media (min-width: 640px) {
             .lightbox-video { max-width: 90vw; }
@@ -10932,17 +10927,18 @@
                  purpose: the browser bar matches no Telegram client. The stage
                  fills the scrim so the seek bar sits at the screen edge, as in
                  the official players, and becomes the fullscreen element. -->
+            <!-- Video -->
             <div v-else-if="lightboxMedia && isLightboxVideo(lightboxMedia)"
                 ref="lightboxVideoStage"
                 class="lightbox-video-stage"
                 :class="{ 'is-idle': lightboxChromeHidden }"
                 tabindex="-1"
                 role="group"
-                :aria-label="t('Video player')">
+                :aria-label="t('Video player')"
+                @click.self="lightboxBackdropClick">
                 <video ref="lightboxVideo"
                     :src="getMediaUrl(lightboxMedia)"
                     class="lightbox-video"
-                    :style="lightboxVideoStyle"
                     playsinline preload="metadata" autoplay
                     @click.stop="onLightboxVideoClick"
                     @dblclick.prevent
@@ -10964,6 +10960,7 @@
                     @pointermove="onLightboxVideoGestureMove"
                     @pointerup="onLightboxVideoGestureUp"
                     @pointercancel="onLightboxVideoGestureUp"
+                    @lostpointercapture="onLightboxVideoPointerLost"
                     @pointerleave="onLightboxVideoGestureLeave"></video>
 
                 <!-- The big centred control: only the play button, and only
@@ -11006,7 +11003,8 @@
                 </div>
 
                 <div v-if="!isLightboxGif(lightboxMedia)" class="lightbox-video-controls" :class="{ 'is-hidden': !lightboxVideoControlsVisible }"
-                    :inert="!lightboxVideoControlsVisible" :aria-hidden="lightboxVideoControlsVisible ? null : 'true'"
+                    @focusin="onLightboxVideoControlsFocusIn"
+                    @focusout="onLightboxVideoControlsFocusOut"
                     @pointerenter="onLightboxVideoControlsEnter"
                     @pointerleave="onLightboxVideoControlsLeave"
                     @touchstart.stop @touchend.stop>
@@ -13090,7 +13088,8 @@
 
                 // Check if media should show as image in lightbox
                 const isLightboxImage = (msg) => {
-                    return msg?.media?.type === 'photo' || (msg?.media?.type === 'document' && isImageDocument(msg))
+                    if (!msg) return false
+                    return msg.media?.type === 'photo' || (msg.media?.type === 'document' && isImageDocument(msg))
                 }
 
                 // Check if media should show as video in lightbox. A round video
@@ -13101,13 +13100,16 @@
                 // modal: the overlay is `<img v-if>` / `<video v-else-if>` with no
                 // `v-else`.
                 const isLightboxVideo = (msg) => {
-                    return msg?.media?.type === 'video' || msg?.media?.type === 'animation' || msg?.media?.type === 'video_note'
+                    if (!msg) return false
+                    return msg.media?.type === 'video' || msg.media?.type === 'animation' || msg.media?.type === 'video_note'
                 }
 
                 // ---- Lightbox video player -----------------------------------
                 // `controls` is off in the template; this state drives the
                 // Telegram-style layer. Volume survives moving between clips,
-                // as it does in the official players.
+                // as it does in the official players. `lightboxVideoMuted` is
+                // the user's mute preference for normal clips: a GIF's forced
+                // mute never overwrites it.
                 const lightboxVideo = ref(null)
                 const lightboxVideoStage = ref(null)
                 const lightboxVideoPlaying = ref(false)
@@ -13123,15 +13125,6 @@
                 const lightboxVideoAutoplayBlocked = ref(false)
                 const lightboxVideoFullscreen = ref(false)
                 const lightboxVideoSeekToast = ref(null)
-                // Android PhotoViewer.onDoubleTap zooms to animateTo(3.0f).
-                // The transform lives on the <video> only, so the controls,
-                // caption and arrows keep their own normal, unscaled layout.
-                const lightboxVideoZoom = ref(1)
-                const lightboxVideoZoomOriginX = ref(50)
-                const lightboxVideoZoomOriginY = ref(50)
-                const lightboxVideoPanX = ref(0)
-                const lightboxVideoPanY = ref(0)
-                const lightboxVideoPanning = ref(false)
                 const lightboxVideoSpeedBoost = ref(false)
                 const lightboxVideoMenuOpen = ref(false)
                 const lightboxVideoPlaybackRate = ref(1)
@@ -13144,16 +13137,11 @@
                 )
                 const lightboxVideoInPip = ref(false)
                 const lightboxVideoSeeking = ref(false)
-                // Pictures keep their chrome up until a single tap on the picture
-                // or scrim; Android's PhotoViewer also has no photo auto-hide.
-                const lightboxPhotoControlsVisible = ref(true)
                 let lightboxVideoHideTimer = null
                 let lightboxVideoSeekToastTimer = null
                 let lightboxVideoSeekingTimer = null
                 let lightboxLongPressTimer = null
-                let lightboxVideoPanStart = null
                 let lightboxVideoGestureStart = null
-                let lightboxVideoPinch = null
                 let lightboxVideoPointers = new Map()
                 // Android's GestureDetector waits its 300 ms double-tap
                 // timeout before confirming a single tap, so a second tap on
@@ -13164,9 +13152,6 @@
                 // inside the 100 dp central progress disc, and only while that
                 // disc is visible (paused, ended, first frame, blocked).
                 const LIGHTBOX_CENTRE_TAP_SIZE = 100
-                // Android's PhotoViewer.onDoubleTap zoom step (animateTo(3.0f)),
-                // shared by pictures and videos so a double tap reads the same.
-                const LIGHTBOX_DOUBLE_TAP_ZOOM = 3
                 // Android's speed popup stops plus the "Very slow" preset.
                 const LIGHTBOX_SPEEDS = [0.2, 0.5, 1, 1.5, 2]
                 // Desktop's media-view speed boost and the delay before it holds.
@@ -13180,6 +13165,13 @@
                 // mousemove after a tap, which would otherwise show the bars
                 // before the click and make the click hide them again.
                 let lightboxTapStartedHidden = false
+                // Pointer type of the current tap, so desktop mouse clicks can
+                // keep the native play/pause convention while touch taps follow
+                // Android's bars/centre-disc map.
+                let lightboxTapPointerType = 'mouse'
+                // Keyboard focus keeps the controls up, but a button left focused
+                // by a mouse click must not pin them forever: track the modality.
+                let lightboxVideoKeyboardMode = false
                 // Android's canDoubleTap also refuses a double tap within 500 ms
                 // of the clip being set (lastPhotoSetTime).
                 let lightboxVideoReadyAt = 0
@@ -13200,25 +13192,16 @@
                     const value = Number(rate)
                     return Number.isFinite(value) ? String(value) : '1'
                 }
-                const lightboxVideoCenterHidden = computed(() =>
-                    lightboxVideoPlaying.value || lightboxVideoError.value ||
-                    lightboxVideoLoading.value || !lightboxVideoControlsVisible.value ||
-                    lightboxMedia.value?.media?.type === 'animation'
-                )
-                const lightboxVideoStyle = computed(() => {
-                    const panX = lightboxVideoPanX.value
-                    const panY = lightboxVideoPanY.value
-                    const translate = panX || panY
-                        ? `translate3d(${panX}px, ${panY}px, 0) `
-                        : ''
-                    return {
-                        transform: `${translate}scale(${lightboxVideoZoom.value})`,
-                        transformOrigin: `${lightboxVideoZoomOriginX.value}% ${lightboxVideoZoomOriginY.value}%`,
-                        transition: lightboxVideoPanning.value ? 'none' : null,
-                        cursor: lightboxVideoZoom.value > 1
-                            ? (lightboxVideoPanning.value ? 'grabbing' : 'grab')
-                            : null,
-                    }
+                // A GIF/animation is technically an MP4 here, but Telegram draws
+                // it as an endlessly looping animation without a seek bar, mute
+                // or fullscreen button. Keep that distinction.
+                const isLightboxGif = (msg) => msg?.media?.type === 'animation'
+                const lightboxVideoCenterHidden = computed(() => {
+                    if (lightboxVideoPlaying.value || lightboxVideoError.value || lightboxVideoLoading.value) return true
+                    // GIFs have no player bar; their only centre control is the
+                    // Play button shown when the browser blocks autoplay.
+                    if (isLightboxGif(lightboxMedia.value)) return !lightboxVideoAutoplayBlocked.value
+                    return !lightboxVideoControlsVisible.value
                 })
                 // The button is `inert` while hidden, but a click that starts
                 // playback must not leave keyboard focus on an invisible control.
@@ -13241,11 +13224,6 @@
                     '--played': `${lightboxVideoPlayedPct.value}%`,
                     '--buffered': `${lightboxVideoBufferedPct.value}%`,
                 }))
-
-                // A GIF/animation is technically an MP4 here, but Telegram draws
-                // it as an endlessly looping animation without a seek bar, mute
-                // or fullscreen button. Keep that distinction.
-                const isLightboxGif = (msg) => msg?.media?.type === 'animation'
 
                 // Chrome = the video player bar/control layer. V10 keeps its own
                 // photo chrome, so this only hides the video player's caption.
@@ -22359,34 +22337,46 @@
                         lightboxVideoHideTimer = null
                     }
                 }
+                const lightboxVideoChromeHasFocus = () => {
+                    if (!lightboxVideoKeyboardMode) return false
+                    return !!document.activeElement?.closest?.(
+                        '.lightbox-video-controls, .lightbox-video-menu, .lightbox-video-center, .lightbox-video-stage')
+                }
+                const closeLightboxVideoMenu = () => {
+                    lightboxVideoMenuOpen.value = false
+                    // Removing the menu under the cursor skips pointerleave and
+                    // leaves the hover flag set, which would block auto-hide.
+                    lightboxVideoHovering.value = false
+                }
                 const scheduleLightboxVideoControlsHide = () => {
                     clearLightboxVideoHideTimer()
                     // Android's hideActionBarRunnable also keeps the bars up for
                     // an open menu, a drag, a buffering spinner or PiP. A GIF has
-                    // no player bar at all and never hides itself.
+                    // no player bar at all and never hides itself. Keyboard focus
+                    // inside the controls also keeps them reachable.
                     if (isLightboxGif(lightboxMedia.value)) return
                     if (lightboxVideoPlaying.value && !lightboxVideoHovering.value &&
                         !lightboxVideoError.value && !lightboxVideoMenuOpen.value &&
-                        !lightboxVideoSeeking.value && !lightboxVideoInPip.value) {
+                        !lightboxVideoSeeking.value && !lightboxVideoInPip.value &&
+                        !lightboxVideoChromeHasFocus()) {
                         lightboxVideoHideTimer = setTimeout(() => {
                             if (lightboxVideoPlaying.value && !lightboxVideoHovering.value &&
                                 !lightboxVideoMenuOpen.value && !lightboxVideoSeeking.value &&
-                                !lightboxVideoInPip.value) {
+                                !lightboxVideoInPip.value && !lightboxVideoChromeHasFocus()) {
                                 hideLightboxVideoControls()
                             }
                         }, 3000)
                     }
                 }
                 const hideLightboxVideoControls = () => {
-                    // Never leave keyboard focus on an element that is about to
-                    // become inert: send it back to the stage, where Space and
-                    // the arrow keys still work.
+                    // Move keyboard focus off a control that is about to hide;
+                    // controls stay in the tab order and focus restores them.
                     const active = document.activeElement
                     if (active?.closest?.('.lightbox-video-controls, .lightbox-video-center, .lightbox-video-menu, .lightbox-arrow, .lightbox-caption')) {
                         lightboxVideoStage.value?.focus()
                     }
                     lightboxVideoControlsVisible.value = false
-                    lightboxVideoMenuOpen.value = false
+                    closeLightboxVideoMenu()
                 }
                 const showLightboxVideoControls = () => {
                     lightboxVideoControlsVisible.value = true
@@ -22400,26 +22390,28 @@
                         showLightboxVideoControls()
                     }
                 }
-                const showLightboxPhotoControls = () => {
-                    lightboxPhotoControlsVisible.value = true
+                const onLightboxVideoControlsFocusIn = () => {
+                    showLightboxVideoControls()
+                    clearLightboxVideoHideTimer()
                 }
-                const toggleLightboxPhotoControls = () => {
-                    if (performance.now() < lightboxTapSuppressedUntil) return
-                    lightboxPhotoControlsVisible.value = !lightboxPhotoControlsVisible.value
+                const onLightboxVideoControlsFocusOut = () => {
+                    setTimeout(() => {
+                        if (!lightboxVideoChromeHasFocus()) scheduleLightboxVideoControlsHide()
+                    }, 0)
                 }
                 const onLightboxVideoPointerMove = () => {
                     if (!isLightboxVideo(lightboxMedia.value)) return
+                    lightboxVideoKeyboardMode = false
                     if (!lightboxVideoControlsVisible.value) lightboxVideoControlsVisible.value = true
                     scheduleLightboxVideoControlsHide()
                 }
-                // The stage is hit-test transparent so the side arrows and the
-                // top buttons keep working; a click on the bare scrim therefore
-                // reaches the root. For a video that means "toggle the bars",
-                // for a picture it toggles the picture chrome, leaving the close
-                // button, Esc and a downward swipe as the ways out.
+                // Clicking the dark scrim outside a video closes the lightbox,
+                // as it does for a picture. In fullscreen the stage is the whole
+                // screen, so black-bar clicks reveal the controls instead.
+                // Top buttons and side arrows sit above the stage at z-index 60.
                 const lightboxBackdropClick = (event) => {
                     if (lightboxVideoMenuOpen.value) {
-                        lightboxVideoMenuOpen.value = false
+                        closeLightboxVideoMenu()
                         showLightboxVideoControls()
                         return
                     }
@@ -22427,8 +22419,14 @@
                         closeLightbox()
                         return
                     }
-                    if (event) handleLightboxTap(event, 'backdrop', toggleLightboxVideoControls)
-                    else toggleLightboxVideoControls()
+                    if (document.fullscreenElement === lightboxVideoStage.value) {
+                        // Black-bar clicks in fullscreen reveal the controls and
+                        // never hide them: a mousemove may already have shown them
+                        // just before the click lands.
+                        showLightboxVideoControls()
+                        return
+                    }
+                    closeLightbox()
                 }
                 const onLightboxVideoControlsEnter = () => {
                     lightboxVideoHovering.value = true
@@ -22443,8 +22441,12 @@
                     if (!video) return
                     lightboxVideoCurrent.value = Number.isFinite(video.currentTime) ? video.currentTime : 0
                     lightboxVideoDuration.value = Number.isFinite(video.duration) ? video.duration : 0
-                    lightboxVideoVolume.value = video.volume
-                    lightboxVideoMuted.value = video.muted || video.volume === 0
+                    // A GIF is always forced muted; never read that back into the
+                    // normal-video mute/volume preference.
+                    if (!isLightboxGif(lightboxMedia.value)) {
+                        lightboxVideoVolume.value = video.volume
+                        lightboxVideoMuted.value = video.muted || video.volume === 0
+                    }
                     lightboxVideoPlaying.value = !video.paused && !video.ended
                     try {
                         const ranges = video.buffered
@@ -22464,6 +22466,17 @@
                     lightboxVideoLoop.value = !!loop
                     if (video) video.loop = !!loop
                 }
+                const handleLightboxVideoPlayRejection = (error) => {
+                    // Pausing while play() is pending rejects with AbortError;
+                    // that is deliberate, not a browser autoplay block.
+                    if (error?.name === 'AbortError') {
+                        lightboxVideoLoading.value = false
+                        return
+                    }
+                    lightboxVideoAutoplayBlocked.value = true
+                    lightboxVideoLoading.value = false
+                    showLightboxVideoControls()
+                }
                 const toggleLightboxVideoPlayback = () => {
                     const video = lightboxVideo.value
                     if (!video || lightboxVideoError.value) return
@@ -22472,12 +22485,7 @@
                             video.currentTime = 0
                         }
                         const attempt = video.play()
-                        if (attempt?.catch) {
-                            attempt.catch(() => {
-                                lightboxVideoAutoplayBlocked.value = true
-                                showLightboxVideoControls()
-                            })
-                        }
+                        if (attempt?.catch) attempt.catch(handleLightboxVideoPlayRejection)
                     } else {
                         video.pause()
                     }
@@ -22485,17 +22493,18 @@
                 }
                 const toggleLightboxVideoMenu = () => {
                     if (!isLightboxVideo(lightboxMedia.value) || isLightboxGif(lightboxMedia.value)) return
-                    lightboxVideoMenuOpen.value = !lightboxVideoMenuOpen.value
                     if (lightboxVideoMenuOpen.value) {
+                        closeLightboxVideoMenu()
+                        showLightboxVideoControls()
+                    } else {
+                        lightboxVideoMenuOpen.value = true
                         lightboxVideoControlsVisible.value = true
                         clearLightboxVideoHideTimer()
-                    } else {
-                        showLightboxVideoControls()
                     }
                 }
                 const setLightboxVideoSpeed = (rate) => {
                     applyLightboxVideoSpeed(rate)
-                    lightboxVideoMenuOpen.value = false
+                    closeLightboxVideoMenu()
                     showLightboxVideoControls()
                 }
                 const toggleLightboxVideoLoop = () => {
@@ -22504,7 +22513,7 @@
                     if (isLightboxGif(lightboxMedia.value)) return
                     lightboxVideoLoopExplicit.value = next
                     applyLightboxVideoLoop(next)
-                    lightboxVideoMenuOpen.value = false
+                    closeLightboxVideoMenu()
                     showLightboxVideoControls()
                 }
                 const refreshLightboxVideoPipSupport = () => {
@@ -22535,7 +22544,7 @@
                         // element (DRM, a hidden element, a policy). The button
                         // can stay; the request is simply a no-op.
                     }
-                    lightboxVideoMenuOpen.value = false
+                    closeLightboxVideoMenu()
                     showLightboxVideoControls()
                 }
                 const seekLightboxVideoBy = (delta) => {
@@ -22563,59 +22572,11 @@
                         lightboxVideoSeekToast.value = null
                     }, 700)
                 }
-                const resetLightboxVideoZoom = () => {
-                    lightboxVideoZoom.value = 1
-                    lightboxVideoZoomOriginX.value = 50
-                    lightboxVideoZoomOriginY.value = 50
-                    lightboxVideoPanX.value = 0
-                    lightboxVideoPanY.value = 0
-                    lightboxVideoPanning.value = false
-                }
-                // Android PhotoViewer.onDoubleTap falls through to the photo
-                // zoom branch when the video seek branch did not apply: a
-                // double tap on the middle third (or a short clip, the last
-                // 10 s, hidden bars) zooms to 3x around the tapped point; the
-                // next such double tap returns to 1x. The video keeps playing.
-                const toggleLightboxVideoZoom = (clientX, clientY) => {
-                    if (lightboxVideoZoom.value > 1) {
-                        resetLightboxVideoZoom()
-                        return
-                    }
-                    const video = lightboxVideo.value
-                    const stage = lightboxVideoStage.value
-                    if (!video || !stage) return
-                    // The layout box is centred in the stage. Using offsetWidth
-                    // instead of the transformed getBoundingClientRect keeps a
-                    // tap made during the reset animation from picking up the
-                    // shrinking scale and shifting the new zoom origin.
-                    const width = video.offsetWidth
-                    const height = video.offsetHeight
-                    const stageRect = stage.getBoundingClientRect()
-                    const left = stageRect.left + (stageRect.width - width) / 2
-                    const top = stageRect.top + (stageRect.height - height) / 2
-                    if (width > 0) {
-                        const pct = ((clientX - left) / width) * 100
-                        lightboxVideoZoomOriginX.value = Math.max(0, Math.min(100, pct))
-                    }
-                    if (height > 0) {
-                        const pct = ((clientY - top) / height) * 100
-                        lightboxVideoZoomOriginY.value = Math.max(0, Math.min(100, pct))
-                    }
-                    lightboxVideoZoom.value = LIGHTBOX_DOUBLE_TAP_ZOOM
-                }
                 const clearLightboxLongPress = () => {
                     if (lightboxLongPressTimer) {
                         clearTimeout(lightboxLongPressTimer)
                         lightboxLongPressTimer = null
                     }
-                }
-                const clampLightboxVideoPan = () => {
-                    const video = lightboxVideo.value
-                    const spare = Math.max(0, lightboxVideoZoom.value - 1)
-                    const maxX = video ? (spare * video.clientWidth) / 2 : 0
-                    const maxY = video ? (spare * video.clientHeight) / 2 : 0
-                    lightboxVideoPanX.value = Math.max(-maxX, Math.min(maxX, lightboxVideoPanX.value)) || 0
-                    lightboxVideoPanY.value = Math.max(-maxY, Math.min(maxY, lightboxVideoPanY.value)) || 0
                 }
                 const beginLightboxVideoSpeedBoost = () => {
                     lightboxLongPressTimer = null
@@ -22643,38 +22604,23 @@
                         lightboxTapDown = null
                     }
                 }
-                // One pointer pans a zoomed clip; two pointers pinch it. The
-                // long press is the Desktop 2x hold, not Android's rewind.
+                // The long press is Desktop's temporary 2x hold, not Android's
+                // rewind. Video zoom/pan is intentionally not offered.
                 const onLightboxVideoGestureDown = (event) => {
                     if (!isLightboxVideo(lightboxMedia.value)) return
                     if (event.pointerType === 'mouse' && event.button !== 0) return
                     lightboxVideoPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
                     try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch (e) {}
-                    if (lightboxVideoPointers.size === 2) {
+                    if (lightboxVideoPointers.size > 1) {
                         clearLightboxLongPress()
                         endLightboxVideoSpeedBoost()
-                        const [a, b] = [...lightboxVideoPointers.values()]
-                        const video = lightboxVideo.value
-                        const rect = video?.getBoundingClientRect()
-                        const centerX = rect && rect.width > 0 ? ((a.x + b.x) / 2 - rect.left) / rect.width * 100 : 50
-                        const centerY = rect && rect.height > 0 ? ((a.y + b.y) / 2 - rect.top) / rect.height * 100 : 50
-                        lightboxVideoPinch = {
-                            distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
-                            zoom: lightboxVideoZoom.value,
-                            centerX: Math.max(0, Math.min(100, centerX)),
-                            centerY: Math.max(0, Math.min(100, centerY)),
-                        }
-                        lightboxVideoPanStart = null
-                        lightboxVideoPanning.value = false
+                        lightboxVideoGestureStart = null
                         lightboxTapSuppressedUntil = performance.now() + 250
+                        cancelLightboxTap()
+                        lightboxTapDown = null
                         return
                     }
-                    if (lightboxVideoPointers.size > 1) return
-                    const tap = { x: event.clientX, y: event.clientY }
-                    lightboxVideoGestureStart = tap
-                    lightboxVideoPanStart = lightboxVideoZoom.value > 1
-                        ? { ...tap, panX: lightboxVideoPanX.value, panY: lightboxVideoPanY.value, moved: false }
-                        : null
+                    lightboxVideoGestureStart = { x: event.clientX, y: event.clientY }
                     if (lightboxVideoPlaying.value && !isLightboxGif(lightboxMedia.value)) {
                         lightboxLongPressTimer = setTimeout(beginLightboxVideoSpeedBoost, LIGHTBOX_SPEED_BOOST_MS)
                     }
@@ -22682,63 +22628,40 @@
                 const onLightboxVideoGestureMove = (event) => {
                     if (!lightboxVideoPointers.has(event.pointerId)) return
                     lightboxVideoPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
-                    const gestureMoved = lightboxVideoGestureStart &&
-                        Math.hypot(event.clientX - lightboxVideoGestureStart.x, event.clientY - lightboxVideoGestureStart.y) > 12
-                    if (lightboxLongPressTimer && gestureMoved) {
-                        clearLightboxLongPress()
-                    }
-                    if (gestureMoved && lightboxVideoZoom.value <= 1 && !lightboxVideoPanStart) {
-                        // A one-finger drag on an unzoomed clip is neither a tap
-                        // nor a long press; do not let the synthetic click pause it.
-                        lightboxTapSuppressedUntil = performance.now() + 250
-                        cancelLightboxTap()
-                        lightboxTapDown = null
-                    }
-                    if (lightboxVideoPointers.size === 2 && lightboxVideoPinch) {
-                        const [a, b] = [...lightboxVideoPointers.values()]
-                        const distance = Math.hypot(a.x - b.x, a.y - b.y)
-                        if (lightboxVideoPinch.distance > 0) {
-                            lightboxVideoZoom.value = Math.max(1, Math.min(3,
-                                lightboxVideoPinch.zoom * distance / lightboxVideoPinch.distance))
-                            lightboxVideoZoomOriginX.value = lightboxVideoPinch.centerX
-                            lightboxVideoZoomOriginY.value = lightboxVideoPinch.centerY
-                        }
-                        lightboxVideoPanning.value = true
-                        lightboxTapSuppressedUntil = performance.now() + 250
-                        clampLightboxVideoPan()
-                        return
-                    }
-                    if (lightboxVideoPanStart && lightboxVideoZoom.value > 1) {
-                        const dx = event.clientX - lightboxVideoPanStart.x
-                        const dy = event.clientY - lightboxVideoPanStart.y
-                        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
-                            lightboxVideoPanning.value = true
-                            lightboxVideoPanStart.moved = true
-                            clearLightboxLongPress()
-                            lightboxTapSuppressedUntil = performance.now() + 250
-                            lightboxVideoPanX.value = lightboxVideoPanStart.panX + dx
-                            lightboxVideoPanY.value = lightboxVideoPanStart.panY + dy
-                            clampLightboxVideoPan()
-                            if (event.cancelable) event.preventDefault()
-                        }
-                    }
+                    if (!lightboxVideoGestureStart) return
+                    const gestureMoved = Math.hypot(event.clientX - lightboxVideoGestureStart.x,
+                        event.clientY - lightboxVideoGestureStart.y) > 12
+                    if (!gestureMoved) return
+                    clearLightboxLongPress()
+                    // A drag is neither a tap nor a long press; do not let the
+                    // synthetic click pause or toggle the clip when it stops.
+                    lightboxTapSuppressedUntil = performance.now() + 250
+                    cancelLightboxTap()
+                    lightboxTapDown = null
                 }
                 const onLightboxVideoGestureUp = (event) => {
                     lightboxVideoPointers.delete(event.pointerId)
                     try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch (e) {}
-                    if (lightboxVideoPointers.size < 2) {
-                        if (lightboxVideoPinch && lightboxVideoZoom.value <= 1.02) resetLightboxVideoZoom()
-                        lightboxVideoPinch = null
+                    if (lightboxVideoPointers.size > 0) {
+                        clearLightboxLongPress()
+                        return
                     }
-                    if (lightboxVideoPointers.size > 0) return
                     lightboxVideoGestureStart = null
                     clearLightboxLongPress()
                     endLightboxVideoSpeedBoost()
-                    if (lightboxVideoPanStart?.moved) {
-                        lightboxTapSuppressedUntil = performance.now() + 250
-                    }
-                    lightboxVideoPanStart = null
-                    lightboxVideoPanning.value = false
+                }
+                const onLightboxVideoPointerLost = (event) => {
+                    lightboxVideoPointers.delete(event.pointerId)
+                    clearLightboxLongPress()
+                    if (lightboxVideoPointers.size > 0) return
+                    lightboxVideoGestureStart = null
+                    endLightboxVideoSpeedBoost()
+                }
+                const onLightboxVideoWindowBlur = () => {
+                    lightboxVideoPointers.clear()
+                    lightboxVideoGestureStart = null
+                    clearLightboxLongPress()
+                    endLightboxVideoSpeedBoost()
                 }
                 const onLightboxVideoGestureLeave = (event) => {
                     if (event.pointerType === 'mouse' && !event.buttons) {
@@ -22756,38 +22679,47 @@
                 // Android PhotoViewer.canDoubleTapSeekVideo + onDoubleTap:
                 // only clips longer than 15 s; left third = -10 s; right third
                 // = +10 s; a forward seek only while more than 10 s remain; a
-                // backward seek that would pass the first second is refused
-                // without falling through to zoom (the official branch returns
-                // true after consuming that tap). The tap zones are thirds of
-                // the viewer width, not thirds of the letterboxed clip, and
-                // only visible controls can seek. `zoom` is the official fall
-                // through for the middle third / guards / hidden bars.
-                const seekLightboxVideoOnDoubleTap = (clientX) => {
+                // backward seek that would pass the first second is consumed
+                // without seeking. The tap zones are thirds of the viewer width,
+                // not thirds of the letterboxed clip, and only visible controls
+                // can seek. Other double taps are consumed without zooming:
+                // video zoom/pan was deliberately removed.
+                const lightboxDoubleTapSeekDirection = (clientX) => {
                     const video = lightboxVideo.value
                     const width = lightboxDialog.value?.clientWidth || window.innerWidth || 0
-                    if (!video || !width || lightboxVideoError.value) return 'ignore'
-                    if (!lightboxVideoControlsVisible.value) return 'zoom'
-                    if (performance.now() - lightboxVideoReadyAt < 500) return 'ignore'
+                    if (!video || !width || lightboxVideoError.value) return null
+                    if (!lightboxVideoControlsVisible.value) return null
+                    if (performance.now() - lightboxVideoReadyAt < 500) return null
                     const duration = Number.isFinite(video.duration) ? video.duration : 0
                     const current = Number.isFinite(video.currentTime) ? video.currentTime : 0
-                    if (duration <= 15 || current > duration + 0.001) return 'zoom'
+                    if (duration <= 15 || current > duration + 0.001) return null
                     const third = Math.floor(width / 3)
                     const forward = clientX >= third * 2
                     const backward = clientX < third
-                    if (!forward && !backward) return 'zoom'
-                    if (forward && duration - current <= 10) return 'zoom'
-                    if (!forward && current < 1) return 'ignore'
+                    if (!forward && !backward) return null
+                    if (forward && duration - current <= 10) return null
+                    if (!forward && current < 1) return null
+                    return forward ? 'forward' : 'backward'
+                }
+                const seekLightboxVideoOnDoubleTap = (clientX) => {
+                    const direction = lightboxDoubleTapSeekDirection(clientX)
+                    const video = lightboxVideo.value
+                    if (!direction || !video) return
+                    const duration = Number.isFinite(video.duration) ? video.duration : 0
+                    const current = Number.isFinite(video.currentTime) ? video.currentTime : 0
+                    const forward = direction === 'forward'
                     video.currentTime = Math.max(0, Math.min(duration, current + (forward ? 10 : -10)))
                     syncLightboxVideoState()
                     showLightboxVideoSeekToast(forward)
-                    return 'seek'
                 }
                 const ignoreLightboxTapTarget = (target) => !!target?.closest?.(
                     '.lightbox-video-controls, .lightbox-video-center, .lightbox-video-error, .lightbox-video-seek-toast, .lightbox-video-menu, .lightbox-caption, .lightbox-control, .lightbox-arrow, button, a, input, textarea, select')
                 const onLightboxTapPointerDown = (event) => {
                     lightboxTapDown = null
                     if (!isLightboxVideo(lightboxMedia.value)) return
+                    lightboxVideoKeyboardMode = false
                     if (event.button > 0) return
+                    lightboxTapPointerType = event.pointerType || 'mouse'
                     if (ignoreLightboxTapTarget(event.target)) {
                         cancelLightboxTap()
                         return
@@ -22825,13 +22757,15 @@
                         now - previous.t <= LIGHTBOX_DOUBLE_TAP_MS &&
                         Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= LIGHTBOX_DOUBLE_TAP_SLOP) {
                         cancelLightboxTap()
-                        const seek = seekLightboxVideoOnDoubleTap(previous.x)
+                        seekLightboxVideoOnDoubleTap(previous.x)
                         event.preventDefault?.()
-                        if (seek === 'seek' || seek === 'ignore') return
-                        // Android's onDoubleTap reached the zoom branch: middle
-                        // third, a clip <= 15 s, hidden controls or the last
-                        // 10 s. The pending single tap must not fire either.
-                        toggleLightboxVideoZoom(previous.x, previous.y)
+                        return
+                    }
+                    const desktopClick = lightboxTapPointerType !== 'touch' && lightboxTapPointerType !== 'pen'
+                    if (desktopClick && surface === 'video' && !lightboxDoubleTapSeekDirection(event.clientX)) {
+                        // Desktop mouse click-to-pause should not wait for a second
+                        // tap unless this position could actually double-tap seek.
+                        singleAction?.()
                         return
                     }
                     if (lightboxTapTimer) clearTimeout(lightboxTapTimer)
@@ -22842,11 +22776,12 @@
                         singleAction?.()
                     }, LIGHTBOX_DOUBLE_TAP_MS)
                 }
-                // Android PhotoViewer.onSingleTapConfirmed: a tap inside the
-                // central 100 dp progress disc toggles play/pause, but only
+                // Android PhotoViewer.onSingleTapConfirmed: a touch tap inside
+                // the central 100 dp progress disc toggles play/pause, but only
                 // while the disc is drawn (paused, ended, first frame or
-                // blocked). Every other single tap toggles the bars, including
-                // while a clip is playing; it never pauses a playing clip.
+                // blocked). Every other touch tap toggles the bars. Desktop
+                // mouse clicks keep the native convention and pause/resume a
+                // clip anywhere on the video.
                 const lightboxVideoCentreTap = (event) => {
                     if (!event || lightboxVideoCenterHidden.value) return false
                     const stage = lightboxVideoStage.value
@@ -22860,20 +22795,30 @@
                 }
                 const onLightboxVideoClick = (event) => {
                     handleLightboxTap(event, 'video', () => {
-                        // A tap that started with the bars down always brings
-                        // them back, even if the browser's synthetic hover
-                        // already revealed them before the click.
-                        if (lightboxTapStartedHidden) {
-                            showLightboxVideoControls()
-                            return
-                        }
                         if (lightboxVideoMenuOpen.value) {
-                            lightboxVideoMenuOpen.value = false
+                            closeLightboxVideoMenu()
                             showLightboxVideoControls()
                             return
                         }
                         if (isLightboxGif(lightboxMedia.value)) {
-                            toggleLightboxVideoControls()
+                            // GIFs have no player bar; the only video action is
+                            // starting a loop when autoplay was blocked.
+                            if (lightboxVideoAutoplayBlocked.value) toggleLightboxVideoPlayback()
+                            else toggleLightboxVideoControls()
+                            return
+                        }
+                        const desktopClick = lightboxTapPointerType !== 'touch' && lightboxTapPointerType !== 'pen'
+                        if (desktopClick) {
+                            // Native <video> on desktop pauses/resumes on a click
+                            // anywhere on the clip, not only the centre disc.
+                            toggleLightboxVideoPlayback()
+                            return
+                        }
+                        // A touch tap that started with the bars down always
+                        // brings them back, even if the browser's synthetic
+                        // hover already revealed them before the click.
+                        if (lightboxTapStartedHidden) {
+                            showLightboxVideoControls()
                             return
                         }
                         if (lightboxVideoCentreTap(event)) {
@@ -22924,18 +22869,21 @@
                 const onLightboxVideoLoadedMetadata = () => {
                     const video = lightboxVideo.value
                     if (!video) return
+                    const gif = isLightboxGif(lightboxMedia.value)
                     video.volume = lightboxVideoVolume.value
-                    video.muted = isLightboxGif(lightboxMedia.value) || lightboxVideoMuted.value
+                    video.muted = gif || lightboxVideoMuted.value
                     applyLightboxVideoSpeed(lightboxVideoPlaybackRate.value)
                     const duration = Number.isFinite(video.duration) ? video.duration : 0
-                    const loop = isLightboxGif(lightboxMedia.value)
+                    const loop = gif
                         ? true
-                        : (lightboxVideoLoopExplicit.value === null ? duration <= 30 : !!lightboxVideoLoopExplicit.value)
+                        : (lightboxVideoLoopExplicit.value === null
+                            ? duration > 0 && duration <= 30
+                            : !!lightboxVideoLoopExplicit.value)
                     applyLightboxVideoLoop(loop)
                     lightboxVideoLoading.value = false
                     refreshLightboxVideoPipSupport()
                     syncLightboxVideoState()
-                    if (isLightboxGif(lightboxMedia.value)) showLightboxVideoControls()
+                    if (gif) showLightboxVideoControls()
                     if (document.fullscreenElement === lightboxVideoStage.value) {
                         void lockFullscreenOrientation()
                     }
@@ -22979,12 +22927,7 @@
                     lightboxVideoLoading.value = true
                     video.load()
                     const attempt = video.play()
-                    if (attempt?.catch) {
-                        attempt.catch(() => {
-                            lightboxVideoAutoplayBlocked.value = true
-                            lightboxVideoLoading.value = false
-                        })
-                    }
+                    if (attempt?.catch) attempt.catch(handleLightboxVideoPlayRejection)
                     showLightboxVideoControls()
                 }
                 // Official Web A requests fullscreen on the <video> element, so Chrome
@@ -23085,6 +23028,7 @@
                     endLightboxVideoSpeedBoost()
                     lightboxTapDown = null
                     lightboxTapSuppressedUntil = 0
+                    lightboxVideoKeyboardMode = false
                     lightboxVideoReadyAt = performance.now()
                     clearLightboxVideoHideTimer()
                     if (lightboxVideoSeekingTimer) {
@@ -23092,11 +23036,8 @@
                         lightboxVideoSeekingTimer = null
                     }
                     lightboxVideoPointers.clear()
-                    lightboxVideoPinch = null
-                    lightboxVideoPanStart = null
                     lightboxVideoGestureStart = null
-                    lightboxVideoPanning.value = false
-                    lightboxVideoMenuOpen.value = false
+                    closeLightboxVideoMenu()
                     lightboxVideoSeeking.value = false
                     lightboxVideoLoopExplicit.value = null
                     lightboxVideoLoop.value = false
@@ -23113,8 +23054,6 @@
                     lightboxVideoAutoplayBlocked.value = false
                     lightboxVideoFullscreen.value = false
                     lightboxVideoInPip.value = false
-                    lightboxPhotoControlsVisible.value = true
-                    resetLightboxVideoZoom()
                 }
                 const stopLightboxVideoPlayback = (preservePlaybackRate = false) => {
                     clearLightboxVideoHideTimer()
@@ -23149,6 +23088,7 @@
                         document.addEventListener('keydown', handleLightboxKeydown)
                         document.addEventListener('fullscreenchange', onLightboxFullscreenChange)
                         document.addEventListener('webkitfullscreenchange', onLightboxFullscreenChange)
+                        window.addEventListener('blur', onLightboxVideoWindowBlur)
                     }
                     lightboxOpen.value = true
                     // A video takes focus itself: with Close focused, Space would
@@ -23171,6 +23111,7 @@
                     document.removeEventListener('keydown', handleLightboxKeydown)
                     document.removeEventListener('fullscreenchange', onLightboxFullscreenChange)
                     document.removeEventListener('webkitfullscreenchange', onLightboxFullscreenChange)
+                    window.removeEventListener('blur', onLightboxVideoWindowBlur)
                     const trigger = lightboxTrigger
                     lightboxTrigger = null
                     if (restoreFocus) nextTick(() => { if (trigger?.isConnected) trigger.focus() })
@@ -23234,8 +23175,8 @@
                 const lightboxCount = computed(() => Math.max(lightboxTotal.value, lightboxList.value.length || mediaMessages.value.length))
 
                 // ---- Media viewer zoom -----------------------------------------
-                // Pictures zoom, pan and pinch. Videos keep their native controls,
-                // which already offer playback speed.
+                // Pictures zoom, pan and pinch. Video zoom/pan is intentionally
+                // not offered; playback choices live in the custom player bar.
                 const lightboxImage = ref(null)
                 const lightboxZoom = ref(1)
                 const lightboxPanX = ref(0)
@@ -23359,12 +23300,13 @@
                     if (!video) return
                     lightboxVideoLoading.value = true
                     lightboxVideoControlsVisible.value = true
-                    lightboxPhotoControlsVisible.value = true
                     refreshLightboxVideoPipSupport()
                     if (isLightboxGif(lightboxMedia.value)) {
                         video.muted = true
                         video.loop = true
                     } else {
+                        video.volume = lightboxVideoVolume.value
+                        video.muted = lightboxVideoMuted.value
                         video.playbackRate = lightboxVideoPlaybackRate.value
                     }
                     lightboxVideoStage.value?.focus()
@@ -23372,12 +23314,7 @@
                     // needed when prev/next swaps the src. A blocked promise
                     // leaves the big play button up with a one-line hint.
                     const attempt = video.play()
-                    if (attempt?.catch) {
-                        attempt.catch(() => {
-                            lightboxVideoAutoplayBlocked.value = true
-                            lightboxVideoLoading.value = false
-                        })
-                    }
+                    if (attempt?.catch) attempt.catch(handleLightboxVideoPlayRejection)
                 })
                 // Back to the message, in the chat around it: from the gallery through
                 // its own jump, and out of the pinned-only view or an in-chat search
@@ -23432,9 +23369,9 @@
                 }
 
                 // A horizontal swipe of 50px or more moves to the next or previous
-                // item; a mostly vertical one is left alone for photos. Videos
-                // additionally use the official drag map: pan at 3x, down-drag
-                // closes, and a large horizontal drag still switches media at 3x.
+                // item; a mostly vertical one is left alone for photos. Videos also
+                // close on a downward swipe and have no zoom/pan, so a horizontal
+                // drag always switches media.
                 let lightboxTouchX = null
                 let lightboxTouchY = null
                 const lightboxTouchStart = (event) => {
@@ -23468,18 +23405,7 @@
                     lightboxTouchX = null
                     lightboxTouchY = null
                     if (isLightboxVideo(lightboxMedia.value)) {
-                        const zoomedVideo = lightboxVideoZoom.value > 1
                         const height = lightboxDialog.value?.clientHeight || window.innerHeight || 0
-                        const width = lightboxDialog.value?.clientWidth || window.innerWidth || 0
-                        if (zoomedVideo) {
-                            if (Math.abs(dx) > Math.max(120, width * 0.35) && Math.abs(dx) > Math.abs(dy) * 1.5) {
-                                lightboxTapSuppressedUntil = performance.now() + 400
-                                cancelLightboxTap()
-                                if (dx < 0) lightboxNext()
-                                else lightboxPrev()
-                            }
-                            return
-                        }
                         if (dy > Math.max(80, height / 6) && dy > Math.abs(dx) * 1.5) {
                             lightboxTapSuppressedUntil = performance.now() + 400
                             cancelLightboxTap()
@@ -23507,14 +23433,23 @@
                     else lightboxPrev()
                 }
 
+                // Text fields and selects own their keys; range inputs (the seek
+                // and volume sliders) must not trap the player shortcuts after a
+                // click leaves focus on them.
+                const lightboxKeyTargetOwnsKeys = (target) => {
+                    if (!target?.closest) return false
+                    if (target.closest('input[type="range"]')) return false
+                    return !!target.closest('input, textarea, select, [contenteditable="true"]')
+                }
                 const handleLightboxKeydown = (e) => {
                     if (!lightboxOpen.value) return
+                    if (isLightboxVideo(lightboxMedia.value)) lightboxVideoKeyboardMode = true
                     if (e.key === 'Escape') {
                         // Esc closes the menu, then leaves fullscreen, and only a
                         // second press closes the viewer, as in the official clients.
                         if (lightboxVideoMenuOpen.value) {
                             e.preventDefault()
-                            lightboxVideoMenuOpen.value = false
+                            closeLightboxVideoMenu()
                             showLightboxVideoControls()
                         } else if (document.fullscreenElement) {
                             e.preventDefault()
@@ -23529,9 +23464,7 @@
                         return
                     }
                     const target = e.target instanceof HTMLElement ? e.target : null
-                    // A focused search box, caption edit or seek slider owns its
-                    // keys. The lightbox is modal, so this is belt and braces.
-                    if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+                    if (lightboxKeyTargetOwnsKeys(target)) return
                     // An open menu owns the keys: only Escape (above) and Tab
                     // should leave it; the player shortcuts wait until it closes.
                     if (lightboxVideoMenuOpen.value) return
@@ -26678,11 +26611,8 @@
                     lightboxVideoAutoplayBlocked,
                     lightboxVideoFullscreen,
                     lightboxVideoSeekToast,
-                    lightboxVideoStyle,
-                    lightboxVideoZoom,
                     lightboxVideoCenterHidden,
                     lightboxVideoSeekStyle,
-                    lightboxPhotoControlsVisible,
                     lightboxChromeHidden,
                     lightboxVideoMenuOpen,
                     lightboxVideoPlaybackRate,
@@ -26722,7 +26652,10 @@
                     onLightboxVideoGestureDown,
                     onLightboxVideoGestureMove,
                     onLightboxVideoGestureUp,
+                    onLightboxVideoPointerLost,
                     onLightboxVideoGestureLeave,
+                    onLightboxVideoControlsFocusIn,
+                    onLightboxVideoControlsFocusOut,
                     onLightboxVideoEnterPip,
                     onLightboxVideoLeavePip,
                     onLightboxVideoControlsEnter,

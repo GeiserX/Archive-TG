@@ -42,6 +42,7 @@ const lightboxTotal = ref(0);
 const mediaMessages = ref([]);
 const showLightbox = () => { lightboxOpen.value = true; };
 const resetLightboxZoom = () => {};
+const stopLightboxVideoPlayback = () => {};
 let JUMPS = 0;
 const jumpToMessage = () => { JUMPS += 1; };
 const t = (key, params = {}) => key.replace(/\{(\w+)\}/g, (_, name) => String(params[name]));

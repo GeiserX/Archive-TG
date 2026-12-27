@@ -166,12 +166,17 @@ def test_lightbox_video_plays_inline_on_a_phone() -> None:
 
     The first Back then only leaves fullscreen, which still feels like the
     player swallowing the gesture; inline playback keeps the lightbox as the
-    view whose Back closes it.
+    view whose Back closes it. The custom player keeps autoplay and playsinline
+    on the <video> itself while drawing its own controls instead of the native
+    `controls` attribute.
     """
     html = INDEX_HTML.read_text(encoding="utf-8")
     video = html[html.index("<!-- Video -->") :]
     video = video[: video.index("<!-- Media Info -->")]
-    assert "controls autoplay playsinline" in video
+    tag = video[video.index("<video") :]
+    tag = tag[: tag.index(">") + 1]
+    assert "autoplay" in tag and "playsinline" in tag
+    assert " controls" not in tag
     # Every other <video> in the template uses the standard attribute alone.
     assert "webkit-playsinline" not in html
 
