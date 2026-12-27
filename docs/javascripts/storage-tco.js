@@ -9,6 +9,7 @@
   };
 
   var SIZE_PRESETS = [50, 250, 500, 2000];
+  var mountCounter = 0;
 
   function formatStorage(gb) {
     if (!Number.isFinite(gb) || gb <= 0) return "0 GB";
@@ -89,15 +90,18 @@
       };
     }
     return {
-      tier: "Archiver VPS (~$5/mo × 60 mo)",
+      tier: "Archiver VPS — compute only (~$5/mo × 60 mo)",
       total: 300,
-      note: "24/7 compute host; pair with pCloud or Unraid for multi-TB cold storage",
+      computeOnly: true,
+      note: "24/7 compute host only (excludes bulk storage); pair with pCloud or Unraid for multi-TB cold storage",
     };
   }
 
   function mountCalculator(root) {
     if (!root || root.dataset.tcoCalcInit === "1") return;
     root.dataset.tcoCalcInit = "1";
+
+    var idPrefix = "tco-" + (++mountCounter) + "-";
 
     var defaultSize = parseFloat(root.getAttribute("data-default-size")) || 250;
     var growthAttr = parseFloat(root.getAttribute("data-default-growth"));
@@ -112,7 +116,7 @@
       '<div class="tco-calc">',
       '  <div class="tco-calc__inputs">',
       '    <div class="tco-calc__field">',
-      '      <label class="tco-calc__label" for="tco-size-num">Current archive size (GB)</label>',
+      '      <label class="tco-calc__label" for="' + idPrefix + 'size-num">Current archive size (GB)</label>',
       '      <div class="tco-calc__presets" role="group" aria-label="Archive size presets">',
       SIZE_PRESETS.map(function (gb) {
         var active = gb === state.sizeGb ? " tco-calc__preset--active" : "";
@@ -121,53 +125,53 @@
       }).join(""),
       "      </div>",
       '      <div class="tco-calc__slider-row">',
-      '        <input id="tco-size-range" class="tco-calc__range" type="range" min="10" max="4000" step="10" value="' + state.sizeGb + '" aria-label="Current archive size slider">',
-      '        <input id="tco-size-num" class="tco-calc__number" type="number" min="1" max="50000" step="10" value="' + state.sizeGb + '">',
+      '        <input id="' + idPrefix + 'size-range" class="tco-calc__range" type="range" min="10" max="4000" step="10" value="' + state.sizeGb + '" aria-label="Current archive size slider">',
+      '        <input id="' + idPrefix + 'size-num" class="tco-calc__number" type="number" min="1" max="50000" step="10" value="' + state.sizeGb + '">',
       '        <span class="tco-calc__unit">GB</span>',
       "      </div>",
       "    </div>",
       '    <div class="tco-calc__field">',
-      '      <label class="tco-calc__label" for="tco-growth-num">Annual growth (GB / year)</label>',
+      '      <label class="tco-calc__label" for="' + idPrefix + 'growth-num">Annual growth (GB / year)</label>',
       '      <div class="tco-calc__slider-row">',
-      '        <input id="tco-growth-range" class="tco-calc__range" type="range" min="0" max="1000" step="10" value="' + state.growthGb + '" aria-label="Annual growth slider">',
-      '        <input id="tco-growth-num" class="tco-calc__number" type="number" min="0" max="10000" step="10" value="' + state.growthGb + '">',
+      '        <input id="' + idPrefix + 'growth-range" class="tco-calc__range" type="range" min="0" max="1000" step="10" value="' + state.growthGb + '" aria-label="Annual growth slider">',
+      '        <input id="' + idPrefix + 'growth-num" class="tco-calc__number" type="number" min="0" max="10000" step="10" value="' + state.growthGb + '">',
       '        <span class="tco-calc__unit">GB/yr</span>',
       "      </div>",
       "    </div>",
       "  </div>",
       '  <div class="tco-calc__summary" aria-live="polite">',
-      '    <span>5-year archive size: <strong id="tco-5yr-total">—</strong></span>',
-      '    <span class="tco-calc__summary-sub">Recommended capacity (+20% snapshot headroom): <strong id="tco-5yr-headroom">—</strong></span>',
+      '    <span>5-year archive size: <strong id="' + idPrefix + '5yr-total">—</strong></span>',
+      '    <span class="tco-calc__summary-sub">Recommended capacity (+20% snapshot headroom): <strong id="' + idPrefix + '5yr-headroom">—</strong></span>',
       "  </div>",
       '  <div class="tco-calc__cards" aria-live="polite">',
-      '    <div class="tco-calc__card" id="tco-card-pcloud">',
+      '    <div class="tco-calc__card" id="' + idPrefix + 'card-pcloud">',
       '      <div class="tco-calc__card-head">',
       '        <a class="tco-calc__provider" href="' + LINKS.pcloud + '" target="_blank" rel="noopener noreferrer" data-ref-provider="pcloud">pCloud</a>',
-      '        <span class="tco-calc__badge" id="tco-badge-pcloud">Off-site cloud</span>',
+      '        <span class="tco-calc__badge" id="' + idPrefix + 'badge-pcloud">Off-site cloud</span>',
       "      </div>",
-      '      <strong class="tco-calc__price" id="tco-price-pcloud">—</strong>',
-      '      <span class="tco-calc__tier" id="tco-tier-pcloud">—</span>',
-      '      <p class="tco-calc__note" id="tco-note-pcloud">—</p>',
+      '      <strong class="tco-calc__price" id="' + idPrefix + 'price-pcloud">—</strong>',
+      '      <span class="tco-calc__tier" id="' + idPrefix + 'tier-pcloud">—</span>',
+      '      <p class="tco-calc__note" id="' + idPrefix + 'note-pcloud">—</p>',
       '      <a class="md-button tco-calc__btn" href="' + LINKS.pcloud + '" target="_blank" rel="noopener noreferrer" data-ref-provider="pcloud">View pCloud Lifetime plans</a>',
       "    </div>",
-      '    <div class="tco-calc__card" id="tco-card-unraid">',
+      '    <div class="tco-calc__card" id="' + idPrefix + 'card-unraid">',
       '      <div class="tco-calc__card-head">',
       '        <a class="tco-calc__provider" href="' + LINKS.unraid + '" target="_blank" rel="noopener noreferrer" data-ref-provider="unraid">Unraid</a>',
-      '        <span class="tco-calc__badge" id="tco-badge-unraid">Home NAS</span>',
+      '        <span class="tco-calc__badge" id="' + idPrefix + 'badge-unraid">Home NAS</span>',
       "      </div>",
-      '      <strong class="tco-calc__price" id="tco-price-unraid">—</strong>',
-      '      <span class="tco-calc__tier" id="tco-tier-unraid">—</span>',
-      '      <p class="tco-calc__note" id="tco-note-unraid">—</p>',
+      '      <strong class="tco-calc__price" id="' + idPrefix + 'price-unraid">—</strong>',
+      '      <span class="tco-calc__tier" id="' + idPrefix + 'tier-unraid">—</span>',
+      '      <p class="tco-calc__note" id="' + idPrefix + 'note-unraid">—</p>',
       '      <a class="md-button tco-calc__btn" href="' + LINKS.unraid + '" target="_blank" rel="noopener noreferrer" data-ref-provider="unraid">View Unraid pricing</a>',
       "    </div>",
-      '    <div class="tco-calc__card" id="tco-card-vps">',
+      '    <div class="tco-calc__card" id="' + idPrefix + 'card-vps">',
       '      <div class="tco-calc__card-head">',
       '        <span class="tco-calc__provider">24/7 Archiver VPS</span>',
       '        <span class="tco-calc__badge">Always-on</span>',
       "      </div>",
-      '      <strong class="tco-calc__price" id="tco-price-vps">—</strong>',
-      '      <span class="tco-calc__tier" id="tco-tier-vps">—</span>',
-      '      <p class="tco-calc__note" id="tco-note-vps">—</p>',
+      '      <strong class="tco-calc__price" id="' + idPrefix + 'price-vps">—</strong>',
+      '      <span class="tco-calc__tier" id="' + idPrefix + 'tier-vps">—</span>',
+      '      <p class="tco-calc__note" id="' + idPrefix + 'note-vps">—</p>',
       '      <p class="tco-calc__vps-links">',
       '        <a href="' + LINKS.hostinger + '" target="_blank" rel="noopener noreferrer" data-ref-provider="hostinger"><strong>Hostinger VPS</strong></a> (<strong>up to 20% off</strong> first 12+ month plan, new customers) &middot; ',
       '        <a href="' + LINKS.webdock + '" target="_blank" rel="noopener noreferrer" data-ref-provider="webdock"><strong>Webdock</strong></a> (EU Linux VPS)',
@@ -177,31 +181,31 @@
       "</div>",
     ].join("\n");
 
-    var sizeRange = root.querySelector("#tco-size-range");
-    var sizeNum = root.querySelector("#tco-size-num");
-    var growthRange = root.querySelector("#tco-growth-range");
-    var growthNum = root.querySelector("#tco-growth-num");
+    var sizeRange = root.querySelector("#" + idPrefix + "size-range");
+    var sizeNum = root.querySelector("#" + idPrefix + "size-num");
+    var growthRange = root.querySelector("#" + idPrefix + "growth-range");
+    var growthNum = root.querySelector("#" + idPrefix + "growth-num");
     var presetBtns = root.querySelectorAll(".tco-calc__preset");
 
-    var total5El = root.querySelector("#tco-5yr-total");
-    var headroomEl = root.querySelector("#tco-5yr-headroom");
+    var total5El = root.querySelector("#" + idPrefix + "5yr-total");
+    var headroomEl = root.querySelector("#" + idPrefix + "5yr-headroom");
 
-    var cardPcloud = root.querySelector("#tco-card-pcloud");
-    var cardUnraid = root.querySelector("#tco-card-unraid");
-    var badgePcloud = root.querySelector("#tco-badge-pcloud");
-    var badgeUnraid = root.querySelector("#tco-badge-unraid");
+    var cardPcloud = root.querySelector("#" + idPrefix + "card-pcloud");
+    var cardUnraid = root.querySelector("#" + idPrefix + "card-unraid");
+    var badgePcloud = root.querySelector("#" + idPrefix + "badge-pcloud");
+    var badgeUnraid = root.querySelector("#" + idPrefix + "badge-unraid");
 
-    var pricePcloud = root.querySelector("#tco-price-pcloud");
-    var tierPcloud = root.querySelector("#tco-tier-pcloud");
-    var notePcloud = root.querySelector("#tco-note-pcloud");
+    var pricePcloud = root.querySelector("#" + idPrefix + "price-pcloud");
+    var tierPcloud = root.querySelector("#" + idPrefix + "tier-pcloud");
+    var notePcloud = root.querySelector("#" + idPrefix + "note-pcloud");
 
-    var priceUnraid = root.querySelector("#tco-price-unraid");
-    var tierUnraid = root.querySelector("#tco-tier-unraid");
-    var noteUnraid = root.querySelector("#tco-note-unraid");
+    var priceUnraid = root.querySelector("#" + idPrefix + "price-unraid");
+    var tierUnraid = root.querySelector("#" + idPrefix + "tier-unraid");
+    var noteUnraid = root.querySelector("#" + idPrefix + "note-unraid");
 
-    var priceVps = root.querySelector("#tco-price-vps");
-    var tierVps = root.querySelector("#tco-tier-vps");
-    var noteVps = root.querySelector("#tco-note-vps");
+    var priceVps = root.querySelector("#" + idPrefix + "price-vps");
+    var tierVps = root.querySelector("#" + idPrefix + "tier-vps");
+    var noteVps = root.querySelector("#" + idPrefix + "note-vps");
 
     function updatePresets() {
       presetBtns.forEach(function (btn) {
@@ -233,7 +237,7 @@
       tierUnraid.textContent = un.tier + " (~$" + (un.total / 60).toFixed(2) + "/mo eff.)";
       noteUnraid.textContent = un.note;
 
-      priceVps.textContent = formatUsd(vps.total) + " / 5 yr";
+      priceVps.textContent = formatUsd(vps.total) + " / 5 yr" + (vps.computeOnly ? " (compute only)" : "");
       tierVps.textContent = vps.tier;
       noteVps.textContent = vps.note;
 
