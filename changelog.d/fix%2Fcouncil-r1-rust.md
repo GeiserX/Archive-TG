@@ -1,0 +1,5 @@
+- `archive-tg merge` now copies every per-account record: chats whose history was cleared on Telegram, edits and long texts that wait for another request, and reactions that wait to be stored. Before, a merge left them behind. With `DELETION_MODE=hard`, a later check could then remove messages from a cleared chat that the archive keeps on purpose.
+- A caption that an edit removes during a backup stays removed. Before, the backup could put the older caption back. The older caption is kept in the message's edit history.
+- `MEDIA_OPEN_CMD` and `MEDIA_OPEN_PATH_CMD` no longer receive the transcription API key, account phone numbers or Telegram API ids in their environment.
+- The viewer's login limit now remembers at most 10,000 addresses, so failed logins from many addresses cannot fill its memory.
+- The viewer serves a chat's current avatar without reading its avatar history. A slow media folder no longer holds up other requests.
