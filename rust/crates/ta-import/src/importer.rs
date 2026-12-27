@@ -44,12 +44,18 @@ impl Default for Options {
     }
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Summary {
     pub chats_imported: usize,
     pub chats_skipped: usize,
     pub total_messages: usize,
     pub total_media: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub total_refused: usize,
     pub details: Vec<ChatSummary>,
     /// Problems the caller must show, such as a missing HTML page.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -65,6 +71,8 @@ pub struct ChatSummary {
     pub max_message_id: i64,
     pub skipped_messages: usize,
     pub skipped_media: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refused_messages: usize,
 }
 
 /// 10.x keeps its import progress apart from 9.x's `import_progress` key,
@@ -359,6 +367,13 @@ impl<S: Storage> Run<'_, S> {
         if !self.options.dry_run && !batch.is_empty() {
             refused = self.db.upsert_messages(chat.key, batch)?;
             chat.stats.messages -= refused.len();
+            chat.stats.refused_messages += refused.len();
+            for &id in &refused {
+                if id > 0 {
+                    chat.first_rejected =
+                        Some(chat.first_rejected.map_or(id, |first| first.min(id)));
+                }
+            }
         }
         for (position, pending) in chat.media.drain(..) {
             // As in 9.x, the file of a refused message stays out with it.
@@ -442,21 +457,37 @@ impl<S: Storage> Run<'_, S> {
         }
         if !chat.media_only {
             self.summary.chats_imported += 1;
-            ta_say::say!(
-                Info,
-                "telegram_import",
-                "{} {} messages and {} media files",
-                if self.options.dry_run {
-                    "Would import"
-                } else {
-                    "Imported"
-                },
-                stats.messages,
-                stats.media
-            );
+            if stats.refused_messages > 0 {
+                self.summary.warnings.push(format!(
+                    "Chat {}: {} message(s) were refused by the database and left out; backup position was not advanced past them (a resumed run skips this chat; re-run with --merge to retry them)",
+                    chat.key.chat_id, stats.refused_messages
+                ));
+                ta_say::say!(
+                    Warn,
+                    "telegram_import",
+                    "Imported {} messages and {} media files ({} message(s) refused by the database; backup position left unchanged)",
+                    stats.messages,
+                    stats.media,
+                    stats.refused_messages
+                );
+            } else {
+                ta_say::say!(
+                    Info,
+                    "telegram_import",
+                    "{} {} messages and {} media files",
+                    if self.options.dry_run {
+                        "Would import"
+                    } else {
+                        "Imported"
+                    },
+                    stats.messages,
+                    stats.media
+                );
+            }
         }
         self.summary.total_messages += stats.messages;
         self.summary.total_media += stats.media;
+        self.summary.total_refused += stats.refused_messages;
         self.summary.details.push(stats);
         Ok(())
     }
