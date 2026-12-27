@@ -67,6 +67,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `GROUPS_EXCLUDE_CHAT_IDS` | empty | backup | list, `_FILE` | <span id="groups_exclude_chat_ids"></span>Exclude list for groups and supergroups. |
 | `GROUPS_INCLUDE_CHAT_IDS` | empty | backup | list, `_FILE` | <span id="groups_include_chat_ids"></span>Allow-list for groups and supergroups. |
 | `GROUPS_INCLUDE_FOLDER_IDS` | empty | backup | list, `_FILE` | <span id="groups_include_folder_ids"></span>Folder-based allow-list for groups. |
+| `HEALTHCHECK_REQUIRE_AUTH` | `false` | backup |  | <span id="healthcheck_require_auth"></span>Fail check-health if any account has lost its Telegram login or the scheduler has no recent login report. Leave this off if failed checks restart the container. |
 | `HEALTHCHECK_URL` | `http://127.0.0.1:8000/api/health` | viewer |  | <span id="healthcheck_url"></span>URL the viewer health check requests. |
 | `HEARTBEAT_FILE` | `/tmp/telegram-archive.heartbeat` | backup |  | <span id="heartbeat_file"></span>File the schedule command rewrites every 30 seconds. The backup health check reads it. |
 | `HEARTBEAT_MAX_AGE_SECONDS` | `180` | backup |  | <span id="heartbeat_max_age_seconds"></span>Oldest heartbeat the backup health check accepts. |

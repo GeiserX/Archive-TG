@@ -4,6 +4,7 @@
 ta-backup/src/bin/rust-replay.rs eprintln!("{err}")
 ta-cli/src/export.rs .write_all(&err)
 ta-cli/src/lib.rs err!("Created a new, empty archive at {location}.")
+ta-cli/src/lib.rs err!("Invalid HEALTHCHECK_REQUIRE_AUTH.")
 ta-cli/src/lib.rs err!("Invalid HEARTBEAT_MAX_AGE_SECONDS.")
 ta-cli/src/lib.rs err!("usage: archive-tg check-health")
 ta-cli/src/lib.rs err!("warning: Cannot record the backup database identity for the viewer.")

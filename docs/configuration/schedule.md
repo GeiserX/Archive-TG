@@ -13,6 +13,13 @@ The backup service saves new messages as they arrive through the [real-time list
 
 The `schedule` command opens one shared Telegram connection per account and keeps it open. It starts the [real-time listener](listener.md), which is on by default (`ENABLE_LISTENER`). It runs one backup straight away, then waits for the next [`SCHEDULE`](#when-backups-run) tick. Every 30 seconds it writes the heartbeat file the Docker health check reads. If a listener dies, the scheduler restarts it after 5 seconds. SIGTERM and SIGINT cancel the running backup, stop the listeners and close the Telegram connections.
 
+By default, `archive-tg check-health` checks only the heartbeat. Set `HEALTHCHECK_REQUIRE_AUTH=true` to check logins too.
+Every 30 seconds the scheduler writes a summary beside the heartbeat, at `HEARTBEAT_FILE` with `.auth` appended.
+The summary contains no account details. The check fails if the summary is missing or stale, or if any account has lost its login.
+A successful login or backup clears that account’s failure. Network errors do not count as lost logins.
+
+Leave this option off if your monitor restarts unhealthy containers. A restart cannot restore a Telegram login.
+
 ### The backup command
 
 The `backup` command runs one backup over every account and exits. It runs no gap-fill, starts no listener and writes no heartbeat. For multi-account backups, Python reports failure if all accounts fail. Rust reports a failure if any account cannot resume or its backup fails. Check each account’s result.

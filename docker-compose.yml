@@ -114,6 +114,7 @@ services:
       CHANNELS_EXCLUDE_CHAT_IDS: ${CHANNELS_EXCLUDE_CHAT_IDS:-}
       # EXCLUDE_DELETE_EXISTING and the other names that are not here come from
       # .env or telegram.env. A value in your shell cannot turn deletion on.
+      HEALTHCHECK_REQUIRE_AUTH: ${HEALTHCHECK_REQUIRE_AUTH:-false}
       ENABLE_LISTENER: ${ENABLE_LISTENER:-true}
       DELETION_MODE: ${DELETION_MODE:-soft}
       EVENT_WEBHOOK_ENABLED: ${EVENT_WEBHOOK_ENABLED:-false}

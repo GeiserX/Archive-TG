@@ -286,7 +286,8 @@ fn dotenv_value(rhs: &str) -> Option<(String, &str)> {
     None
 }
 
-pub(crate) fn boolean(key: &str, raw: &str, default: bool) -> Result<bool> {
+/// Parse a boolean setting, using the default for an empty value.
+pub fn boolean(key: &str, raw: &str, default: bool) -> Result<bool> {
     if raw.is_empty() {
         return Ok(default);
     }

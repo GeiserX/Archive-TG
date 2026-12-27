@@ -1679,3 +1679,19 @@ fn runtime_readers_get_the_same_numbers_as_the_typed_config() {
     );
     assert_eq!(crate::parse_backoff_seconds("1__0"), None);
 }
+
+#[test]
+fn the_probe_reads_the_auth_switch_without_opening_credential_files() {
+    let vars = [
+        ("HEALTHCHECK_REQUIRE_AUTH".into(), "yes".into()),
+        ("TELEGRAM_API_HASH_FILE".into(), "/missing".into()),
+    ];
+    let probe = Loaded::heartbeat_from(vars.into(), None, true).unwrap();
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe["HEALTHCHECK_REQUIRE_AUTH"], "yes");
+    assert!(
+        read(Role::Backup, &[("HEALTHCHECK_REQUIRE_AUTH", "typo")])
+            .config()
+            .is_none()
+    );
+}

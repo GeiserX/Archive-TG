@@ -476,7 +476,12 @@ impl Loaded {
         if let Some(error) = report.errors.into_iter().next() {
             return Err(error);
         }
-        input.retain(|k, _| matches!(k.as_str(), "HEARTBEAT_FILE" | "HEARTBEAT_MAX_AGE_SECONDS"));
+        input.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "HEARTBEAT_FILE" | "HEARTBEAT_MAX_AGE_SECONDS" | "HEALTHCHECK_REQUIRE_AUTH"
+            )
+        });
         Ok(input)
     }
 

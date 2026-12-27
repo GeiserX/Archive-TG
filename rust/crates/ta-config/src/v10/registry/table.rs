@@ -337,6 +337,12 @@ pub(super) static SETTINGS: &[Setting] = &[
     .backup(),
     row("HASH_ALGORITHM", None, "Never implemented.").unused(),
     row(
+        "HEALTHCHECK_REQUIRE_AUTH",
+        Some("false"),
+        "Fail check-health if any account has lost its Telegram login or the scheduler has no recent login report. Leave this off if failed checks restart the container.",
+    )
+    .backup(),
+    row(
         "HEALTHCHECK_URL",
         Some("http://127.0.0.1:8000/api/health"),
         "URL the viewer health check requests.",

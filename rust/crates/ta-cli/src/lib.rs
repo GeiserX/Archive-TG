@@ -21,7 +21,7 @@ use ta_command::{
 };
 use ta_schedule::{
     runtime::{DEFAULT_HEARTBEAT_FILE, write_heartbeat},
-    status::heartbeat_file_fresh,
+    status::{auth_file_healthy, heartbeat_file_fresh},
 };
 
 /// Set by the first Ctrl+C.
@@ -305,11 +305,11 @@ fn migrate_heartbeat(path: String) -> impl FnMut() + Send + 'static {
 }
 
 // Liveness must work even when the archive or configuration is unavailable.
-// Like the container probe, use only process settings and the file's mtime.
+// Read only the heartbeat and, on request, its login report.
 fn check_health(env: &Environment, args: &[OsString]) -> u8 {
     if matches!(args, [opt] if opt == "-h" || opt == "--help") {
         return ta_say::status(ta_say::out!(
-            "usage: archive-tg check-health\nCheck the scheduler heartbeat file."
+            "usage: archive-tg check-health\nCheck the scheduler heartbeat. Set HEALTHCHECK_REQUIRE_AUTH=true to check Telegram logins too."
         ));
     }
     if !args.is_empty() {
@@ -325,7 +325,17 @@ fn check_health(env: &Environment, args: &[OsString]) -> u8 {
         ta_say::err!("Invalid HEARTBEAT_MAX_AGE_SECONDS.");
         return 1;
     };
-    u8::from(!heartbeat_file_fresh(heartbeat(env), Utc::now(), age))
+    let key = "HEALTHCHECK_REQUIRE_AUTH";
+    let Ok(require_auth) = ta_config::boolean(key, env.get(key).unwrap_or_default(), false) else {
+        ta_say::err!("Invalid HEALTHCHECK_REQUIRE_AUTH.");
+        return 1;
+    };
+    let now = Utc::now();
+    let path = heartbeat(env);
+    u8::from(
+        !heartbeat_file_fresh(path, now, age)
+            || (require_auth && !auth_file_healthy(path, now, age)),
+    )
 }
 
 /// Recognize a legacy command after the same leading options in both

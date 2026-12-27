@@ -44,6 +44,8 @@ pub(super) type Outcome = Result<(), Failure>;
 /// synchronous, so the watchdog never waits on a sweep to see a dead listener.
 pub(super) struct Slot<C> {
     pub(super) client: AsyncMutex<Option<Arc<C>>>,
+    /// Only a confirmed login failure sets this. A network error leaves it alone.
+    pub(super) signed_out: Arc<AtomicBool>,
     state: Mutex<State>,
 }
 
@@ -51,6 +53,7 @@ impl<C> Default for Slot<C> {
     fn default() -> Self {
         Self {
             client: AsyncMutex::new(None),
+            signed_out: Arc::default(),
             state: Mutex::new(State::default()),
         }
     }

@@ -212,6 +212,11 @@ impl Report {
                 continue;
             }
             match name.as_str() {
+                "HEALTHCHECK_REQUIRE_AUTH" => {
+                    if let Err(e) = boolean(name, value, false) {
+                        self.errors.push(e.to_string());
+                    }
+                }
                 "LOG_FORMAT" if !matches!(low.as_str(), "text" | "json") => {
                     self.errors.push("LOG_FORMAT must be text or json.".into());
                 }
