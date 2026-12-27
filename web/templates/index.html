@@ -10543,21 +10543,31 @@
                                     :placeholder="adminEditingId ? t('New password (empty keeps it)') : t('Password')" :aria-label="t('Password')"
                                     class="admin-field" />
                             </div>
+                            <!-- "All chats" is the null grant, like "All accounts" below;
+                                 any selection, an empty one too, is the explicit list. -->
                             <h4 class="tg-section-title">{{ t('Allowed chats') }}</h4>
+                            <label class="admin-check-row">
+                                <input type="checkbox" v-model="adminViewerAllChats" class="admin-checkbox" />
+                                <span class="flex-1">{{ t('All chats') }}</span>
+                            </label>
                             <div class="admin-checklist" role="group" :aria-label="t('Allowed chats')">
                                 <div class="admin-checklist-head">
                                     <input v-model="adminChatFilter" type="search" :placeholder="t('Filter chats')" :aria-label="t('Filter chats')"
                                         @keydown.enter.prevent class="admin-field w-full h-10 text-base md:text-[15px]" />
-                                    <span class="shrink-0 text-[13px] text-tg-muted tabular-nums">{{ t('{current} of {total} selected', { current: formatCount(adminViewerForm.allowed_chat_refs.length), total: formatCount(adminChats.length) }) }}</span>
+                                    <span v-if="!adminViewerAllChats" class="shrink-0 text-[13px] text-tg-muted tabular-nums">{{ t('{current} of {total} selected', { current: formatCount(adminViewerForm.allowed_chat_refs.length), total: formatCount(adminChats.length) }) }}</span>
                                 </div>
-                                <label v-for="chat in adminFilteredChats" :key="chat.ref" class="admin-check-row">
-                                    <input type="checkbox" :value="chat.ref" v-model="adminViewerForm.allowed_chat_refs" class="admin-checkbox" />
+                                <label v-for="chat in adminFilteredChats" :key="chat.ref" class="admin-check-row"
+                                    :class="{ 'opacity-50': adminViewerAllChats }">
+                                    <input type="checkbox" :value="chat.ref" v-model="adminViewerForm.allowed_chat_refs"
+                                        :disabled="adminViewerAllChats" class="admin-checkbox" />
                                     <span class="admin-chat-disc avatar-initials" :style="{ background: getChatAvatarFill(chat) }" aria-hidden="true"><img v-if="chatAvatarByRef.get(chat.ref)" :src="chatAvatarByRef.get(chat.ref)" alt="" loading="lazy"><template v-else>{{ getInitials(chat) }}</template></span>
                                     <span class="min-w-0 flex-1 truncate" dir="auto">{{ chat.title || chat.id }}</span>
                                     <span v-if="multiAccount" class="account-tag" :style="accountTagStyle(chat.account_id)">{{ accountLabel(chat.account_id) }}</span>
                                 </label>
                             </div>
-                            <p class="tg-note">{{ t('None selected: every chat.') }}</p>
+                            <p v-if="!adminViewerAllChats && !adminViewerForm.allowed_chat_refs.length" class="tg-note !text-tg-warning-fg">
+                                {{ t('No chats selected: this viewer will see no chats.') }}
+                            </p>
                             <!-- Account grant. "All accounts" is the null grant, which is
                                  what an unrestricted viewer carries; any selection is the
                                  explicit id list. Generated from /api/accounts, so it grows
@@ -24018,6 +24028,8 @@
                 // (unrestricted), unchecked sends the id list — and an unchecked box
                 // with nothing selected sends [], which denies every chat.
                 const adminViewerAllAccounts = ref(true)
+                // The chat grant has the same three states.
+                const adminViewerAllChats = ref(true)
                 const emptyViewerForm = () => ({
                     username: '', password: '', allowed_chat_refs: [], allowed_accounts: [],
                     is_active: true, no_download: false
@@ -24297,7 +24309,7 @@
                         // null = unrestricted, a list = exactly those. An empty list is
                         // sent as an empty list on purpose: it is a real grant meaning
                         // "nothing", not an unset field.
-                        allowed_chat_refs: (chatRefs && chatRefs.length > 0) ? chatRefs : null,
+                        allowed_chat_refs: adminViewerAllChats.value ? null : chatRefs,
                         allowed_accounts: adminViewerAllAccounts.value ? null : [...accounts].sort((a, b) => a - b),
                         is_active: adminViewerForm.value.is_active ? 1 : 0,
                         no_download: adminViewerForm.value.no_download ? 1 : 0
@@ -24328,6 +24340,7 @@
                         }
                         adminViewerForm.value = emptyViewerForm()
                         adminViewerAllAccounts.value = true
+                        adminViewerAllChats.value = true
                         adminEditingId.value = null
                         adminFormOpen.value = false
                         await loadAdminViewers()
@@ -24339,14 +24352,15 @@
                     adminViewerForm.value = {
                         username: viewer.username,
                         password: '',
-                        allowed_chat_refs: viewer.allowed_chat_refs ? [...viewer.allowed_chat_refs] : [],
                         // null is the unrestricted grant; [] is the enforced empty one,
                         // and the two must not collapse into the same form state.
+                        allowed_chat_refs: viewer.allowed_chat_refs ? [...viewer.allowed_chat_refs] : [],
                         allowed_accounts: viewer.allowed_accounts ? [...viewer.allowed_accounts] : [],
                         is_active: !!viewer.is_active,
                         no_download: !!viewer.no_download
                     }
                     adminViewerAllAccounts.value = viewer.allowed_accounts == null
+                    adminViewerAllChats.value = viewer.allowed_chat_refs == null
                     adminError.value = ''
                     adminFormOpen.value = true
                 }
@@ -24371,6 +24385,7 @@
                     adminEditingId.value = null
                     adminViewerForm.value = emptyViewerForm()
                     adminViewerAllAccounts.value = true
+                    adminViewerAllChats.value = true
                     adminError.value = ''
                 }
 
@@ -25112,6 +25127,7 @@
                     adminAuditCapped,
                     adminViewerForm,
                     adminViewerAllAccounts,
+                    adminViewerAllChats,
                     adminEditingId,
                     adminError,
                     adminActiveTab,
