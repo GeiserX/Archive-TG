@@ -1688,3 +1688,40 @@ fn refused_message_holds_backup_position_and_is_reported_in_summary() {
     );
     assert!(summary.warnings.is_empty());
 }
+
+/// Ending the chat adds the refusal, and the page warnings must not replace it.
+#[test]
+fn an_html_import_reports_refused_messages_beside_missing_pages() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let page = r#"<div class="page_header"><div class="text bold">Chat</div></div>
+        <div class="message default clearfix" id="message1"><div class="body">
+        <div class="pull_right date details" title="01.01.2026 10:00:00 UTC+00:00">10:00</div>
+        <div class="from_name">Sender A</div><div class="text">one</div></div></div>"#;
+    fs::write(root.join("messages.html"), page).unwrap();
+    fs::write(
+        root.join("messages3.html"),
+        page.replace("message1", "message9"),
+    )
+    .unwrap();
+    let mut store = RefusingStore {
+        db: MemoryStore::default(),
+        refuse_ids: [9].into(),
+    };
+    let options = Options {
+        chat_id_override: Some(4),
+        ..Options::default()
+    };
+    let summary = import(&mut store, root, &root.join("media"), &options).unwrap();
+    assert_eq!(summary.total_refused, 1);
+    let warnings = &summary.warnings;
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("messages2.html is missing"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[1].contains("1 message(s) were refused"),
+        "{warnings:?}"
+    );
+}

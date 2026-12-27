@@ -264,6 +264,16 @@ fn atomic<T>(
 /// put a file in its place. Opening a link follows it, creates a missing target
 /// and refuses a folder. A name in `/dev` can lead to a regular file and still
 /// is no name to replace.
+fn takes_bytes(path: &Path) -> bool {
+    #[cfg(windows)]
+    if is_windows_device(path) {
+        return true;
+    }
+    path.is_symlink()
+        || fs::metadata(path)
+            .is_ok_and(|m| !m.is_dir() && (!m.is_file() || path.starts_with("/dev")))
+}
+
 /// Windows device namespace (`\\.\...`) and reserved DOS device names
 /// (`NUL`, `CON`, `PRN`, `AUX`, `COM1`..`COM9`, `LPT1`..`LPT9`, with optional
 /// extension or trailing dots/spaces). Verbatim `\\?\` paths opt out of DOS
@@ -309,16 +319,6 @@ fn is_windows_device(path: &Path) -> bool {
             | "LPT8"
             | "LPT9"
     )
-}
-
-fn takes_bytes(path: &Path) -> bool {
-    #[cfg(windows)]
-    if is_windows_device(path) {
-        return true;
-    }
-    path.is_symlink()
-        || fs::metadata(path)
-            .is_ok_and(|m| !m.is_dir() && (!m.is_file() || path.starts_with("/dev")))
 }
 
 /// Writes to the first and fails once the second does: nobody waits for the

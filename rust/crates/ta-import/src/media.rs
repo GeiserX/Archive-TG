@@ -382,7 +382,7 @@ impl Pending {
         if unclaimed && interrupted_copy(&mut input, root, &self.row) {
             (self.row.file_name, self.row.file_path) = self.recovered(key);
         }
-        let created = match copy_media(&mut input, root, &dir, &self.row) {
+        let created = match copy_media(&mut input, root, &dir, &self.row, &STOPPING) {
             Ok(created) => {
                 // Only now: a staged file with an old date looks abandoned.
                 if let (Some(file), Ok(date)) = (&created, metadata.modified()) {
@@ -391,6 +391,7 @@ impl Pending {
                 created
             }
             Err(e) => {
+                check_stop()?;
                 broken(&e);
                 return Ok(Outcome::Retry);
             }
@@ -488,6 +489,18 @@ pub fn request_stop() {
     STOPPING.store(true, Ordering::Relaxed);
 }
 
+/// An error once [`request_stop`] was called. The import ends there, so it
+/// marks no chat as finished and counts no attachment as unreadable.
+pub(crate) fn check_stop() -> io::Result<()> {
+    if STOPPING.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "import interrupted",
+        ));
+    }
+    Ok(())
+}
+
 fn copy_interruptible(
     input: &mut impl Read,
     output: &mut impl io::Write,
@@ -560,7 +573,13 @@ pub(crate) fn collect_stale_copies(root: &Path) {
 // Publish only complete files. A crash between publication and the row
 // upsert leaves an intact file that can be verified on the next replay.
 // Return an open handle only for a new link, never for verified reuse.
-fn copy_media(input: &mut File, root: &Path, dir: &Path, row: &Media) -> io::Result<Option<File>> {
+fn copy_media(
+    input: &mut File,
+    root: &Path,
+    dir: &Path,
+    row: &Media,
+    stop: &AtomicBool,
+) -> io::Result<Option<File>> {
     fs::create_dir_all(dir)?;
     if dir.is_symlink() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -580,7 +599,7 @@ fn copy_media(input: &mut File, root: &Path, dir: &Path, row: &Media) -> io::Res
         .tempfile_in(root)?;
     // Where locking is unavailable, collection also refuses to unlink.
     let _ = tmp.as_file().try_lock();
-    if copy_interruptible(input, &mut tmp, &STOPPING)? != row.file_size {
+    if copy_interruptible(input, &mut tmp, stop)? != row.file_size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     tmp.as_file().sync_all()?;
@@ -761,9 +780,10 @@ mod tests {
             content_hash: None,
         };
 
-        STOPPING.store(true, Ordering::Relaxed);
-        let err = copy_media(&mut input, root, &chat_dir, &row).unwrap_err();
-        STOPPING.store(false, Ordering::Relaxed);
+        // Not the flag of the process: other tests here copy files too.
+        let stop = AtomicBool::new(true);
+        let err = copy_media(&mut input, root, &chat_dir, &row, &stop).unwrap_err();
+        stop.store(false, Ordering::Relaxed);
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
 
         // Only the peer's locked .part file remains; this process's .part was unlinked.
@@ -778,7 +798,7 @@ mod tests {
 
         // A second copy completes cleanly and still leaves the peer's locked .part file.
         assert!(
-            copy_media(&mut input, root, &chat_dir, &row)
+            copy_media(&mut input, root, &chat_dir, &row, &stop)
                 .unwrap()
                 .is_some()
         );

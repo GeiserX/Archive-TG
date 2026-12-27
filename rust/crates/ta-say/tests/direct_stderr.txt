@@ -58,7 +58,7 @@ ta-export/src/cli.rs writeln!(stderr, "Export refused: more than one chat holds 
 ta-export/src/cli.rs writeln!(stderr, "Export refused: {e}")
 ta-export/src/cli.rs writeln!(stderr, "Exported to {}", path.display())
 ta-export/src/cli.rs writeln!(stderr, "Exported {count} messages to {}", output.display())
-ta-export/src/cli.rs writeln!(stderr, "File size: {:.2} KB", output.metadata()?.len() as f64 / 1024.)
+ta-export/src/cli.rs writeln!(stderr, "File size: {:.2} KB", meta.len() as f64 / 1024.)
 ta-export/src/cli.rs writeln!(stderr, "Starting export...")
 ta-export/src/cli.rs writeln!(stderr, "{exists}")
 ta-export/src/cli.rs writeln!(stderr, "{exists}")

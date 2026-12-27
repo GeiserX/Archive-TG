@@ -361,6 +361,7 @@ impl<S: Storage> Run<'_, S> {
     }
 
     fn flush(&mut self, chat: &mut Chat) -> Result<()> {
+        crate::media::check_stop()?;
         let batch = std::mem::take(&mut chat.messages);
         let full = batch.len() >= self.options.batch_size.max(1);
         let mut refused = vec![];
@@ -685,7 +686,8 @@ fn import_html(
     }
     meta.name = Some(parser.title.unwrap_or_else(|| UNKNOWN.into()));
     run.end(chat, meta)?;
-    run.summary.warnings = warnings;
+    // Before the ones that ending the chat added.
+    run.summary.warnings.splice(..0, warnings);
     Ok(run.summary)
 }
 
