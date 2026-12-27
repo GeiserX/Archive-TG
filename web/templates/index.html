@@ -18732,8 +18732,6 @@
                         // The hit is beyond the pages worth walking in one step: load
                         // its window and land instantly, without a visible sweep.
                         await loadMessagesAroundDate(hit.id, hit.date, current, true)
-                        if (!current()) return
-                        await scrollToMessage(hit.id, true)
                         return
                     }
                     await scrollToMessage(hit.id)

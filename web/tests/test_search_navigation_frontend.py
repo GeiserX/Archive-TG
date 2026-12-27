@@ -431,7 +431,7 @@ const waitForNewerIdle = async () => {};
 const contexts = [];
 const scrolls = [];
 const loadMessagesAroundDate = (id, date, ...rest) => loadMessagesAroundId(id, ...rest);
-const loadMessagesAroundId = async id => { contexts.push(id); };
+const loadMessagesAroundId = async (id, current, instant) => { contexts.push(id); await scrollToMessage(id, instant); };
 const scrollToMessage = async (id, instant) => { scrolls.push([id, instant]); };
 """
         + _nav_functions(html)
@@ -1939,7 +1939,7 @@ const fetch = async url => ({
 (async () => {
     if (alreadyLoaded) messages.value = [{ id: 15 }];
     await goToSearchResult(0);
-    assert.deepEqual(opened, alreadyLoaded ? [15] : [15, 15]);
+    assert.deepEqual(opened, [15]);
     assert.equal(messageHighlight.value.messageId, null, 'text marks still cover the timeline');
     assert.equal(transcriptSearchHit(messages.value[0]), true);
     assert.equal(transcriptSearchHit({ id: 27 }), false);
