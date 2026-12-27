@@ -76,15 +76,31 @@ pub(super) async fn publish(
     // SQLite holds BEGIN IMMEDIATE. On PostgreSQL backup's foreign key
     // takes a key-share lock on this message when inserting its media.
     // Wait for that writer, then recheck in a fresh READ COMMITTED query.
-    if let Tx::Pg(t) = tx {
+    let present = if let Tx::Pg(t) = tx {
         sqlx::query(
             "SELECT id FROM messages WHERE account_id=$1 AND chat_id=$2 AND id=$3 FOR UPDATE",
         )
         .bind(account)
         .bind(key.chat_id)
         .bind(row.message_id)
-        .fetch_one(&mut **t)
-        .await?;
+        .fetch_optional(&mut **t)
+        .await?
+        .is_some()
+    } else {
+        let (found,): (bool,) = rows!(
+            tx,
+            fetch_one,
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE account_id=$1 AND chat_id=$2 AND id=$3)",
+            account,
+            key.chat_id,
+            row.message_id
+        );
+        found
+    };
+    // The message was deleted while its attachment waited. Do not leave this
+    // to the foreign key: an archive can have those switched off.
+    if !present {
+        return Ok(false);
     }
     let (occupied,): (bool,) = rows!(
         tx,

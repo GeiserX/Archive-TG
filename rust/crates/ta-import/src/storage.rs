@@ -147,7 +147,8 @@ pub trait Storage {
     /// Upsert by (account, opaque media id), retaining unrelated columns.
     fn upsert_media(&mut self, key: ChatKey, row: Media) -> Result<()>;
     /// Publish a copied attachment only if no other ID owns this message.
-    /// Serialize the check and write with backup. False means backup won.
+    /// Serialize the check and write with backup. False means backup won, or
+    /// the message is gone.
     /// [`Error::RefusedMedia`](crate::Error::RefusedMedia), here and in the two
     /// methods below, means the database refused the row and wrote nothing.
     fn publish_media(&mut self, key: ChatKey, row: Media) -> Result<bool>;

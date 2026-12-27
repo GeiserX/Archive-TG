@@ -14,9 +14,11 @@ use grammers_mtproto::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    future::poll_fn,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
@@ -138,19 +140,7 @@ impl Bridge {
             resolve: Box::new(resolve),
             failure: failure.clone(),
         });
-        let task = tokio::spawn(async move {
-            let mut streams = JoinSet::new();
-            loop {
-                tokio::select! {
-                    result = listener.accept(), if streams.len() < 32 => {
-                        let Ok((socket, _)) = result else { break };
-                        let adapter = adapter.clone();
-                        streams.spawn(async move { let _ = adapter.serve(socket).await; });
-                    }
-                    _ = streams.join_next(), if !streams.is_empty() => {}
-                }
-            }
-        });
+        let task = tokio::spawn(serve_all(adapter, move |cx| listener.poll_accept(cx)));
         Ok(Self {
             url,
             task,
@@ -161,6 +151,32 @@ impl Bridge {
 
     pub(crate) fn failure(&self) -> Option<String> {
         self.failure.lock().ok()?.clone()
+    }
+}
+
+/// How long the accept loop waits after an error. An error such as "too many
+/// open files" comes back at once until something else closes a file.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+
+/// Serve each accepted connection in its own task, until the caller aborts.
+/// An accept error is about one connection or a full file table. Nothing
+/// rebuilds this adapter, so ending here would cut the account off for good.
+async fn serve_all(
+    adapter: Arc<Adapter>,
+    mut accept: impl FnMut(&mut Context<'_>) -> Poll<io::Result<(TcpStream, SocketAddr)>>,
+) {
+    let mut streams = JoinSet::new();
+    loop {
+        tokio::select! {
+            result = poll_fn(&mut accept), if streams.len() < 32 => match result {
+                Ok((socket, _)) => {
+                    let adapter = adapter.clone();
+                    streams.spawn(async move { let _ = adapter.serve(socket).await; });
+                }
+                Err(_) => tokio::time::sleep(ACCEPT_PAUSE).await,
+            },
+            _ = streams.join_next(), if !streams.is_empty() => {}
+        }
     }
 }
 

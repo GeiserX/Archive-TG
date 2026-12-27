@@ -21,8 +21,8 @@ def test_readme_links_use_docs_site_not_relative_docs_paths():
 def test_readme_and_upgrading_link_the_last_9x_files():
     for path in (README, UPGRADING_DOC):
         text = path.read_text(encoding="utf-8")
-        assert "blob/v9.16.2/README.md" in text, f"{path.name} missing v9.16.2 README link"
-        assert "blob/v9.16.2/docker-compose.yml" in text, f"{path.name} missing v9.16.2 docker-compose.yml link"
+        assert "blob/v9.16.3/README.md" in text, f"{path.name} missing v9.16.3 README link"
+        assert "blob/v9.16.3/docker-compose.yml" in text, f"{path.name} missing v9.16.3 docker-compose.yml link"
 
 
 def test_docker_removal_section_covers_data_env_and_images():

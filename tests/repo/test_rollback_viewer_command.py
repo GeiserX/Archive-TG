@@ -206,6 +206,8 @@ def test_custom_services(tmp_path):
         "v9.16.1",
         "9.16.2",
         "v9.16.2",
+        "9.16.3",
+        "v9.16.3",
         "9.20.0",
         "9.15.100000",
         "9.100000.1",
@@ -222,7 +224,8 @@ DIGEST = "sha256:" + hashlib.sha256(b"synthetic viewer image").hexdigest()
 
 
 @pytest.mark.parametrize(
-    "tag", [f"{tag}@{DIGEST}" for tag in ("9.14.2", "v9.14.2", "9.15.0", "v9.15.1", "9.16.2", "v9.16.2")]
+    "tag",
+    [f"{tag}@{DIGEST}" for tag in ("9.14.2", "v9.14.2", "9.15.0", "v9.15.1", "9.16.2", "v9.16.2", "9.16.3", "v9.16.3")],
 )
 def test_release_tags_pinned_by_digest(tmp_path, tag):
     result, steps = rollback(tmp_path, "--revoke-all", tag=tag)

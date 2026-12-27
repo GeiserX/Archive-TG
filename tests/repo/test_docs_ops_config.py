@@ -48,8 +48,8 @@ def test_upgrading_does_not_target_9_14_2_alone():
     text = UPGRADING.read_text(encoding="utf-8")
     for bad in ("Stay on 9.14.2", "Restore the 9.14.2", "extra 9.14.2 viewers"):
         assert bad not in text, f"upgrading.md still targets 9.14.2 alone: {bad}"
-    assert "drumsergio/telegram-archive:9.16.2" in text
-    assert "drumsergio/telegram-archive-viewer:9.16.2" in text
+    assert "drumsergio/telegram-archive:9.16.3" in text
+    assert "drumsergio/telegram-archive-viewer:9.16.3" in text
 
 
 def test_upgrading_step1_uses_run_no_deps():

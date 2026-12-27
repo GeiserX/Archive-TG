@@ -1,0 +1,8 @@
+- The proxy adapter retries after a temporary connection error. You can keep using the account without a restart.
+- If a chat fails to open, typing in chat search keeps the error and **Retry** button visible.
+- When you repeat an import, it skips pending attachments whose messages you deleted and continues with the next file.
+- `archive-tg merge` now keeps the `refused_messages` records from 9.16.3 archives.
+- When the viewer’s login table fills up, it makes room for new addresses by removing the oldest entries first. Locked addresses keep their lockout.
+- The media gallery loads transcripts faster on SQLite archives without query planner statistics.
+- In global search, Enter and the arrow keys work only on current results. Failed searches clear the old count. Paging skips duplicates and continues past pages of repeats.
+- The SQLite-to-PostgreSQL guide now explains how to check viewer usernames and restore missing profile photos with `--only-avatar-history`. The 9.x setup and upgrade guides now use `v9.16.3`.

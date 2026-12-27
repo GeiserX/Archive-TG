@@ -29,7 +29,7 @@ def test_item1_no_9_14_2_only_targets_in_upgrading_unraid_database_and_cli():
         "start the 9.14.2 viewer",
     ):
         assert bad not in unraid, f"unraid.md still targets 9.14.2 alone: {bad}"
-    assert "9.16.2" in unraid
+    assert "9.16.3" in unraid
 
     db = DATABASE.read_text(encoding="utf-8")
     for bad in (
@@ -38,7 +38,7 @@ def test_item1_no_9_14_2_only_targets_in_upgrading_unraid_database_and_cli():
         "telegram-archive:9.14.2",
     ):
         assert bad not in db, f"database.md still targets 9.14.2 alone: {bad}"
-    assert "9.16.2" in db
+    assert "9.16.3" in db
 
     rs = COMMANDS_RS.read_text(encoding="utf-8")
     assert "rollback to 9.14.2)" not in rs
@@ -147,3 +147,20 @@ def test_item10_oidc_secret_length_states_bytes():
     for path in (ACCESS, UPGRADING):
         text = path.read_text(encoding="utf-8")
         assert "at least 32 bytes (32 ASCII characters)" in text, f"{path.name} missing 32 bytes wording"
+
+
+def test_mover_and_maintenance_docs_match_v9_16_3():
+    db = DATABASE.read_text(encoding="utf-8")
+    assert "Earlier profile photos do not move" not in db
+    assert "### Archives moved before 9.16.3 { #archives-moved-before-9163 }" in db
+    assert "--only-avatar-history" in db
+
+    cli = (ROOT / "docs" / "reference" / "cli.md").read_text(encoding="utf-8")
+    assert "--only-avatar-history" in cli
+
+    maint = (ROOT / "docs" / "operations" / "maintenance.md").read_text(encoding="utf-8")
+    assert "Current releases detect and fix this themselves" not in maint
+    assert "../configuration/database.md#duplicate-key-errors-on-reactions" in maint
+
+    up = UPGRADING.read_text(encoding="utf-8")
+    assert "| 9.16.3 |" in up

@@ -73,10 +73,10 @@ Keep the archiver and every viewer stopped. Run the following commands in the Un
 curl -fsSLo prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.1.0/scripts/prepare_viewer_rollback.py
 docker run --rm -i --entrypoint python \
   -v /mnt/user/appdata/telegram-archive/backups:/data/backups \
-  drumsergio/telegram-archive-viewer:9.16.2 - --revoke-all < prepare_viewer_rollback.py
+  drumsergio/telegram-archive-viewer:9.16.3 - --revoke-all < prepare_viewer_rollback.py
 ```
 
-Replace `9.16.2` with your own 9.x tag (9.14.2 or later) if different. If either command fails, leave both containers stopped. After a successful check, start the 9.x viewer, verify access and resume the archiver. Everyone must sign in to the viewer again.
+Replace `9.16.3` with your own 9.x tag (9.14.2 or later) if different. If either command fails, leave both containers stopped. After a successful check, start the 9.x viewer, verify access and resume the archiver. Everyone must sign in to the viewer again.
 
 ## When something goes wrong
 

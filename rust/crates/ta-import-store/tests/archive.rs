@@ -812,6 +812,63 @@ async fn a_failed_message_version_keeps_the_old_text_on_postgres() {
     a_version_that_fails_keeps_the_old_text(db).await;
 }
 
+/// Two attachments wait for their files, and the message of the first is deleted
+/// meanwhile. The next run leaves that one out and imports the other.
+async fn a_deleted_message_ends_its_waiting_attachment(db: Database) {
+    db.migrate().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("media");
+    let opts = Options::default();
+    fs::write(
+        dir.path().join("result.json"),
+        r#"{"id":4,"type":"personal_chat","name":"First","messages":[
+        {"id":1,"date_unixtime":"3","text":"a","file":"a.bin"},
+        {"id":2,"date_unixtime":"4","text":"b","file":"b.bin"}
+    ]}"#,
+    )
+    .unwrap();
+    import(&db, dir.path(), &root, &opts).await.unwrap();
+    let (waiting,): (String,) = one!(
+        db,
+        "SELECT value FROM metadata WHERE key='import_progress_v10'"
+    );
+    let waiting: Value = serde_json::from_str(&waiting).unwrap();
+    assert_eq!(waiting["retry_media"]["4"], json!([1, 2]), "{waiting}");
+
+    run!(db, "DELETE FROM messages WHERE chat_id=4 AND id=1");
+    fs::write(dir.path().join("a.bin"), "first").unwrap();
+    fs::write(dir.path().join("b.bin"), "second").unwrap();
+    import(&db, dir.path(), &root, &opts)
+        .await
+        .expect("a deleted message does not stop the import");
+    let row: (i64, i64) = one!(db, "SELECT COUNT(*),MIN(message_id) FROM media");
+    assert_eq!(row, (1, 2));
+    let files: Vec<_> = fs::read_dir(root.join("4"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(files, ["second"]);
+    let (left,): (String,) = one!(
+        db,
+        "SELECT value FROM metadata WHERE key='import_progress_v10'"
+    );
+    assert_eq!(left, "");
+}
+
+#[tokio::test]
+async fn a_deleted_message_ends_its_waiting_attachment_on_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    a_deleted_message_ends_its_waiting_attachment(db).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_deleted_message_ends_its_waiting_attachment_on_postgres() {
+    let (_cluster, db) = people::postgres().await;
+    a_deleted_message_ends_its_waiting_attachment(db).await;
+}
+
 #[tokio::test]
 async fn same_second_formatting_collision_and_no_op_replay() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
