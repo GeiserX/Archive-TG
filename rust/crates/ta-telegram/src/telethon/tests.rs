@@ -295,7 +295,7 @@ async fn long_legacy_channel_marks_keep_the_modern_hash_when_both_exist() {
     .execute(&mut db)
     .await
     .unwrap();
-    let peers: HashMap<_, _> = entities(&mut db)
+    let peers: HashMap<_, _> = entities(&mut db, Path::new("test.session"))
         .await
         .into_iter()
         .map(|p| (p.id(), p.auth().unwrap().hash()))
@@ -3776,5 +3776,98 @@ async fn a_changing_authenticated_backup_stops_before_the_older_backup() {
             "{result:?}"
         );
         assert!(!dir.exists());
+    }
+}
+
+thread_local! {
+    /// Holds the exclusive lock that [`lock_the_copy`] took, until it is dropped.
+    static COPY_LOCK: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Hook for DURING_COPY: SQLite finds the staged copy locked, as on a file
+/// system where its lock calls fail.
+fn lock_the_copy(source: &Path) {
+    let copy = fs::read_dir(source.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("telethon.sqlite"))
+        .find(|path| path.is_file())
+        .expect("the staged copy");
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(async {
+            let mut db = connect(&copy).await;
+            sqlx::query("BEGIN EXCLUSIVE")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            locked.send(()).unwrap();
+            let _ = released.recv();
+            db.close().await.unwrap();
+        });
+    });
+    is_locked.recv().unwrap();
+    COPY_LOCK.with(|lock| *lock.borrow_mut() = Some(release));
+}
+
+/// The session is fine and its folder is not: name the file, SQLite's reason
+/// and the mount option, and never go on to an older backup.
+#[tokio::test]
+async fn a_session_that_sqlite_cannot_lock_is_not_called_damaged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("locked");
+    let [live, golden, _] = telethon_files(&dir);
+    let key = random_key();
+    fs81_session(&live, &key).await;
+    fs81_session(&golden, &random_key()).await;
+
+    DURING_COPY.with(|hook| *hook.borrow_mut() = Some(lock_the_copy));
+    let result = import_if_missing(&dir).await;
+    DURING_COPY.with(|hook| *hook.borrow_mut() = None);
+    COPY_LOCK.with(|lock| lock.borrow_mut().take());
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Cannot use the account store at {}: database is locked (SQLite error 5). Stop any other program that uses it. If there is none, its file system cannot lock files: mount an SMB/CIFS share with nobrl.",
+            real_path(&live).display()
+        )
+    );
+    assert!(!dir.exists());
+
+    // The file never changed: on a folder that can lock, the next start imports it.
+    let imported = import_if_missing(&dir).await.unwrap().unwrap();
+    assert_eq!(imported.auth_key_id, key_id(&key));
+}
+
+/// Only SQLite's lock and I/O errors say nothing about the file.
+#[tokio::test]
+async fn a_readable_file_with_the_wrong_content_is_still_damaged() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, sql) in [
+        ("foreign", None),
+        ("other", Some("CREATE TABLE notes (x)")),
+        (
+            "columns",
+            Some(
+                "CREATE TABLE version (version); INSERT INTO version VALUES (8); CREATE TABLE sessions (x)",
+            ),
+        ),
+    ] {
+        let dir = root.path().join(name);
+        let [live, ..] = telethon_files(&dir);
+        match sql {
+            None => fs::write(&live, [7; 4096]).unwrap(),
+            Some(sql) => {
+                let mut db = connect(&live).await;
+                sqlx::raw_sql(sql).execute(&mut db).await.unwrap();
+                db.close().await.unwrap();
+            }
+        }
+        let error = import_if_missing(&dir).await.unwrap_err();
+        assert_eq!(error.to_string(), invalid().to_string(), "{name}");
     }
 }
