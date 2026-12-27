@@ -243,7 +243,12 @@ pub(super) async fn callback(
                 .parse::<std::net::IpAddr>()
                 .map_or_else(|_| "unknown".to_owned(), |addr| addr.to_string());
             crate::log::warn(format!("OIDC login failed from {ip}: {err}"));
-            return refuse(&mut waits, "invalid_token", "(oidc)").await;
+            let code = if err == provider::EMAIL_UNVERIFIED {
+                "email_unverified"
+            } else {
+                "invalid_token"
+            };
+            return refuse(&mut waits, code, "(oidc)").await;
         }
     };
     let Some(login) = oidc.account(&auth.cfg, &identity, meta.viewer_only) else {

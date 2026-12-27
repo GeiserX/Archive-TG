@@ -737,6 +737,7 @@
   "The single sign-on provider returned an unusable answer.": "單一登入提供者傳回了無法使用的回應。",
   "This account is disabled.": "此帳戶已停用。",
   "This account is not allowed to sign in here.": "此帳戶不允許在此登入。",
+  "Your email address is not verified at the sign-in provider. Verify it there, then try again.": "您的電子郵件地址尚未在登入提供者處驗證。請在那裡驗證後重試。",
   "This audio could not be played.": "無法播放此音訊。",
   "This group continues as a supergroup →": "此群組已升級為超級群組 →",
   "Token {id}": "權杖 {id}",

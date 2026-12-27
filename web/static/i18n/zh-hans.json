@@ -737,6 +737,7 @@
   "The single sign-on provider returned an unusable answer.": "单点登录提供方返回了无法使用的响应。",
   "This account is disabled.": "此账户已停用。",
   "This account is not allowed to sign in here.": "此账户不允许在此登录。",
+  "Your email address is not verified at the sign-in provider. Verify it there, then try again.": "您的电子邮件地址尚未在登录提供方处验证。请在那里验证后重试。",
   "This audio could not be played.": "无法播放此音频。",
   "This group continues as a supergroup →": "此群组已升级为超级群组 →",
   "Token {id}": "令牌 {id}",

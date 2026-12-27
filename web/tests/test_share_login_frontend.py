@@ -128,3 +128,11 @@ def test_password_form_translates_known_503_details_and_keeps_unknown_verbatim()
             "performLogin().then(() => console.log(JSON.stringify(loginError.value)))",
         )
         assert out == expected, f"detail={detail!r}: got {out!r}, want {expected!r}"
+
+
+def test_an_unverified_address_says_what_to_do() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    codes = html[html.index("cancelled: 'Single sign-on was not completed.'") :]
+    codes = codes[: codes.index("}[ssoError]")]
+    said = "Your email address is not verified at the sign-in provider. Verify it there, then try again."
+    assert f"email_unverified: '{said}'" in codes

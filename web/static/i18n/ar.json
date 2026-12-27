@@ -737,6 +737,7 @@
   "The single sign-on provider returned an unusable answer.": "أعاد مزوّد تسجيل الدخول الموحّد إجابة غير صالحة للاستخدام.",
   "This account is disabled.": "هذا الحساب معطّل.",
   "This account is not allowed to sign in here.": "هذا الحساب غير مسموح له بتسجيل الدخول هنا.",
+  "Your email address is not verified at the sign-in provider. Verify it there, then try again.": "بريدك الإلكتروني غير موثّق لدى مزوّد تسجيل الدخول. وثّقه هناك ثم حاول مرة أخرى.",
   "This audio could not be played.": "تعذّر تشغيل هذا الصوت.",
   "This group continues as a supergroup →": "تستمر هذه المجموعة كمجموعة خارقة ←",
   "Token {id}": "الرمز {id}",

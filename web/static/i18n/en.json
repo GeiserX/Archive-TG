@@ -737,6 +737,7 @@
   "The single sign-on provider returned an unusable answer.": "The single sign-on provider returned an unusable answer.",
   "This account is disabled.": "This account is disabled.",
   "This account is not allowed to sign in here.": "This account is not allowed to sign in here.",
+  "Your email address is not verified at the sign-in provider. Verify it there, then try again.": "Your email address is not verified at the sign-in provider. Verify it there, then try again.",
   "This audio could not be played.": "This audio could not be played.",
   "This group continues as a supergroup →": "This group continues as a supergroup →",
   "Token {id}": "Token {id}",

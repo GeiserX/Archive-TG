@@ -737,6 +737,7 @@
   "The single sign-on provider returned an unusable answer.": "El proveedor de inicio de sesión único devolvió una respuesta inservible.",
   "This account is disabled.": "Esta cuenta está desactivada.",
   "This account is not allowed to sign in here.": "Esta cuenta no puede iniciar sesión aquí.",
+  "Your email address is not verified at the sign-in provider. Verify it there, then try again.": "Tu dirección de correo no está verificada en el proveedor de inicio de sesión. Verifícala allí y vuelve a intentarlo.",
   "This audio could not be played.": "No se pudo reproducir este audio.",
   "This group continues as a supergroup →": "Este grupo continúa como supergrupo →",
   "Token {id}": "Token {id}",
