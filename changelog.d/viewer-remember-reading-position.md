@@ -1,1 +1,0 @@
-- A chat or forum topic now [opens again where you stopped reading](viewer/using-the-viewer.md#return-to-where-you-left-off). Before, it always opened at the newest message. The browser keeps the last 200 positions for each login, and signing out deletes them.

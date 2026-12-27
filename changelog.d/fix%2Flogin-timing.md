@@ -1,1 +1,0 @@
-- **Failed viewer logins now run the same password check for every name.** Unknown, disabled and single sign-on accounts used to get a faster refusal, which could reveal which names had passwords. (#918)
