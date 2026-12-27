@@ -830,6 +830,7 @@ impl BackupJobs for Jobs<'_> {
     }
 
     async fn attach(&self, account: Account) -> JobResult {
+        let attached = Utc::now().naive_utc();
         let i = account.index;
         let slot = self.slot(i);
         let mut guard = slot.client.lock().await;
@@ -869,6 +870,7 @@ impl BackupJobs for Jobs<'_> {
             self.cfg.clone(),
             client,
             account,
+            attached,
             viewer,
             tx,
             rx,

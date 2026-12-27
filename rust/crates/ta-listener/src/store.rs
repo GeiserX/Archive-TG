@@ -1032,7 +1032,7 @@ impl Listener<'_> {
             && held
                 .next()
                 .and_then(|update| update.split('.').next()?.parse::<i64>().ok())
-                .is_none_or(|receipt| receipt < self.opened)
+                .is_none_or(|receipt| receipt < self.opened.number)
     }
 
     fn cut_prefix(&self) -> String {

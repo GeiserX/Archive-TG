@@ -19,6 +19,7 @@ pub(super) async fn run(
     cfg: Arc<Config>,
     client: Arc<Telegram>,
     account: Account,
+    attached: chrono::NaiveDateTime,
     viewer: ta_listener::RealtimeConfig,
     ready: oneshot::Sender<()>,
     mut stop: oneshot::Receiver<()>,
@@ -29,9 +30,10 @@ pub(super) async fn run(
         let scope = cfg
             .for_account(account.index)
             .ok_or_else(|| other("the account is not configured"))?;
-        let listener = ta_listener::Listener::open(db.clone(), scope, client.me().id())
-            .await
-            .map_err(other)?;
+        let listener =
+            ta_listener::Listener::open_since(db.clone(), scope, client.me().id(), attached)
+                .await
+                .map_err(other)?;
         if i64::from(listener.account_id()) != account.id {
             return Err(other("account identity did not match"));
         }

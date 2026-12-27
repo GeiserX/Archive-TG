@@ -211,9 +211,9 @@ struct Announced {
 const NAMED: usize = 10_000;
 
 impl Announced {
-    fn new() -> Self {
+    fn new(since: NaiveDateTime) -> Self {
         Self {
-            since: ta_clock::now().naive_utc(),
+            since,
             messages: IndexMap::new(),
         }
     }
@@ -412,7 +412,7 @@ impl Listener<'_> {
         self.outlet().realtime = Some(realtime);
         self.outlet().hooks = Some(hooks);
         self.delivery = Some(Delivery {
-            announced: Announced::new(),
+            announced: Announced::new(self.opened.at),
             audio,
             tasks: JoinSet::new(),
             disabled,
@@ -632,7 +632,7 @@ mod tests {
         listener.outlet().realtime = Some(Arc::new(RealtimeNotifier::postgres(pool)));
         listener.outlet().hooks = EventWebhookSender::new(WebhookConfig::default()).ok();
         listener.delivery = Some(Delivery {
-            announced: Announced::new(),
+            announced: Announced::new(ta_clock::now().naive_utc()),
             audio: None,
             tasks: JoinSet::new(),
             disabled: vec![],
@@ -863,12 +863,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(2)).await;
         };
         backup(before).await;
-        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        let listener = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
             .await
-            .unwrap()
-            .with_delivery(RealtimeConfig::default())
             .unwrap();
+        // The initial sweep can write before delivery setup finishes.
         backup(stored).await;
+        let mut l = listener.with_delivery(RealtimeConfig::default()).unwrap();
         let mut feed = Feed::new(envelopes);
         let idle = feed.idle.clone();
         l.drive(&mut feed, &mut Offline, idle.notified())
@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn a_forgotten_message_counts_as_one_from_before_the_start() {
-        let mut announced = Announced::new();
+        let mut announced = Announced::new(ta_clock::now().naive_utc());
         for id in 0..=NAMED as i64 {
             announced.note((7, id));
         }

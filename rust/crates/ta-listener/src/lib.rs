@@ -135,7 +135,7 @@ pub struct Listener<'a> {
     // The envelope the source still holds after a failure, and its receipt time.
     receipt: Option<(u64, Receipt)>,
     /// Every receipt of this start has a later number.
-    opened: i64,
+    opened: Receipt,
     // The media rows the driven envelope replaced. Only these retry a
     // transfer on an edit; any other pending row stays with the backup, as in 9.x.
     // A standalone call passes its own set instead, so this one never leaves.
@@ -193,6 +193,17 @@ impl<'a> Listener<'a> {
     /// The caller migrates the database first. The authenticated user determines
     /// archive identity, while the config index selects filters and the label.
     pub async fn open(db: Database, config: AccountScopedConfig<'a>, owner: i64) -> Result<Self> {
+        Self::open_since(db, config, owner, ta_clock::now().naive_utc()).await
+    }
+
+    /// The initial backup runs alongside listener setup. Its rows carry the
+    /// start time of the backup, so use the time of attachment for webhooks.
+    pub async fn open_since(
+        db: Database,
+        config: AccountScopedConfig<'a>,
+        owner: i64,
+        attached: NaiveDateTime,
+    ) -> Result<Self> {
         if owner <= 0 {
             return Err(Error::Invalid);
         }
@@ -240,7 +251,7 @@ impl<'a> Listener<'a> {
             lookup: Some(lookup),
             scope: Arc::default(),
             receipt: None,
-            opened: Receipt::new(ta_clock::now().naive_utc()).number,
+            opened: Receipt::new(attached),
             replacing: HashSet::new(),
             applied: Applied::default(),
             standalone: None,
