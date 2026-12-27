@@ -399,9 +399,18 @@ fn checklist(v: &t::MessageMediaToDo) -> Value {
             item
         })
         .collect();
+    let mut list = json!({"_":"PageBlockList","items":tasks});
+    // On the list, because the stored tree keeps no other key at its root.
+    for (key, allowed) in [
+        ("others_can_append", todo.others_can_append),
+        ("others_can_complete", todo.others_can_complete),
+    ] {
+        if allowed {
+            list[key] = true.into();
+        }
+    }
     json!({"_":"RichMessage","blocks":[
-        {"_":"PageBlockTitle","text":styled(&todo.title)},
-        {"_":"PageBlockList","items":tasks}]})
+        {"_":"PageBlockTitle","text":styled(&todo.title)},list]})
 }
 
 /// The block tree of a message that Telegram sends with an empty text: one
@@ -529,6 +538,10 @@ pub fn service_action(action: &e::MessageAction) -> Value {
                 .iter()
                 .map(|e::TodoItem::Item(task)| json!({"id":task.id,"title":styled(&task.title)}))
                 .collect()
+        }
+        TodoCompletions(v) => {
+            a["completed"] = json!(v.completed);
+            a["incompleted"] = json!(v.incompleted);
         }
         _ => {}
     }

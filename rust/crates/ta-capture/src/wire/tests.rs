@@ -508,7 +508,10 @@ fn a_checklist_keeps_its_title_and_tasks() {
             {"type":"text_url","offset":10,"length":4,"url":"https://example.invalid/milk"}
         ])
     );
-    let tasks = &row["raw_data"]["rich_message"]["blocks"][1]["items"];
+    let list = &row["raw_data"]["rich_message"]["blocks"][1];
+    assert_eq!(list["others_can_append"], true);
+    assert_eq!(list["others_can_complete"], true);
+    let tasks = &list["items"];
     assert_eq!(tasks[0]["id"], 1);
     assert_eq!(tasks[0]["checked"], false);
     assert_eq!(tasks[0].get("completed_by"), None);
@@ -516,6 +519,18 @@ fn a_checklist_keeps_its_title_and_tasks() {
     assert_eq!(tasks[1]["checked"], true);
     assert_eq!(tasks[1]["completed_by"], 6);
     assert_eq!(tasks[1]["completed_at"], "1970-01-01T00:01:00+00:00");
+    // Without the permissions, the tree says nothing about them.
+    let Some(e::MessageMedia::ToDo(media)) = &mut message.media else {
+        unreachable!()
+    };
+    let e::TodoList::List(todo) = &mut media.todo;
+    todo.others_can_append = false;
+    todo.others_can_complete = false;
+    let row = ta_messages::message_snapshot(&regular(&message, &Names::default()).unwrap());
+    let list = &row["raw_data"]["rich_message"]["blocks"][1];
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert_eq!(list.get("others_can_append"), None);
+    assert_eq!(list.get("others_can_complete"), None);
 }
 
 // Telegram sends the tasks that someone adds later only in this message.
@@ -549,4 +564,26 @@ fn tasks_added_to_a_checklist_are_named() {
         row["text"],
         "Account A added to the checklist: \"Eggs\", \"\"Green\" tea\""
     );
+}
+
+// Telegram sends the tasks that someone ticks or opens again only as ids.
+#[test]
+fn ticked_and_reopened_tasks_keep_their_ids() {
+    for (completed, incompleted) in [(vec![4, 5], vec![1]), (vec![4], vec![]), (vec![], vec![1])] {
+        let action = t::MessageActionTodoCompletions {
+            completed: completed.clone(),
+            incompleted: incompleted.clone(),
+        };
+        let mut input = service(&action.into(), &Names::default());
+        input["sender"] = json!({"title":"Account A"});
+        let row = ta_messages::message_snapshot(&input);
+        let raw = &row["raw_data"];
+        assert_eq!(raw["action_type"], "todo_completions");
+        // An empty list leaves its key out.
+        let ids = |ids: Vec<i32>| (!ids.is_empty()).then(|| json!(ids));
+        assert_eq!(raw.get("completed_task_ids").cloned(), ids(completed));
+        assert_eq!(raw.get("incompleted_task_ids").cloned(), ids(incompleted));
+        assert_eq!(raw.get("new_tasks"), None);
+        assert_eq!(row["text"], "");
+    }
 }

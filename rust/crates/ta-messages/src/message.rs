@@ -132,6 +132,16 @@ fn service_fields(
     if !tasks.is_empty() {
         raw["new_tasks"] = tasks.into();
     }
+    // The ids of tasks that someone ticked or opened again.
+    for (from, to) in [
+        ("completed", "completed_task_ids"),
+        ("incompleted", "incompleted_task_ids"),
+    ] {
+        let ids = items(&action[from]);
+        if !ids.is_empty() {
+            raw[to] = ids.into();
+        }
+    }
     match kind(action) {
         "MessageActionChatMigrateTo" => {
             raw["migrate_to_id"] =
