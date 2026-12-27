@@ -1034,6 +1034,7 @@ const explicitJumpRows = new WeakSet()
 const viewerFilterParams = () => '&hide_pending_media=1&hide_service=1'
 const messageWindowIsContiguous = ref(false)
 let newestMessageId = null
+const messagesLoadError = ref(false)
 const newestLoadedMessageId = () => null
 const hasMoreNewer = ref(false)
 const viewingPinnedWindow = ref(false)

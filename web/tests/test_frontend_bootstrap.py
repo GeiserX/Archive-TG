@@ -5472,7 +5472,7 @@ def test_the_tail_takes_the_bubble_bottom_colour():
 def test_a_failed_load_is_neither_an_empty_chat_nor_the_end_of_history():
     """Retry replaces the scroll trigger and both empty and exhausted states."""
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert "if (chatVersion === myVersion) messagesLoadError.value = true" in html
+    assert "if (chatVersion === myVersion) messagesLoadError.value = opening ? 'opening' : 'page'" in html
     edge = html[html.index('v-else-if="!loading && messagesLoadError"') : html.index('ref="scrollAnchor"')]
     assert edge.index('@click="retryLoadMessages"') < edge.index("No messages to show in this chat")
     assert 'v-else-if="hasMore && !loading && messages.length > 0" ref="loadMoreSentinel"' in edge

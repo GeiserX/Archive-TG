@@ -2264,7 +2264,7 @@ const change = {change!r};
     if (change === 'none') assert.deepEqual(TOASTS, ['Failed to load messages']);
     else assert.deepEqual(TOASTS, [], 'the toast named a view the reader left');
     // The pane's own error stays with the pane that failed.
-    assert.equal(messagesLoadError.value, change !== 'chat switch');
+    assert.equal(messagesLoadError.value, change === 'chat switch' ? false : 'opening');
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
     )

@@ -351,7 +351,43 @@ class TestTheReadingPosition(unittest.TestCase):
             OUT.push(lowest(), saved())
             """
         )
-        self.assertEqual(out, [0, True, {"a#": 101}, 100, {"a#": 101}])
+        self.assertEqual(out, [0, "opening", {"a#": 101}, 100, {"a#": 101}])
+
+    def _retry_after_arrival(self, arrival: str) -> None:
+        out = self._run(
+            """
+            await readTo100()
+            FAIL = () => true
+            await selectChat(A)
+            FAIL = () => false
+            const hidePendingMedia = ref(false), hideServiceMessages = ref(false)
+            const notificationPermission = ref('denied')
+            const messageBelongsToCurrentTopic = () => true
+            const messageIdKey = m => String(m.id)
+            const sortedLoadedMessages = () => messages.value
+            let isRefreshing = false
+            """
+            + _setup_function(INDEX_HTML.read_text(), "const checkForNewMessages = async () =>")
+            + "\n"
+            + _setup_function(INDEX_HTML.read_text(), "const handleWebSocketMessage = (data) =>")
+            + "\n"
+            + arrival
+            + """
+            OUT.push(messages.value.length > 0)
+            const retry = URLS.length
+            await retryLoadMessages()
+            OUT.push(URLS[retry] === URLS[0], lowest(), saved())
+            """
+        )
+        self.assertEqual(out, [True, True, 100, {"a#": 101}])
+
+    def test_retry_after_poll_restores_position(self) -> None:
+        self._retry_after_arrival("await checkForNewMessages()")
+
+    def test_retry_after_live_message_restores_position(self) -> None:
+        self._retry_after_arrival(
+            "handleWebSocketMessage({type: 'new_message', chat_ref: A.ref, message: {id: 400, date: '2026-01-01'}})"
+        )
 
     def test_failed_older_page_waits_for_retry_at_the_same_cursor(self) -> None:
         observer = _setup_function(INDEX_HTML.read_text(encoding="utf-8"), "const setupMessagesScrollObserver = () =>")
@@ -383,7 +419,7 @@ class TestTheReadingPosition(unittest.TestCase):
             """
         )
         failed, retried, cursor, urls = out
-        self.assertEqual(failed, {"requests": 1, "oldest": 351, "page": 1, "more": True, "error": True})
+        self.assertEqual(failed, {"requests": 1, "oldest": 351, "page": 1, "more": True, "error": "page"})
         self.assertEqual(retried, {"requests": 2, "oldest": 301, "page": 2, "more": True, "error": False})
         self.assertIn("before_id=351", urls[0])
         self.assertEqual(urls[1], urls[0])
