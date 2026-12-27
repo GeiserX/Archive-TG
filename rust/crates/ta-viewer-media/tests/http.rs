@@ -511,6 +511,45 @@ async fn avatar_fallback_stays_within_the_accounts_own_photos() {
     }
 }
 
+#[tokio::test]
+async fn a_recorded_avatar_is_served_without_its_history() {
+    let db = sqlite(
+        "INSERT INTO chats (account_id,id,ref,type,last_synced_message_id,avatar_photo_id)
+         VALUES (1,7,'room','private',0,4);
+        INSERT INTO messages (account_id,chat_id,id,sender_id,date,text,is_outgoing,is_pinned)
+         VALUES (1,7,1,7,'2024-01-02 12:00:00','hi',0,0);
+        ALTER TABLE avatar_history RENAME TO history_away;",
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("media");
+    let avatars = root.join("avatars/users");
+    fs::create_dir_all(&avatars).unwrap();
+    fs::write(avatars.join("7_4.jpg"), "recorded").unwrap();
+    let router = router_with_options(
+        db,
+        Options {
+            media_root: root,
+            ..Options::default()
+        },
+    );
+    let app = client(&router, "viewer", false, r#"["room"]"#);
+    let current = [
+        "/media/avatar/room",
+        "/media/avatar/room/1",
+        "/media/avatar/room?photo_id=4",
+    ];
+    for url in current {
+        assert_eq!(get(&app, url).await, "recorded");
+    }
+    // Another photo and the fallback still ask the history.
+    request(&app, "/media/avatar/room?photo_id=3", &[], 500).await;
+    fs::remove_file(avatars.join("7_4.jpg")).unwrap();
+    for (url, status) in current.into_iter().zip([500, 500, 404]) {
+        request(&app, url, &[], status).await;
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn open_commands_run_in_the_shell_with_quoted_values() {

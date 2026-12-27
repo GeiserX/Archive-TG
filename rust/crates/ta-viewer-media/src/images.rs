@@ -111,10 +111,10 @@ async fn avatar_file(
     .fetch_optional(pool)
     .await)?
     .flatten();
-    let seen = sightings(app, &chat).await?;
+    // The recorded photo needs no history.
     if let Some(wanted) = explicit
         && explicit != recorded
-        && !seen.iter().any(|(photo, _)| *photo == Some(wanted))
+        && !(sightings(app, &chat).await?.iter()).any(|(photo, _)| *photo == Some(wanted))
     {
         return Err(no_file());
     }
@@ -131,6 +131,7 @@ async fn avatar_file(
     // The avatar folder is shared by every account. Once this account has
     // recorded a photo for the id, fall back only to photos this account saw,
     // newest sighting first, so another account's photo is never served.
+    let seen = sightings(app, &chat).await?;
     let path = match AvatarPhotos::of(source, recorded, seen.iter().map(|(p, _)| *p)) {
         AvatarPhotos::Any => newest(&root, &dir, chat.id).await,
         AvatarPhotos::Only(allowed) => {
