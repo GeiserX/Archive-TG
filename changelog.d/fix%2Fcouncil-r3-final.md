@@ -1,0 +1,6 @@
+- The archive keeps earlier versions of a message even when only the layout of its rich text or checklist changed.
+- Checklists now record whether others can add or complete tasks. When someone ticks or reopens tasks, the archive saves the affected task IDs in the service message.
+- The pinned banner opens older messages even if they haven’t loaded yet. It removes hard-deleted pins and marks soft-deleted pins. Chat pins stay out of open topics.
+- The viewer refreshes pins after reconnecting. If the refresh fails, the current pins stay visible.
+- Search is faster in chats with many deleted messages. In “added to the checklist” messages, click the sender’s name to open their details.
+- The database guide now includes IDs up to and including 2000000000 when resetting PostgreSQL sequences. The upgrade table points 9.x users to the Python steps before 10.0. The API reference describes the `raw_data` fields in checklist service messages.
