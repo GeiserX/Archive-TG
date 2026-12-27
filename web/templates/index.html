@@ -10357,10 +10357,10 @@
         </div>
 
         <!-- Lightbox Modal for Images -->
-        <!-- A modal dialog: focus moves to Close on open, Tab stays inside, and
-             closing puts focus back on the picture that opened it. -->
-        <div v-if="lightboxOpen" ref="lightboxDialog" role="dialog" aria-modal="true" :aria-label="lightboxLabel(lightboxMedia)"
-            class="lightbox fixed inset-0 z-50 bg-tg-scrim/[0.94] flex items-center justify-center"
+        <!-- A modal dialog: focus moves to Close on open (to the dialog itself
+             on a video), Tab stays inside, and closing puts focus back on the picture that opened it. -->
+        <div v-if="lightboxOpen" ref="lightboxDialog" role="dialog" aria-modal="true" tabindex="-1" :aria-label="lightboxLabel(lightboxMedia)"
+            class="lightbox focus:outline-none fixed inset-0 z-50 bg-tg-scrim/[0.94] flex items-center justify-center"
             @click.self="closeLightbox()"
             @touchstart.passive="lightboxTouchStart" @touchend="lightboxTouchEnd">
 
@@ -10434,12 +10434,20 @@
                 @pointerup="onLightboxPointerUp"
                 @pointercancel="onLightboxPointerCancel">
 
+            <!-- GIF: a silent loop with no player bar, as in the Telegram apps -->
+            <video v-else-if="lightboxMedia?.media?.type === 'animation'" ref="lightboxVideo"
+                :src="getMediaUrl(lightboxMedia)"
+                class="max-h-[90vh] max-w-[100vw] sm:max-w-[90vw] object-contain"
+                autoplay loop muted playsinline
+                @click.stop="toggleLightboxVideo">
+            </video>
+
             <!-- Video -->
-            <video v-else-if="lightboxMedia && isLightboxVideo(lightboxMedia)"
+            <video v-else-if="lightboxMedia && isLightboxVideo(lightboxMedia)" ref="lightboxVideo"
                 :src="getMediaUrl(lightboxMedia)"
                 class="max-h-[90vh] max-w-[100vw] sm:max-w-[90vw] object-contain"
                 controls autoplay playsinline
-                @click.stop>
+                @click.stop="lightboxDialog.focus()">
             </video>
 
             <!-- Zoom controls, drawn on the scrim. -->
@@ -13254,7 +13262,7 @@
                         event.preventDefault()
                         const target = event.shiftKey ? last : first
                         target.focus()
-                    } else if (event.shiftKey && document.activeElement === first) {
+                    } else if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
                         event.preventDefault()
                         last.focus()
                     } else if (!event.shiftKey && document.activeElement === last) {
@@ -21562,7 +21570,19 @@
                         document.addEventListener('keydown', handleLightboxKeydown)
                     }
                     lightboxOpen.value = true
-                    nextTick(() => lightboxCloseBtn.value?.focus())
+                    nextTick(focusLightbox)
+                }
+                // On a video the dialog itself takes focus: with Close focused,
+                // Space would dismiss the player instead of pausing it.
+                const lightboxVideo = ref(null)
+                const focusLightbox = () => {
+                    const target = lightboxVideo.value ? lightboxDialog.value : lightboxCloseBtn.value
+                    target?.focus()
+                }
+                const toggleLightboxVideo = () => {
+                    const video = lightboxVideo.value
+                    if (video?.paused) video.play().catch(() => {})
+                    else video?.pause()
                 }
                 const closeLightbox = (restoreFocus = true) => {
                     lightboxOpen.value = false
@@ -21750,6 +21770,7 @@
                     lightboxCaptionClamped.value = false
                     resetLightboxZoom()
                     await nextTick()
+                    if (document.activeElement === lightboxCloseBtn.value) focusLightbox()  // a photo, then a video
                     const el = lightboxCaptionEl.value
                     if (el) lightboxCaptionClamped.value = el.scrollHeight > el.clientHeight + 1
                 })
@@ -21806,7 +21827,8 @@
                 }
 
                 // A horizontal swipe of 50px or more moves to the next or previous
-                // picture; a mostly vertical one is left alone.
+                // picture. A swipe down closes a video, but not one that scrolls its
+                // caption or starts in fullscreen; other vertical ones are left alone.
                 let lightboxTouchX = null
                 let lightboxTouchY = null
                 const lightboxTouchStart = (event) => {
@@ -21822,6 +21844,8 @@
                     const dx = event.changedTouches[0].clientX - lightboxTouchX
                     const dy = event.changedTouches[0].clientY - lightboxTouchY
                     lightboxTouchX = null
+                    if (lightboxVideo.value && !document.fullscreenElement && !event.target.closest('.lightbox-caption') &&
+                        dy > 80 && dy > Math.abs(dx) * 1.5) return closeLightbox()
                     if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy)) return
                     if (dx < 0) lightboxNext()
                     else lightboxPrev()
@@ -21836,6 +21860,18 @@
                     else if (e.key === '-') { if (lightboxCanZoom.value) lightboxZoomOut() }
                     else if (e.key === '0') { if (lightboxCanZoom.value) resetLightboxZoom() }
                     else if (e.key === 'Tab') cycleTabWithin(lightboxDialog.value, e)
+                    else if (lightboxVideo.value && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                        const video = lightboxVideo.value
+                        const key = e.key.toLowerCase()
+                        // A focused button or the browser's own player handles Space itself.
+                        if (key === ' ' && e.target.closest?.('button, a, video[controls]')) return
+                        if (key === ' ' || key === 'k') toggleLightboxVideo()
+                        else if (key === 'j' || key === 'l') video.currentTime += key === 'l' ? 10 : -10
+                        else if (key === 'm') video.muted = !video.muted
+                        else if (key === 'f') (document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen?.())?.catch(() => {})
+                        else return
+                        e.preventDefault()
+                    }
                 }
 
                 const escapeHtml = (text) => {
@@ -24892,6 +24928,8 @@
                     closeLightbox,
                     lightboxDialog,
                     lightboxCloseBtn,
+                    lightboxVideo,
+                    toggleLightboxVideo,
                     lightboxLabel,
                     lightboxPrev,
                     lightboxNext,

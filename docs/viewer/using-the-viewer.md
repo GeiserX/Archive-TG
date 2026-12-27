@@ -341,7 +341,7 @@ Items load 50 at a time, and the next 50 load as you reach the end. A **Load mor
 
 A photo or video whose message was deleted in Telegram carries a dark pill in its tile's bottom left corner, the same pill a photo's time uses in the chat, with a trash and the word "deleted". Small tiles show the trash alone. Hover the tile to see when it was deleted.
 
-Photos, videos and GIFs open in the lightbox. It shows the sender, the date and the caption, and "deleted" after the date when Telegram deleted the message, whether you opened it from the chat or from here. **Show in chat** closes it and goes to the message in the chat around it, leaving the pinned-only view or an in-chat search if one is open. A round video tile opens in the lightbox like other videos, so the counter matches the **Photos & Videos** tab total; **Show in chat** goes to its message. In the chat itself, round videos still play in place. Press <kbd>Esc</kbd> to close the lightbox and <kbd>Left</kbd> or <kbd>Right</kbd> to move between items. Pictures add zoom: use the controls, the mouse wheel, a double-click, or a pinch on a phone; drag a zoomed picture to pan, as far as its edges. While a picture is zoomed on a phone, a tap on its sides does not move to the next item. Files have a download button and a go-to-message button. Download buttons are hidden for [no-download logins](access.md#no-download-logins).
+Photos, videos and GIFs open in the lightbox. It shows the sender, the date and the caption, and "deleted" after the date when Telegram deleted the message, whether you opened it from the chat or from here. **Show in chat** closes it and goes to the message in the chat around it, leaving the pinned-only view or an in-chat search if one is open. A round video tile opens in the lightbox like other videos, so the counter matches the **Photos & Videos** tab total; **Show in chat** goes to its message. In the chat itself, round videos still play in place. Press <kbd>Esc</kbd> to close the lightbox and <kbd>Left</kbd> or <kbd>Right</kbd> to move between items. A GIF loops without sound. A video plays in the browser's own player and has its own [keys](#keyboard); on a phone, swipe down to close it. Pictures add zoom: use the controls, the mouse wheel, a double-click, or a pinch on a phone; drag a zoomed picture to pan, as far as its edges. While a picture is zoomed on a phone, a tap on its sides does not move to the next item. Files have a download button and a go-to-message button. Download buttons are hidden for [no-download logins](access.md#no-download-logins).
 
 How thumbnails are made and cached is on [Media downloads](../configuration/media.md).
 
@@ -571,6 +571,10 @@ After you upgrade the viewer, reload any open tabs or app windows. An open page 
 | <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>F</kbd> | open chat, nothing over it | opens the search in the chat. With no chat open, or with What changed in its place, the browser's find stays |
 | <kbd>Alt</kbd>+<kbd>Up</kbd> <kbd>Down</kbd> | open chat, nothing over it, outside a field | opens the previous or next chat in the list |
 | <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> | lightbox picture | zooms in, out, or back to 100% |
+| <kbd>Space</kbd> <kbd>K</kbd> | lightbox video or GIF | plays or pauses. On a focused button, <kbd>Space</kbd> presses the button |
+| <kbd>J</kbd> <kbd>L</kbd> | lightbox video or GIF | goes back or forward 10 seconds |
+| <kbd>M</kbd> | lightbox video or GIF | turns the sound off or on |
+| <kbd>F</kbd> | lightbox video or GIF | enters or leaves fullscreen |
 | <kbd>Up</kbd> <kbd>Down</kbd> | main menu, More actions | moves between rows |
 | <kbd>Up</kbd> <kbd>Down</kbd> | search results | moves between chats and messages |
 | <kbd>Up</kbd> <kbd>Down</kbd> | open info panel | selects the previous or next message |
@@ -584,4 +588,4 @@ After you upgrade the viewer, reload any open tabs or app windows. An open page 
 
 "Nothing over it" means no lightbox, menu or dialog is open, and no info panel lies over the chat. Below 1024 px an open info panel lies over the chat, so these two shortcuts wait until you close it.
 
-There are no single-letter shortcuts such as `j` and `k`.
+The only single-letter shortcuts are the player keys, and they work only while a video or GIF is open in the lightbox.
