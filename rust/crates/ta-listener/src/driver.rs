@@ -228,11 +228,25 @@ impl<'a> Listener<'a> {
                         || crate::Receipt::new(Utc::now().naive_utc()),
                         |(_, receipt)| receipt,
                     );
+                    // First, so that the event of a message comes before that of
+                    // its edit. Again after it, for a backup that came between.
+                    let mut retry = Retry::new(S::PAUSES);
+                    while let Err(e) = self.announce_stored(batch).await {
+                        if retry.stopped(e, &mut shutdown).await? {
+                            return Ok(());
+                        }
+                    }
                     let mut retry = Retry::new(S::PAUSES);
                     while let Err(e) = self
                         .apply_envelope(client, batch, receipt, timed.then_some(&mut window), None)
                         .await
                     {
+                        if retry.stopped(e, &mut shutdown).await? {
+                            return Ok(());
+                        }
+                    }
+                    let mut retry = Retry::new(S::PAUSES);
+                    while let Err(e) = self.announce_stored(batch).await {
                         if retry.stopped(e, &mut shutdown).await? {
                             return Ok(());
                         }
@@ -658,6 +672,116 @@ pub(crate) fn digest(batch: &UpdateAndPeers) -> u64 {
         update.to_bytes().hash(&mut hash);
     }
     hash.finish()
+}
+
+/// A feed for the tests of a whole listener. It waits when it is empty.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::collections::VecDeque;
+    use ta_telegram::tl::Deserializable;
+    use tokio::sync::Notify;
+
+    pub(crate) struct Feed {
+        queue: VecDeque<UpdateAndPeers>,
+        held: Option<u64>,
+        /// Runs before the first envelope.
+        pub first: Option<Box<dyn FnOnce() + Send>>,
+        pub idle: std::sync::Arc<Notify>,
+    }
+
+    impl Feed {
+        pub fn new(envelopes: impl IntoIterator<Item = Vec<enums::Update>>) -> Self {
+            let state = grammers_session::updates::State {
+                date: 10,
+                seq: 1,
+                message_box: None,
+            };
+            let envelope = |updates: Vec<enums::Update>| {
+                let updates = updates.into_iter().map(|update| (update, state.clone()));
+                (updates.collect(), vec![], vec![])
+            };
+            Self {
+                queue: envelopes.into_iter().map(envelope).collect(),
+                held: None,
+                first: None,
+                idle: Default::default(),
+            }
+        }
+    }
+
+    impl Source for Feed {
+        const TIMED_REACTIONS: bool = true;
+        const PAUSES: &'static [f64] = &[0.2; 100];
+        async fn batch(&mut self) -> ta_telegram::Result<&UpdateAndPeers> {
+            if let Some(first) = self.first.take() {
+                first();
+            }
+            let Some(envelope) = self.queue.front() else {
+                self.idle.notify_one();
+                return std::future::pending().await;
+            };
+            self.held.get_or_insert_with(ta_telegram::envelope_id);
+            Ok(envelope)
+        }
+        fn pending_id(&self) -> u64 {
+            self.held.unwrap_or(0)
+        }
+        async fn ack(&mut self) -> ta_telegram::Result<()> {
+            self.queue.pop_front();
+            self.held = None;
+            Ok(())
+        }
+    }
+
+    pub(crate) struct Offline;
+    impl Client for Offline {
+        async fn dialogs(&mut self, _: bool) -> ta_backup::Result<Vec<ta_backup::User>> {
+            unreachable!()
+        }
+        async fn history(&mut self, _: i64, _: i64) -> ta_backup::Result<()> {
+            unreachable!()
+        }
+        fn history_observed_at(&self) -> chrono::NaiveDateTime {
+            unreachable!()
+        }
+        async fn next_message(&mut self) -> ta_backup::Result<Option<ta_backup::Message>> {
+            unreachable!()
+        }
+        async fn pinned(&mut self, _: i64, _: usize) -> ta_backup::Result<Vec<i64>> {
+            unreachable!()
+        }
+        async fn folders(&mut self) -> ta_backup::Result<Vec<ta_backup::Folder>> {
+            unreachable!()
+        }
+        async fn download(
+            &mut self,
+            _: i64,
+            _: i64,
+            _: &ta_backup::Document,
+        ) -> ta_backup::Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    /// A message in the chat with user 7.
+    pub(crate) fn message(id: i32, text: &str) -> types::Message {
+        let mut raw = vec![0; 8];
+        raw.extend(id.to_bytes());
+        raw.extend(enums::Peer::from(PeerId::user(7).unwrap()).to_bytes());
+        raw.extend(10_i32.to_bytes());
+        raw.extend(text.to_string().to_bytes());
+        types::Message::from_bytes(&raw).unwrap()
+    }
+
+    pub(crate) fn new(id: i32, text: &str) -> enums::Update {
+        types::UpdateNewMessage {
+            message: message(id, text).into(),
+            pts: 3,
+            pts_count: 1,
+        }
+        .into()
+    }
 }
 
 #[cfg(test)]
