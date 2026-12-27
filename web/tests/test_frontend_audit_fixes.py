@@ -482,6 +482,7 @@ const viewingPinnedWindow = ref(true);
 const loading = ref(false);
 const messages = ref([{ id: 1 }]);
 let chatVersion = 7;
+let chatPositionHeld = false;
 const calls = [];
 const resetMessagePagination = () => { calls.push('reset'); viewingPinnedWindow.value = false; };
 const loadMessages = async () => { calls.push('load'); messages.value = [{ id: 2 }]; };
@@ -1715,6 +1716,7 @@ const localStorage = {
 const unsubscribeFromPush = async () => { calls.push('unsubscribeFromPush'); };
 const fetch = async (url) => { calls.push(`fetch:${url}`); return { ok: true }; };
 const noteViewPick = () => {};
+const forgetChatPositions = () => {};
 let signingOut = false;
 """,
             _extract_const_arrow_function(html, "performLogout", asynchronous=True),

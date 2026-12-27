@@ -23,6 +23,7 @@ const reply = (status, body) => ({ ok: status < 400, status, json: async () => b
 let unsubscribes = 0;
 const unsubscribeFromPush = async () => { unsubscribes += 1; };
 const removedKeys = [];
+const forgetChatPositions = () => removedKeys.push('positions');
 let signingOut = false;
 const localStorage = { removeItem: key => removedKeys.push(key) };
 """
@@ -51,7 +52,7 @@ def test_ending_every_session_returns_to_the_login_page():
 nextResponse = reply(200, { success: true, ended: 3, current_session_ended: true });
 await endAllSessions(false);
 assert.equal(unsubscribes, 1);
-assert.deepEqual(removedKeys, ['push_enabled']);
+assert.deepEqual(removedKeys, ['positions', 'push_enabled']);
 assert.equal(calls.length, 1);
 assert.equal(calls[0].url, '/api/admin/sessions/end-all?keep_current=false');
 assert.equal(calls[0].options.method, 'POST');

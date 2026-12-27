@@ -18,6 +18,13 @@ if NODE is None:
     raise RuntimeError("the page tests need node on PATH")
 
 
+def reading_position_js() -> str:
+    """The page's saved reading positions: the storage, the save and the restore."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    start = html.index("const CHAT_POSITIONS_MAX = ")
+    return html[start : html.index("window.addEventListener('pagehide', saveCurrentChatPosition)", start)]
+
+
 def rust_strings(source: str, name: str) -> list[str]:
     """The strings of one ``pub const`` list under rust/crates.
 

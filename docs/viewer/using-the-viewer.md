@@ -279,6 +279,12 @@ When a group was converted to a supergroup, a banner says "This group continues 
 
 ## Moving through time
 
+### Return to where you left off
+
+A chat or forum topic opens again at the message where you stopped reading. If you were at the newest message, it opens at the newest message. It also does so when the message where you stopped is no longer in the archive, or when a filter hides it. A link to a message, a search result and a date still open at their own message.
+
+Your browser keeps the last 200 positions for each login. Another browser or another login does not see them. **Log out** deletes the positions of your login from the browser.
+
 ### Pinned messages
 
 A bar under the chat header shows the current pinned message. When more than one message is pinned, it reads "Pinned message #2" and its line splits into one segment per pin, up to four, with the one shown in the accent colour. A pinned photo or file with no text reads "Photo", "Video" and so on. Click the text to scroll to that message and move the bar to the next pin. This only works for a pinned message already loaded in the pane. For older pins, click the list button to open the view of every pinned message, titled for example "3 pinned messages".

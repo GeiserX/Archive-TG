@@ -14,7 +14,7 @@ import json
 import re
 import unittest
 
-from page import STATIC
+from page import STATIC, reading_position_js
 from test_frontend_bootstrap import (
     INDEX_HTML,
     _producer_prelude,
@@ -109,7 +109,7 @@ _SEARCH_RESULT_DECLARATION = (
     "const openMessageSearchResult = async (row, externalGuard = null) =>",
 )
 _WINDOW_DECLARATION = (
-    "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>",
+    "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>",
     "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false) =>",
 )
 
@@ -624,7 +624,7 @@ PANE_ROWS = [messageRow(4)]
 """
             + _setup_function(
                 self.html,
-                "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>",
+                "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>",
             )
         )
         out = _run_setup_program(
@@ -831,6 +831,7 @@ const userRole = ref('master')
 const currentUsername = ref('a')
 const showAdminPanel = ref(false)
 const localStorage = { removeItem: () => {} }
+const forgetChatPositions = () => {}
 const unsubscribeFromPush = async () => {}
 let LOGOUT_URL = null
 const fetch = async () => ({ json: async () => ({ logout_url: LOGOUT_URL }) })
@@ -1043,10 +1044,16 @@ const loadNewerSentinel = ref(null)
 // One pane with one row, for message 42 of whichever chat is open. relayout()
 // is a late size change: every live observer of the hold sees it.
 const SMOOTH = []
-const pane = { scrollTop: 0, clientHeight: 400, children: [], getBoundingClientRect: () => ({ top: 0 }), contains: () => true }
+const pane = {
+    scrollTop: 0, clientHeight: 400, children: [], contains: () => true,
+    getBoundingClientRect: () => ({ top: 0, bottom: 400 }), querySelectorAll: () => pane.children,
+}
 const row42 = {
     offset: 1000, height: 100, dataset: { msgId: '42' }, querySelector: () => null,
-    getBoundingClientRect() { return { top: this.offset - pane.scrollTop, height: this.height } },
+    getBoundingClientRect() {
+        const top = this.offset - pane.scrollTop
+        return { top, height: this.height, bottom: top + this.height }
+    },
     scrollIntoView: (options) => SMOOTH.push(options),
 }
 pane.children.push(row42)
@@ -1152,6 +1159,17 @@ const searchInput = ref(null)
 const chatSearchResults = ref(null)
 const chatSearchListRows = { get value() { return messageFilterOn() ? messages.value : chatSearchHits.value } }
 const chatSearchScopeIsCrossChat = () => false
+// The signed-in reader, whose reading positions this browser keeps.
+const isAuthenticated = ref(true)
+const currentUsername = ref('reader')
+let signingOut = false
+const POSITIONS = {}
+const localStorage = {
+    getItem: (key) => POSITIONS[key] ?? null,
+    setItem: (key, value) => { POSITIONS[key] = String(value) },
+    removeItem: (key) => { delete POSITIONS[key] },
+}
+const requestAnimationFrame = (fn) => setTimeout(fn, 1)
 """
 
 
@@ -1170,6 +1188,7 @@ class TestTheReaderLeavingAbandonsTheLink(unittest.TestCase):
                 # The pane's own near-bottom rule, which the chat open snaps by.
                 _setup_slice(html, "const STICK_TO_BOTTOM_PX = "),
                 _setup_function(html, "const isNearMessageBottom = (container) =>"),
+                reading_position_js(),
                 setup,
                 _link_state(html),
                 # The page loads.
@@ -2109,7 +2128,10 @@ const nextTick = (fn) => Promise.resolve().then(fn)
 const SMOOTH = []
 const makeNode = (offset, height) => ({
     offset, height, dataset: { msgId: '42' }, querySelector: () => null,
-    getBoundingClientRect() { return { top: this.offset - pane.scrollTop, height: this.height } },
+    getBoundingClientRect() {
+        const top = this.offset - pane.scrollTop
+        return { top, height: this.height, bottom: top + this.height }
+    },
     scrollIntoView: (options) => SMOOTH.push(options),
 })
 let node = makeNode(1000, 100)

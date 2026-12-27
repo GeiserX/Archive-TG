@@ -695,6 +695,7 @@ const resetPendingMediaNotice = () => {};
 const messageWindowIsContiguous = ref(true);
 const unseenMessageCount = ref(0);
 const showScrollToBottom = ref(true);
+let chatPositionHeld = false;
 let chatVersion = 0;
 const loading = ref(false);
 const messages = ref([{ id: 9 }]);
@@ -2164,6 +2165,10 @@ const loading = ref(false);
 const messages = ref([{ id: 3 }]);
 const selectedChat = ref({ ref: 'chat' });
 const noteViewPick = () => order.push('pick');
+const holdChatPosition = () => order.push('hold');
+const restoreChatPosition = async () => { order.push('restore'); return chatVersion; };
+const messagesContainer = ref(null);
+const isNearMessageBottom = () => true;
 const resetChatSearchState = () => order.push('reset');
 const resetMessagePagination = () => {};
 const loadMessages = async () => { order.push('load'); };
@@ -2176,7 +2181,7 @@ const scrollToBottom = () => {};
         + """
 (async () => {
     await clearChatSearchView();
-    assert.deepEqual(order, ['pick', 'reset', 'load']);
+    assert.deepEqual(order, ['pick', 'hold', 'reset', 'load', 'restore']);
     assert.equal(messageHighlight.value, null);
 })().catch(error => {
     process.stderr.write(`${error.stack}\\n`);

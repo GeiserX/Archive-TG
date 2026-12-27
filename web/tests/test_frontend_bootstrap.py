@@ -496,7 +496,7 @@ def test_jump_to_message_resets_history_pagination():
     html = INDEX_HTML.read_text(encoding="utf-8")
 
     jump_start = html.index(
-        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>"
+        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>"
     )
     jump_body = html[jump_start : html.index("watch(showMediaGallery", jump_start)]
 
@@ -516,7 +516,7 @@ def test_jump_window_suppresses_realtime_poll():
     html = INDEX_HTML.read_text(encoding="utf-8")
 
     jump_start = html.index(
-        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>"
+        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>"
     )
     jump_body = html[jump_start : html.index("watch(showMediaGallery", jump_start)]
     refresh_start = html.index("const checkForNewMessages = async () =>")
@@ -551,7 +551,7 @@ def test_jump_window_fetches_context_and_scrolls_to_target():
     html = INDEX_HTML.read_text(encoding="utf-8")
 
     jump_start = html.index(
-        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>"
+        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>"
     )
     jump_body = html[jump_start : html.index("watch(showMediaGallery", jump_start)]
 
@@ -833,7 +833,7 @@ def test_toast_exists_and_is_wired_into_jump_failure_path():
     assert "showToast," in html
 
     jump_start = html.index(
-        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>"
+        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>"
     )
     jump_body = html[jump_start : html.index("watch(showMediaGallery", jump_start)]
     assert "showToast(t('Could not load messages around that message'))" in jump_body
@@ -946,7 +946,7 @@ def test_detached_window_loads_newer_pages_with_independent_state():
     assert "newestMessageId = newest.id" in loader_body
 
     jump_start = html.index(
-        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>"
+        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>"
     )
     jump_body = html[jump_start : html.index("watch(showMediaGallery", jump_start)]
     assert "newestMessageId = newestLoadedMessageId()" in jump_body
@@ -1093,7 +1093,7 @@ def test_all_pane_requests_use_retained_topic_scope():
     html = INDEX_HTML.read_text(encoding="utf-8")
 
     jump_start = html.index(
-        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>"
+        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>"
     )
     jump_body = html[jump_start : html.index("watch(showMediaGallery", jump_start)]
     refresh_start = html.index("const checkForNewMessages = async () =>")
@@ -1270,7 +1270,7 @@ def test_date_jump_latest_intent_wins_and_cancellation_propagates_to_window_load
     assert "() => jump.current() && jumpRequestSeq === dateJumpRequestSeq" in jump_body
 
     window_start = html.index(
-        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>"
+        "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>"
     )
     window_body = html[window_start : html.index("watch(showMediaGallery", window_start)]
     assert "const isCurrentIntent = () =>" in window_body
@@ -2165,6 +2165,11 @@ const loadPinnedMessages = async () => {}
 const getChatName = (chat) => chat.title || ''
 const navigateTo = (entry) => { navStack.value.push(entry) }
 const noteViewPick = () => {}
+const saveCurrentChatPosition = () => {}
+const holdChatPosition = () => {}
+const restoreChatPosition = async () => chatVersion
+const messagesContainer = { value: null }
+const isNearMessageBottom = () => true
 const keepChatSearch = () => {}
 const loadTopics = async (ref) => { topics.value = TOPICS_BY_REF[ref] || [] }
 const startViewJump = () => ({ current: () => true, pick: (open) => open() })
@@ -2880,7 +2885,7 @@ const loadNewerSentinel = { value: null }
 """
             + _setup_function(
                 self.html,
-                "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) =>",
+                "const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) =>",
             )
         )
         epilogue = """

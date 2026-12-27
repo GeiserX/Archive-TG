@@ -13798,13 +13798,15 @@
                 }
 
                 const selectTopic = async (chat, topic, options = {}) => {
+                    saveCurrentChatPosition()
                     noteViewPick()
                     const view = viewTicket()
                     // Invalidate any in-flight loads from previous chat/topic
-                    const myVersion = ++chatVersion
+                    let myVersion = ++chatVersion
                     stopMessageRefresh()
                     loading.value = false
 
+                    holdChatPosition()
                     // Push topic chat view onto nav stack
                     navStack.value.push({ type: 'chat', chatRef: chat.ref, topicId: topic.id, topicTitle: topic.title })
                     selectedChat.value = chat
@@ -13824,13 +13826,16 @@
                     if (!options.skipInitialLoad) {
                         await loadMessages()
                         if (chatVersion !== myVersion) return
+                        myVersion = await restoreChatPosition(view)
+                        if (chatVersion !== myVersion) return
 
                         await loadChatStats(chat.ref)
 
                         await nextTick()
                         if (chatVersion !== myVersion) return
 
-                        if (view.current()) scrollToBottom()
+                        // A restored position, or a reader who already scrolled up, stays.
+                        if (view.current() && isNearMessageBottom(messagesContainer.value)) scrollToBottom()
                         setupMessagesScrollObserver()
                         startMessageRefresh()
                     } else {
@@ -16771,6 +16776,7 @@
                     // From here a 401 (a poll the server refuses meanwhile) is this
                     // sign-out, not a session that ended on its own.
                     signingOut = true
+                    forgetChatPositions()
                     // Signing out is a view change: a jump on its way stops. A held link
                     // belongs to this session, so it goes too, and the next sign-in on
                     // this tab does not open it. A session that ends on its own keeps
@@ -17028,6 +17034,7 @@
                 // opening, so a refresh does not reopen the chat the reader left. The
                 // panels that show the chat close with it, and its 3 s refresh stops.
                 const closeChat = () => {
+                    saveCurrentChatPosition()
                     noteViewPick()
                     // In-flight loads of the closed chat discard themselves: a late
                     // message window must not fill or toast on a closed pane.
@@ -17052,7 +17059,9 @@
                     return loadMessagesAroundId(messageId, externalGuard, instant, hold)
                 }
 
-                const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false) => {
+                // `land` places the view once the window is drawn. Without it the window is a
+                // jump, which scrolls to its message and outlines it.
+                const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) => {
                     const messageDate = typeof jumpDateById !== 'undefined' ? (jumpDateById.get(messageId) || null) : null
                     if (typeof jumpDateById !== 'undefined') jumpDateById.delete(messageId)
                     if (!selectedChat.value) return false
@@ -17074,8 +17083,9 @@
                         // messages fetch — without it a topic view jumps into cross-topic rows.
                         const topicId = activeTopicId()
                         const topicParam = topicId == null ? '' : `&topic_id=${topicId}`
-                        // Instant jumps come from the hit navigator. Explicit
-                        // links and date jumps must still reach a hidden row.
+                        // Instant jumps come from the hit navigator or a restored
+                        // reading position. Explicit links and date jumps must still
+                        // reach a hidden row.
                         const searchFilters = instant ? viewerFilterParams() : ''
                         const fetchWindow = async (cursor) => {
                             const url = `/api/chats/${encodeURIComponent(selectedChat.value.ref)}/messages?${cursor}&limit=${windowLimit}${topicParam}${searchFilters}`
@@ -17134,7 +17144,7 @@
                         // The reader changed the view (a search, a forum's topic list) but
                         // kept this pane: it keeps the messages, and the jump ends here.
                         if (epoch !== viewEpoch) return
-                        const found = await scrollToMessage(messageId, instant, hold)
+                        const found = await (land ? land() : scrollToMessage(messageId, instant, hold))
                         if (!isCurrentIntent()) return
                         return found
                     } catch (e) {
@@ -17731,6 +17741,7 @@
                 }
 
                 const selectChat = async (chat, options = {}) => {
+                    saveCurrentChatPosition()
                     noteViewPick()
                     // v6.2.0: If forum chat, open topics list instead
                     if (chat.is_forum) {
@@ -17744,10 +17755,11 @@
                     // the chat loads keeps the place it chose.
                     const view = viewTicket()
                     // Invalidate any in-flight loads from previous chat
-                    const myVersion = ++chatVersion
+                    let myVersion = ++chatVersion
                     stopMessageRefresh()
                     loading.value = false  // Reset gate so loadMessages can proceed
 
+                    holdChatPosition()
                     selectedChat.value = chat
                     selectedPaneTopic.value = null
                     messages.value = []
@@ -17765,12 +17777,15 @@
                     if (!options.skipInitialLoad) {
                         await loadMessages()
                         if (chatVersion !== myVersion) return  // Another chat was selected, abort
+                        myVersion = await restoreChatPosition(view)
+                        if (chatVersion !== myVersion) return
                         await loadChatStats(chat.ref)  // Load stats for this chat
                         await loadPinnedMessages(chat.ref)  // Load pinned messages for this chat
                         await nextTick()
                         if (chatVersion !== myVersion) return
                         // The rows were on screen while the stats and pins loaded. A
-                        // reader who already scrolled up keeps their place (#909).
+                        // reader who already scrolled up keeps their place (#909), and
+                        // so does a restored position.
                         if (view.current() && isNearMessageBottom(messagesContainer.value)) scrollToBottom()
                         // Setup observer for auto-loading older messages
                         setupMessagesScrollObserver()
@@ -17971,11 +17986,15 @@
                 }
 
                 // Retry after failed fetches, from the empty pane's button.
-                const retryLoadMessages = () => {
+                const retryLoadMessages = async () => {
                     loadFailureStreak = 0
                     messagesLoadError.value = false
                     hasMore.value = true
-                    loadMessages()
+                    const view = viewTicket()
+                    const myVersion = chatVersion
+                    await loadMessages()
+                    // The failed opening never reached the saved position.
+                    if (chatVersion === myVersion && chatPositionHeld && !messageFilterOn()) await restoreChatPosition(view)
                 }
 
                 const loadMessages = async () => {
@@ -18493,7 +18512,8 @@
                     if (!selectedChat.value) return
                     noteViewPick()
                     const view = viewTicket()
-                    const myVersion = ++chatVersion
+                    let myVersion = ++chatVersion
+                    if (toBottom) holdChatPosition()
                     resetChatSearchState()
                     messageHighlight.value = null
                     loading.value = false
@@ -18503,9 +18523,14 @@
                     if (chatVersion !== myVersion) return
                     await nextTick()
                     if (chatVersion !== myVersion) return
+                    // The reader goes back to where the search or filter found them.
+                    if (toBottom) {
+                        myVersion = await restoreChatPosition(view)
+                        if (chatVersion !== myVersion) return
+                    }
                     setupMessagesScrollObserver()
                     startMessageRefresh()
-                    if (toBottom && view.current()) scrollToBottom()
+                    if (toBottom && view.current() && isNearMessageBottom(messagesContainer.value)) scrollToBottom()
                 }
 
                 const searchMessages = async () => {
@@ -18907,6 +18932,145 @@
                     }, 300) // 300ms debounce, same as the sidebar search
                 }
 
+                // ---- Remember the last reading position per chat (and forum topic) ----
+                // Telegram Android restores the chat's last position instead of jumping
+                // to the newest message. The archive has no server-side read state, so
+                // the anchor is kept in this browser, per login: the bottom visible
+                // message id and the gap from its lower edge to the pane's, or just "at
+                // bottom". The pane is bottom-anchored (flex-col-reverse), so that gap
+                // survives another window height and a bar that appears above the pane.
+                const CHAT_POSITIONS_MAX = 200
+                const chatPositionsKey = () => `viewerChatPositions:${currentUsername.value}`
+                const chatPositionKey = (ref, topicId) => `${ref}#${topicId == null ? '' : topicId}`
+                let chatPositionSaveTimer = null
+                // True while a pane opens, until its saved position is back or known to
+                // be gone. A pane near the bottom then says nothing about the reader, so
+                // it is not saved: a slow or failed load must not replace the position.
+                let chatPositionHeld = false
+                const holdChatPosition = () => {
+                    chatPositionHeld = true
+                    // The next rows open at the bottom, whatever the last ones showed, so
+                    // any other scroll position while they load is the reader's own.
+                    if (messagesContainer.value) messagesContainer.value.scrollTop = 0
+                }
+                const readAllChatPositions = () => {
+                    try {
+                        const parsed = JSON.parse(localStorage.getItem(chatPositionsKey()) || '{}')
+                        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+                    } catch (e) {
+                        return {}
+                    }
+                }
+                // The saved anchor, or null when there is none or it cannot be used. The
+                // id goes into a selector and a URL, so only a real message id passes.
+                const readChatPosition = (ref, topicId) => {
+                    const entry = readAllChatPositions()[chatPositionKey(ref, topicId)]
+                    return Number.isSafeInteger(entry?.id) && entry.id > 0 && Number.isFinite(entry.offset) ? entry : null
+                }
+                const writeChatPosition = (ref, topicId, pos) => {
+                    try {
+                        const all = readAllChatPositions()
+                        all[chatPositionKey(ref, topicId)] = { ...pos, updated: Date.now() }
+                        const keys = Object.keys(all)
+                        if (keys.length > CHAT_POSITIONS_MAX) {
+                            keys.sort((a, b) => (Number(all[a]?.updated) || 0) - (Number(all[b]?.updated) || 0))
+                            for (const key of keys.slice(0, keys.length - CHAT_POSITIONS_MAX)) delete all[key]
+                        }
+                        localStorage.setItem(chatPositionsKey(), JSON.stringify(all))
+                    } catch (e) { /* private mode / storage full: the position is not kept */ }
+                }
+                // Signing out on a shared browser leaves no trace of what was read.
+                const forgetChatPositions = () => {
+                    clearTimeout(chatPositionSaveTimer)
+                    try { localStorage.removeItem(chatPositionsKey()) } catch (e) { /* private mode */ }
+                }
+                // The visible rows in a flex-col-reverse list: the lowest one on screen
+                // is the newest message the reader has reached.
+                const bottomVisibleMessageAnchor = (container) => {
+                    const cRect = container.getBoundingClientRect()
+                    let best = null
+                    for (const el of container.querySelectorAll('[data-msg-id]')) {
+                        const r = el.getBoundingClientRect()
+                        if (r.bottom <= cRect.top || r.top >= cRect.bottom) continue
+                        if (!best || r.bottom > best.rect.bottom) best = { el, rect: r }
+                    }
+                    if (!best) return null
+                    return { id: Number(best.el.dataset.msgId), offset: Math.round(cRect.bottom - best.rect.bottom) }
+                }
+                const saveCurrentChatPosition = () => {
+                    clearTimeout(chatPositionSaveTimer)
+                    // Signed out, or on the way: nothing may be written back.
+                    if (signingOut || !isAuthenticated.value || !currentUsername.value) return
+                    const container = messagesContainer.value
+                    // No rows yet, or a pane a phone hides: its scrollTop is not a place.
+                    if (!selectedChat.value || !messages.value.length || !container?.clientHeight) return
+                    if (messageFilterOn() || messageSearchActive() || showPinnedOnly.value) return
+                    const nearBottom = isNearMessageBottom(container)
+                    if (nearBottom && chatPositionHeld) return
+                    // The lower edge of an older window is not the newest message.
+                    const pos = nearBottom && !hasMoreNewer.value
+                        ? { atBottom: true } : bottomVisibleMessageAnchor(container)
+                    if (pos) writeChatPosition(selectedChat.value.ref, activeTopicId(), pos)
+                }
+                const scheduleChatPositionSave = () => {
+                    clearTimeout(chatPositionSaveTimer)
+                    chatPositionSaveTimer = setTimeout(saveCurrentChatPosition, 300)
+                }
+                // Put the reader back where they left the pane that just loaded. The
+                // opening's ticket (view) and the reader's own scroll both outrank it: a
+                // jump, a search or a scroll made meanwhile keeps its place. Returns the
+                // chatVersion the opening goes on under, or null when a newer load owns
+                // the pane. Without a position to restore the pane stays at the bottom.
+                const restoreChatPosition = async (view) => {
+                    let version = chatVersion
+                    await nextTick()
+                    if (chatVersion !== version) return null
+                    // Nothing loaded: the position waits for a retry or the next opening.
+                    if (!messages.value.length || !view.current()) return version
+                    const pos = readChatPosition(selectedChat.value.ref, activeTopicId())
+                    // Where this code left the pane. Anywhere else, the reader moved it.
+                    let top = 0
+                    const untouched = () => view.current() && !!messagesContainer.value &&
+                        Math.abs(messagesContainer.value.scrollTop - top) <= 1
+                    const place = () => {
+                        const pane = messagesContainer.value
+                        const row = findMessageElement(pos.id)
+                        if (!row) return false
+                        pane.scrollTop += row.getBoundingClientRect().bottom + pos.offset - pane.getBoundingClientRect().bottom
+                        top = pane.scrollTop
+                        return true
+                    }
+                    if (pos && untouched() && !place()) {
+                        let gone = false
+                        const opening = loadMessagesAroundId(pos.id, untouched, true, false, () => {
+                            gone = !place()
+                            return !gone
+                        })
+                        version = chatVersion
+                        const found = await opening
+                        if (chatVersion !== version) return null
+                        if (gone) {
+                            // Deleted, or hidden by a viewer filter: back to the newest page.
+                            const latest = view.pick(scrollToLatest)
+                            version = chatVersion
+                            await latest
+                            if (chatVersion !== version) return null
+                        } else if (found === false) {
+                            return version  // The window failed to load: keep the position.
+                        }
+                    }
+                    if (!view.current()) return version
+                    chatPositionHeld = false
+                    // Rows can still change height as they settle over the next frames.
+                    const settle = (frames) => requestAnimationFrame(() => {
+                        if (chatVersion !== version || !untouched() || !place()) return
+                        if (frames > 1) settle(frames - 1)
+                    })
+                    if (pos && top !== 0) settle(2)
+                    return version
+                }
+                window.addEventListener('pagehide', saveCurrentChatPosition)
+
                 const handleScroll = (e) => {
                     const { scrollTop } = e.target
 
@@ -18928,6 +19092,7 @@
 
                     // Keep the floating day pill in step with the viewport (#249).
                     queueFloatingDateUpdate()
+                    scheduleChatPositionSave()
                 }
 
                 // Manual load more function (fallback for when infinite scroll doesn't trigger)
@@ -18987,6 +19152,7 @@
                 const scrollToLatest = async () => {
                     noteViewPick()
                     keepChatSearch()
+                    chatPositionHeld = false
                     const view = viewTicket()
                     showScrollToBottom.value = false
                     unseenMessageCount.value = 0
@@ -21869,6 +22035,7 @@
                 const jumpTarget = ref(null)
                 let jumpTargetTimer = null
                 const markJumpTarget = (msgId) => {
+                    chatPositionHeld = false  // the jump chose the reader's place
                     jumpTarget.value = { chatRef: selectedChat.value?.ref ?? null, id: Number(msgId) }
                     clearTimeout(jumpTargetTimer)
                     jumpTargetTimer = setTimeout(() => { jumpTarget.value = null }, JUMP_OUTLINE_MS)
@@ -24208,6 +24375,7 @@
                         }
                         const data = await res.json()
                         if (data.current_session_ended) {
+                            forgetChatPositions()
                             // Only now, so a refused or failed request leaves push as it was.
                             // The server already deleted this user's push channels; this
                             // drops the browser side, and push_enabled must go or the next
