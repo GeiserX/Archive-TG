@@ -148,6 +148,8 @@ pub trait Storage {
     fn upsert_media(&mut self, key: ChatKey, row: Media) -> Result<()>;
     /// Publish a copied attachment only if no other ID owns this message.
     /// Serialize the check and write with backup. False means backup won.
+    /// [`Error::RefusedMedia`](crate::Error::RefusedMedia), here and in the two
+    /// methods below, means the database refused the row and wrote nothing.
     fn publish_media(&mut self, key: ChatKey, row: Media) -> Result<bool>;
     /// Apply the same publication guard to a verified metadata refresh.
     /// False also means the row is gone, changed type or path, was

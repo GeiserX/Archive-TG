@@ -409,11 +409,7 @@ impl Pending {
     ) -> Result<Outcome> {
         // A verified replay of the archived file only refreshes metadata.
         if seen.is_some() && created.is_none() {
-            return Ok(if db.refresh_media(key, self.row)? {
-                Outcome::Saved
-            } else {
-                Outcome::Skipped
-            });
+            return settled(db.refresh_media(key, self.row));
         }
         // New bytes: the archive's old hash does not describe them.
         self.row.content_hash = None;
@@ -422,12 +418,12 @@ impl Pending {
         // have removed both. A storage error can mean the commit
         // succeeded. Only undo a definite loss, and never unlink a file
         // the winner adopted.
-        let published = match &seen {
-            Some(seen) => db.replace_media(key, seen, self.row.clone())?,
-            None => db.publish_media(key, self.row.clone())?,
-        };
-        if published {
-            return Ok(Outcome::Saved);
+        let outcome = settled(match &seen {
+            Some(seen) => db.replace_media(key, seen, self.row.clone()),
+            None => db.publish_media(key, self.row.clone()),
+        })?;
+        if outcome == Outcome::Saved {
+            return Ok(outcome);
         }
         if let Some(file) = created
             && !db.media_rows(key, self.row.message_id)?.iter().any(|m| {
@@ -440,7 +436,19 @@ impl Pending {
         {
             return Err(err.into());
         }
-        Ok(Outcome::Skipped)
+        Ok(outcome)
+    }
+}
+
+/// Another writer's file is there to stay. A refused row can go in later.
+fn settled(published: Result<bool>) -> Result<Outcome> {
+    match published {
+        Err(crate::Error::RefusedMedia) => Ok(Outcome::Retry),
+        published => Ok(if published? {
+            Outcome::Saved
+        } else {
+            Outcome::Skipped
+        }),
     }
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    ReadError, Result, Source, Store, Time, now,
+    Error, ReadError, Result, Source, Store, Time, now,
     store::{Rest, tried},
     wire,
 };
@@ -118,7 +118,20 @@ pub(super) async fn finish_parts(
             Ok(reply) => {
                 let fetched = wire::batch(peer, &[message], &reply);
                 match fetched.present.as_slice() {
-                    [e::Message::Message(full)] => store.finish(chat, id, Some(full)).await?,
+                    [e::Message::Message(full)] => {
+                        match store.finish(chat, id, Some(full)).await {
+                            // Only this text cannot be stored. The others go on.
+                            Err(e @ (Error::Refused(_) | Error::Invalid)) => {
+                                ta_say::say!(
+                                    Warn,
+                                    "telegram_backup",
+                                    "Could not store the rest of a partial rich message: {e}"
+                                );
+                                Rest::Other
+                            }
+                            rest => rest?,
+                        }
+                    }
                     _ => Rest::Other,
                 }
             }

@@ -288,7 +288,7 @@ impl<'a> Store<'a> {
             };
             if let e::Message::Message(m) = m {
                 let expanded = batch.expanded.remove(&m.id);
-                match tx.edit(key, m, expanded, &mut emoji).await {
+                match tx.edit(key, m, expanded, batch.held, &mut emoji).await {
                     Err(Error::Invalid) => {
                         damaged += 1;
                         continue;

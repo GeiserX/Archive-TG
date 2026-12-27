@@ -223,6 +223,36 @@ async fn a_version_that_fails_keeps_the_old_text(db: Database, refuse: &'static 
     };
     assert_eq!(row, (2, 1, 2, 2));
     assert_eq!(l.stats().edits_applied, 2);
+    const HELD: &str = "SELECT key FROM metadata WHERE key LIKE 'held_edit:%'";
+    let held: Vec<String> = match &db {
+        Database::Sqlite(p) => sqlx::query_scalar(HELD).fetch_all(p).await.unwrap(),
+        Database::Postgres(p) => sqlx::query_scalar(HELD).fetch_all(p).await.unwrap(),
+    };
+    assert_eq!(held, ["held_edit:1:7:2"]);
+    // The new message comes again, now with its edited text. Nobody is told a
+    // text that the archive does not hold.
+    let mut rx = l.subscribe();
+    let again = || {
+        let mut m = msg(7, 2, "third");
+        m.edit_date = Some(60);
+        batch(vec![new(m)])
+    };
+    l.apply(&mut Offline, &again()).await.unwrap();
+    assert!(rx.try_recv().is_err());
+    match &db {
+        Database::Sqlite(p) => sqlx::raw_sql("DROP TRIGGER no_version")
+            .execute(p)
+            .await
+            .map(drop),
+        Database::Postgres(p) => sqlx::raw_sql("DROP TRIGGER no_version ON message_versions")
+            .execute(p)
+            .await
+            .map(drop),
+    }
+    .unwrap();
+    l.apply(&mut Offline, &again()).await.unwrap();
+    let told = rx.try_recv().unwrap();
+    assert_eq!(told["data"]["message"]["text"], "third");
 }
 
 #[tokio::test]

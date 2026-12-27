@@ -352,3 +352,68 @@ async fn a_refused_sender_or_file_row_costs_only_itself() {
     assert_eq!(list(&db, files).await, "1,3");
     assert_eq!(on_disk(&root).len(), 2);
 }
+
+/// A refused file row is not a lost race with a backup, for each way to write it.
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_refused_file_row_is_not_a_lost_race() {
+    let cluster = Cluster::new();
+    let db = cluster.database("race").await;
+    let seen = import(&db, |store| {
+        store.upsert_chat(KEY, ChatPatch::default()).unwrap();
+        store
+            .upsert_messages(KEY, vec![message(3, "three"), message(4, "four")])
+            .unwrap();
+        assert!(store.publish_media(KEY, file("a", 3)).unwrap());
+        // Another file has the message.
+        assert!(!store.publish_media(KEY, file("b", 3)).unwrap());
+        store.media_rows(KEY, 3).unwrap().remove(0)
+    })
+    .await;
+    refuse(&db, "media", "NEW.message_id IN (3,4)", "22001").await;
+    import(&db, move |store| {
+        for written in [
+            store.publish_media(KEY, file("c", 4)),
+            store.refresh_media(KEY, seen.clone()),
+            store.replace_media(KEY, &seen, seen.clone()),
+        ] {
+            assert!(
+                matches!(written, Err(ta_import::Error::RefusedMedia)),
+                "{written:?}"
+            );
+        }
+    })
+    .await;
+}
+
+/// Without `--merge` too, the next import of the same export tries the file of
+/// a refused row again.
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn the_next_import_tries_a_refused_file_again() {
+    let cluster = Cluster::new();
+    let db = cluster.database("again").await;
+    refuse(&db, "media", "NEW.message_id=3", "22001").await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("result.json"), EXPORT).unwrap();
+    std::fs::write(dir.path().join("good.bin"), b"good").unwrap();
+    std::fs::write(dir.path().join("bad.bin"), b"bad").unwrap();
+    let root = dir.path().join("media");
+    let options = ta_import_store::Options::default();
+    let run = async || {
+        let done = ta_import_store::import(&db, dir.path(), &root, &options).await;
+        let done = done.unwrap();
+        (done.total_messages, done.total_media)
+    };
+    let files = "SELECT CAST(message_id AS TEXT) FROM media ORDER BY message_id";
+    assert_eq!(run().await, (4, 1));
+    // Refused again, it still waits.
+    assert_eq!(run().await, (0, 0));
+    assert_eq!(list(&db, files).await, "1");
+    // No copy stays on disk without a row.
+    assert_eq!(on_disk(&root).len(), 1);
+    accept(&db, "media").await;
+    assert_eq!(run().await, (0, 1));
+    assert_eq!(list(&db, files).await, "1,3");
+    assert_eq!(on_disk(&root).len(), 2);
+}

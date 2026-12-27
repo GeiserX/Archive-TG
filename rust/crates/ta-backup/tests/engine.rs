@@ -4554,6 +4554,18 @@ async fn a_version_that_fails_keeps_the_old_text(db: &Database, a: &Archive) {
         Database::Postgres(p) => sqlx::query_as(OLD).fetch_one(p).await.unwrap(),
     };
     assert_eq!(old.0, 1);
+    // The cursor has passed the message, so its number waits for the next backup.
+    const HELD: &str = "SELECT key FROM metadata WHERE key LIKE 'held_edit:%'";
+    let held: Vec<String> = match db {
+        Database::Sqlite(p) => sqlx::query_scalar(HELD).fetch_all(p).await.unwrap(),
+        Database::Postgres(p) => sqlx::query_scalar(HELD).fetch_all(p).await.unwrap(),
+    };
+    assert_eq!(held, ["held_edit:1:44:2"]);
+    sql(
+        db,
+        "DELETE FROM metadata WHERE key LIKE 'held_edit:%'".into(),
+    )
+    .await;
     let on = if matches!(db, Database::Postgres(_)) {
         "ON message_versions"
     } else {

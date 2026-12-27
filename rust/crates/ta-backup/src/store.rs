@@ -661,7 +661,7 @@ impl Tx {
     }
 
     /// False when the version cannot be stored. The caller then keeps the old
-    /// text and its edit date, and a later run tries the edit again. The rest
+    /// text and its edit date, and the next run tries the edit again. The rest
     /// of the batch and the cursor are still written. On a lost connection the
     /// rollback fails too and ends the transaction.
     async fn keep_version(&mut self, v: &Version<'_>) -> Result<bool> {
@@ -905,8 +905,14 @@ impl Tx {
             })
             .await?;
         }
-        // Without a version of it, the old text and its format stay.
+        // Without a version of it, the old text and its format stay. The cursor
+        // moves on, so the next backup needs the message's number to ask again.
         let apply = apply && kept;
+        if !kept {
+            let key = format!("{}{chat}:{}", crate::held_edit_prefix(a), m.id);
+            let tried = ta_clock::now().naive_utc().format("%FT%T%.6f");
+            self.meta(&key, &tried.to_string()).await?;
+        }
         let before = previous.clone();
         if fields.is_some() && mergeable {
             self.merge_payloads(a, chat, m.id, receipt, &mut previous, raw)

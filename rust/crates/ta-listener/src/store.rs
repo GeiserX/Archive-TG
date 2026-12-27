@@ -1179,7 +1179,7 @@ impl Listener<'_> {
             edited.unwrap_or(date)
         };
         // Without a version of it, the old text stays with its format and its edit
-        // date. The check for edits reads the message again.
+        // date. The next backup asks for the message again.
         let mut held = false;
         if apply && !completed {
             write!(tx, "SAVEPOINT message_version");
@@ -1223,6 +1223,14 @@ impl Listener<'_> {
                 );
             }
             write!(tx, "RELEASE SAVEPOINT message_version");
+            if held {
+                write!(
+                    tx,
+                    "INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    format!("{}{c}:{id}", ta_backup::held_edit_prefix(a)),
+                    ta_clock::now().naive_utc().format("%FT%T%.6f").to_string()
+                );
+            }
         }
         let apply = apply && !held;
         if let Some(raw) = archived.as_mut() {
@@ -1517,9 +1525,11 @@ impl Listener<'_> {
     }
 
     /// Telegram does not repeat the reactions that came while this listener was
-    /// away. Leave the time of its last sign of life for the next backup, which
-    /// reads the reactions of the recent messages once. An earlier absence that
-    /// no backup has seen yet stays. The first start of all misses nothing.
+    /// away. Leave the time of its last sign of life and that of its return for
+    /// the next backup, which reads the reactions of the recent messages once. An
+    /// earlier absence that no backup has seen yet keeps its start. The new return
+    /// tells a backup that what it read before misses this absence. The first
+    /// start of all misses nothing.
     pub(super) async fn note_away(&self, now: DateTime<Utc>) -> Result<()> {
         if !self.config.base.listener.listen_reactions {
             return Ok(());
@@ -1545,11 +1555,20 @@ impl Listener<'_> {
             },
         };
         let mut tx = self.writer().await?;
+        let key = ta_backup::listener_away_key(account);
+        let mark: Option<(Option<String>,)> = rows!(
+            &mut tx,
+            fetch_optional,
+            "SELECT value FROM metadata WHERE key=$1",
+            &key
+        );
+        let first = mark.and_then(|(mark,)| Some(mark?.split_once(' ')?.0.to_owned()));
+        let since = first.unwrap_or_else(|| since.to_rfc3339());
         write!(
             &mut tx,
-            "INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING",
-            ta_backup::listener_away_key(account),
-            since.to_rfc3339()
+            "INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            key,
+            format!("{since} {}", now.to_rfc3339())
         );
         Ok(tx.commit().await?)
     }

@@ -144,6 +144,43 @@ async fn a_later_backup_completes_a_text_that_arrived_in_part_on_postgres() {
     db.close().await;
 }
 
+/// The database refuses one whole text. That holds back none of the others.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_refused_text_does_not_hold_back_the_others_on_postgres() {
+    let (_cluster, db) = postgres::cluster().await;
+    execute(&db, CHAT.into()).await;
+    stored(&db, 2).await;
+    execute(
+        &db,
+        "CREATE FUNCTION no_text() RETURNS trigger LANGUAGE plpgsql
+         AS 'BEGIN RAISE EXCEPTION ''synthetic'' USING ERRCODE=''22021''; END';
+         CREATE TRIGGER no_text BEFORE UPDATE ON messages
+         FOR EACH ROW WHEN (NEW.id=10) EXECUTE FUNCTION no_text()"
+            .into(),
+    )
+    .await;
+    let store = Store::new(&db, 1, 10).await.unwrap();
+    // The refused text comes first.
+    store.parts().await.unwrap();
+    store
+        .save_meta("rich_part:1:42:11", "2024-01-01T00:00:00.000000".into())
+        .await
+        .unwrap();
+    let s = Synthetic::default();
+    for id in [10, 11] {
+        let whole = page(vec![rich(id, "The north lot", false).into()]);
+        s.rich.borrow_mut().push_back(Ok(whole));
+    }
+    assert_eq!(later(&store, &s).await, 1);
+    assert_eq!(list(&db, TEXTS).await, ["The north", "The north lot"]);
+    // It waits behind the others for the next run.
+    let last = "SELECT key FROM metadata WHERE key LIKE 'rich_part:%' AND value<>''";
+    assert_eq!(list(&db, last).await, ["rich_part:1:42:10"]);
+    db.close().await;
+}
+
 /// One run asks for 50 texts. Those that fail go behind the others.
 #[tokio::test]
 async fn a_run_asks_for_a_limited_number_of_texts() {

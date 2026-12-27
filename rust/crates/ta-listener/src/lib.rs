@@ -698,6 +698,8 @@ impl<'a> Listener<'a> {
                 }
             }
             store::Outcome::Inserted if edit => {}
+            // The archive keeps the old text, so nobody is told the new one.
+            store::Outcome::Held if !edit => {}
             _ if !edit => {
                 row["version_source"] = "listener".into();
                 if row.get("media").is_none() {

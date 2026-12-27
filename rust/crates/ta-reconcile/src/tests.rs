@@ -15,6 +15,7 @@ mod access;
 mod away;
 mod cleared;
 mod edits;
+mod held;
 mod parts;
 #[cfg(unix)]
 mod postgres;
@@ -31,6 +32,8 @@ struct Synthetic {
     /// Telegram's own replies for the access check, instead of `access`.
     pages: Option<(e::messages::PeerDialogs, Option<e::messages::ChatFull>)>,
     requests: RefCell<Vec<Vec<i32>>>,
+    /// The messages of each request for reactions.
+    asked: RefCell<Vec<Vec<i32>>>,
     /// The lookups and access checks, in their order.
     calls: RefCell<Vec<&'static str>>,
     /// Close this pool at the next lookup: the database is gone.
@@ -79,7 +82,8 @@ impl Source for Synthetic {
     async fn pins(&self, _: PeerRef) -> ReadResult<Messages> {
         self.pins.borrow_mut().pop_front().unwrap()
     }
-    async fn reactions(&self, _: PeerRef, _: &[i32]) -> ReadResult<e::Updates> {
+    async fn reactions(&self, _: PeerRef, ids: &[i32]) -> ReadResult<e::Updates> {
+        self.asked.borrow_mut().push(ids.to_vec());
         self.updates.borrow_mut().pop_front().unwrap()
     }
 }

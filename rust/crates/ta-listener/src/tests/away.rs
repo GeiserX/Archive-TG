@@ -44,8 +44,17 @@ async fn a_start_after_an_absence_leaves_a_mark(db: Database) {
     let long = ago(3600);
     beat("listener_heartbeat", &long).await;
     assert_eq!(mark(100, 1, &[("LISTEN_REACTIONS", "false")]).await, "none");
-    assert_eq!(mark(100, 1, &[]).await, long);
-    // The next absence does not hide the first one.
+    let both = |mark: String| {
+        let (since, back) = mark.split_once(' ').unwrap();
+        (
+            since.to_owned(),
+            DateTime::parse_from_rfc3339(back).unwrap(),
+        )
+    };
+    let (since, back) = both(mark(100, 1, &[]).await);
+    assert_eq!(since, long);
+    assert!((Utc::now().signed_duration_since(back)).num_seconds() < 60);
+    // The next absence does not hide the first one, but it is another one.
     let later = ago(1800);
     run(&db, "DELETE FROM metadata WHERE key='listener_heartbeat'").await;
     let sql = format!("INSERT INTO metadata(key,value) VALUES('listener_heartbeat','{later}')");
@@ -55,17 +64,20 @@ async fn a_start_after_an_absence_leaves_a_mark(db: Database) {
         Database::Postgres(p) => sqlx::raw_sql(sql).execute(p).await.map(drop),
     }
     .unwrap();
-    assert_eq!(mark(100, 1, &[]).await, long);
+    let (since, again) = both(mark(100, 1, &[]).await);
+    assert_eq!(since, long);
+    assert!(again > back);
     // 9.x wrote no zone. A value that is no time tells nothing.
     beat("listener_heartbeat", "2026-01-15T07:26:59.999999").await;
-    assert_eq!(mark(100, 1, &[]).await, "2026-01-15T07:26:59.999999+00:00");
+    let (since, _) = both(mark(100, 1, &[]).await);
+    assert_eq!(since, "2026-01-15T07:26:59.999999+00:00");
     beat("listener_heartbeat", "now").await;
     assert_eq!(mark(100, 1, &[]).await, "none");
     // Each account has its own.
     beat("listener_heartbeat", &long).await;
     assert_eq!(mark(200, 2, &[]).await, "none");
     beat("listener_heartbeat_account_2", &long).await;
-    assert_eq!(mark(200, 2, &[]).await, long);
+    assert_eq!(both(mark(200, 2, &[]).await).0, long);
 }
 
 #[tokio::test]

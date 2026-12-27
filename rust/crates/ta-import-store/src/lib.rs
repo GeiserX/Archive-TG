@@ -11,7 +11,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use db::{Sql, Tx, checked, execute, now, rows, storage_error, transaction, unless_refused};
 use std::{borrow::Cow, path::Path};
 use ta_db::{Database, SenderProfile, clean};
-use ta_import::{Accounts, ChatKey, ChatPatch, Message, Names, Result, Storage, media::Media};
+use ta_import::{
+    Accounts, ChatKey, ChatPatch, Error, Message, Names, Result, Storage, media::Media,
+};
 pub use ta_import::{Options, Summary};
 use tokio::runtime::Handle;
 
@@ -361,22 +363,25 @@ impl Storage for ImportStore {
     fn publish_media(&mut self, key: ChatKey, row: Media) -> Result<bool> {
         self.write(async |tx| {
             let saved = media::publish(tx, key, &row, media::Write::Replacement, None).await;
-            unless_refused(saved, false, &file_row(&row))
-        })
+            unless_refused(saved.map(Some), None, &file_row(&row))
+        })?
+        .ok_or(Error::RefusedMedia)
     }
 
     fn refresh_media(&mut self, key: ChatKey, row: Media) -> Result<bool> {
         self.write(async |tx| {
             let saved = media::publish(tx, key, &row, media::Write::Metadata, Some(&row)).await;
-            unless_refused(saved, false, &file_row(&row))
-        })
+            unless_refused(saved.map(Some), None, &file_row(&row))
+        })?
+        .ok_or(Error::RefusedMedia)
     }
 
     fn replace_media(&mut self, key: ChatKey, seen: &Media, row: Media) -> Result<bool> {
         self.write(async |tx| {
             let saved = media::publish(tx, key, &row, media::Write::Replacement, Some(seen)).await;
-            unless_refused(saved, false, &file_row(&row))
-        })
+            unless_refused(saved.map(Some), None, &file_row(&row))
+        })?
+        .ok_or(Error::RefusedMedia)
     }
 
     fn advance_sync(&mut self, key: ChatKey, last_message_id: i64) -> Result<()> {

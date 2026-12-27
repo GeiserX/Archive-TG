@@ -488,6 +488,8 @@ fn complete(old: &Path, verified: &Path) -> Result<()> {
     if old.metadata()?.len() >= size {
         return Err(Error::Storage);
     }
+    // The new name can be a link to these same bytes.
+    flush_bytes(verified)?;
     ta_media::atomic::replace_prefix(old, verified, size).map_err(denied(old))?;
     ta_say::say!(
         Info,
@@ -590,6 +592,18 @@ fn copy_new(target: &Path, path: &Path) -> Result<()> {
     )?;
     tmp.as_file().sync_all()?;
     ta_files::publish(tmp.into_temp_path(), path).map_err(denied(path))?;
+    Ok(())
+}
+
+/// Only Windows needs the right to write for this. A shared file can lack it.
+fn flush_bytes(path: &Path) -> Result<()> {
+    let file = fs::File::options()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)?;
+    file.sync_all()?;
+    #[cfg(test)]
+    tests::FLUSHED.with_borrow_mut(|paths| paths.push(path.to_owned()));
     Ok(())
 }
 
@@ -1112,6 +1126,11 @@ impl Archive {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// The files whose bytes [flush_bytes] flushed.
+        pub(super) static FLUSHED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(vec![]) };
+    }
+
     fn disk_size(root: &Path, media: &Path) -> u64 {
         super::disk_size(root, media, None)
     }
@@ -1225,6 +1244,34 @@ mod tests {
             // Root opens it all the same.
             let (saved, readable) = publish(0o300);
             assert_eq!(saved, readable, "{deduplicate}");
+        }
+    }
+
+    /// The transport leaves the flush to the archive. The file that replaces a
+    /// short one can be a link to the download, so its bytes are flushed first.
+    #[test]
+    fn a_repaired_file_is_flushed_before_it_counts_as_saved() {
+        let hash = hex::encode(Sha256::digest(b"abc"));
+        for deduplicate in [false, true] {
+            FLUSHED.take();
+            let root = tempfile::tempdir().unwrap();
+            let name = "12.bin".to_owned();
+            let (dest, _) = Destination::prepare(root.path(), 7, name, None, deduplicate).unwrap();
+            let stage = Stage::new(dest.staging().unwrap()).unwrap();
+            fs::write(stage.path(), b"abc").unwrap();
+            // An earlier download stopped here.
+            let short = if deduplicate {
+                let bucket = dest.shared.join(&hash[..2]);
+                fs::create_dir(&bucket).unwrap();
+                bucket.join(&dest.name)
+            } else {
+                dest.path.clone()
+            };
+            fs::write(&short, b"a").unwrap();
+            let payload = stage.path();
+            dest.publish(stage, 3, hash.clone(), None).unwrap();
+            assert_eq!(fs::read(&short).unwrap(), b"abc");
+            assert_eq!(FLUSHED.take(), [payload], "{deduplicate}");
         }
     }
 

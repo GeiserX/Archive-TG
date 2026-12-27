@@ -698,11 +698,13 @@ mod tests {
         );
     }
 
-    /// An account that transcribes, with a voice message in each of these files.
+    /// An account that transcribes, with a voice message for each of these ids.
+    /// The guard against a second send is one per process and knows a file by
+    /// account and id: tests that run side by side need ids of their own.
     async fn voices(
         dir: &std::path::Path,
         url: &str,
-        files: usize,
+        ids: std::ops::RangeInclusive<usize>,
     ) -> (Database, ta_config::Config) {
         let cfg = ta_config::Config::from_map([
             ("BACKUP_PATH", dir.to_str().unwrap()),
@@ -717,7 +719,7 @@ mod tests {
         };
         let chat = "INSERT INTO chats(account_id,id,ref,type,last_synced_message_id) VALUES(1,7,'7','private',0)";
         sqlx::query(chat).execute(pool).await.unwrap();
-        for id in 1..=files as i64 {
+        for id in ids.map(|id| id as i64) {
             let file = dir.join(format!("{id}.ogg"));
             std::fs::write(&file, id.to_string()).unwrap();
             let message = "INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned) VALUES(1,7,$1,'2026-01-01 00:00:00',0,0)";
@@ -778,7 +780,7 @@ mod tests {
             })
             .mount(&server)
             .await;
-        let (db, cfg) = voices(dir.path(), &server.uri(), 6).await;
+        let (db, cfg) = voices(dir.path(), &server.uri(), 1..=6).await;
         let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
             .await
             .unwrap()
@@ -805,14 +807,15 @@ mod tests {
             .respond_with(transcript(Duration::from_secs(600)))
             .mount(&server)
             .await;
-        let (db, cfg) = voices(dir.path(), &server.uri(), TRANSCRIPTIONS + 5).await;
+        let ids = 101..=105 + TRANSCRIPTIONS;
+        let (db, cfg) = voices(dir.path(), &server.uri(), ids.clone()).await;
         let mut l = Listener::open(db, cfg.for_account(1).unwrap(), 100)
             .await
             .unwrap()
             .with_delivery(RealtimeConfig::default())
             .unwrap();
         let delivery = l.delivery.as_mut().unwrap();
-        for id in 1..=TRANSCRIPTIONS + 5 {
+        for id in ids {
             arrives(delivery, id);
         }
         assert_eq!(delivery.tasks.len(), TRANSCRIPTIONS);

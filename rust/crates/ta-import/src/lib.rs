@@ -57,6 +57,10 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("storage operation failed: {0}")]
     Storage(#[from] Box<dyn std::error::Error + Send + Sync>),
+    /// The archive database refused a value of one attachment's row. The import
+    /// goes on, and the next one of this export tries that file again.
+    #[error("the archive database refused a file row")]
+    RefusedMedia,
     #[error("no chats found in export file")]
     NoChats,
     #[error("chat id/type appeared after messages")]

@@ -101,6 +101,7 @@ async fn hard_delete_waits_for_the_chat_lock_on_postgres() {
         deleted: vec![1],
         cleared: None,
         unknown: 0,
+        held: false,
     };
     {
         let removal = store.apply(

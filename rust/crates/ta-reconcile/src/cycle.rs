@@ -13,13 +13,22 @@ use tokio::time::{Duration, Instant, sleep_until};
 struct Progress {
     done: BTreeSet<i64>,
     partial: BTreeMap<i64, usize>,
+    /// Chats that need no more than the regular window: an earlier cycle has
+    /// read what they got while the listener was away.
+    covered: BTreeSet<i64>,
 }
 
 impl Progress {
-    /// Ok(None) is a cycle of other settings, or an old one.
-    fn parse(s: &str, days: f64) -> std::result::Result<Option<Self>, &'static str> {
+    /// Ok(None) is a cycle of other settings or of another absence, or an old
+    /// one. `days` is the regular window. The window of an absence grows from
+    /// day to day, and that is no other cycle.
+    fn parse(
+        s: &str,
+        days: f64,
+        away: Option<&str>,
+    ) -> std::result::Result<Option<Self>, &'static str> {
         let data: Value = serde_json::from_str(s).map_err(|_| "it is not valid JSON")?;
-        if data["days"].as_f64() != Some(days) {
+        if data["days"].as_f64() != Some(days) || data["away"].as_str() != away {
             return Ok(None);
         }
         let saved = data["saved_at"]
@@ -30,13 +39,19 @@ impl Progress {
             return Ok(None);
         }
         let partial = data.get("partial").cloned().unwrap_or(json!({}));
-        let (Ok(done), Ok(partial)) = (
+        let covered = data.get("covered").cloned().unwrap_or(json!([]));
+        let (Ok(done), Ok(partial), Ok(covered)) = (
             serde_json::from_value(data["done"].clone()),
             serde_json::from_value(partial),
+            serde_json::from_value(covered),
         ) else {
             return Err("its list of chats is not valid");
         };
-        Ok(Some(Self { done, partial }))
+        Ok(Some(Self {
+            done,
+            partial,
+            covered,
+        }))
     }
 }
 
@@ -52,12 +67,14 @@ fn unread(reason: impl std::fmt::Display) {
 /// The most days that one check after an absence looks back.
 const LONGEST: i64 = 7;
 
-fn time(away: &str) -> Option<Time> {
-    let at = chrono::DateTime::parse_from_rfc3339(away).ok()?;
-    Some(at.naive_utc())
+/// When the listener went away and when it was back, as its mark says.
+fn absence(mark: &str) -> Option<(Time, Time)> {
+    let time = |s| Some(chrono::DateTime::parse_from_rfc3339(s).ok()?.naive_utc());
+    let (since, back) = mark.split_once(' ')?;
+    Some((time(since)?, time(back)?))
 }
 
-/// Since when the listener was away, if no run has checked that yet.
+/// The mark of an absence of the listener, if no run has checked that yet.
 pub(crate) async fn away(store: &Store<'_>, cfg: &ListenerConfig) -> Result<Option<String>> {
     if !cfg.listen_reactions {
         return Ok(None);
@@ -67,10 +84,9 @@ pub(crate) async fn away(store: &Store<'_>, cfg: &ListenerConfig) -> Result<Opti
         .await
 }
 
-/// From one day before the absence, in whole days: a run that a FloodWait cut
-/// short must find its own cycle again.
+/// From one day before the absence, in whole days.
 fn days(cfg: &ListenerConfig, away: Option<&str>) -> f64 {
-    let once = away.and_then(time).map_or(0, |since| {
+    let once = away.and_then(absence).map_or(0, |(since, _)| {
         ((now() - since).num_days() + 2).clamp(1, LONGEST)
     });
     cfg.reaction_resweep_days.max(once as f64)
@@ -109,10 +125,12 @@ impl<'a> Cycle<'a> {
         let mut progress = Progress::default();
         if days > 0. {
             match store.meta(&key).await {
-                Ok(Some(s)) => match Progress::parse(&s, days) {
-                    Ok(saved) => progress = saved.unwrap_or_default(),
-                    Err(reason) => unread(reason),
-                },
+                Ok(Some(s)) => {
+                    match Progress::parse(&s, cfg.reaction_resweep_days, away.as_deref()) {
+                        Ok(saved) => progress = saved.unwrap_or_default(),
+                        Err(reason) => unread(reason),
+                    }
+                }
                 Ok(None) => {}
                 Err(e) => unread(e),
             }
@@ -134,10 +152,11 @@ impl<'a> Cycle<'a> {
         self.days > 0.
     }
 
-    /// The absence is older than the window, so more tries find nothing of it.
+    /// The window holds only messages from after the listener was back, so more
+    /// tries find nothing of the absence.
     fn expired(&self) -> bool {
-        let since = self.away.as_deref().and_then(time);
-        since.is_none_or(|since| now() - since > TimeDelta::days(LONGEST))
+        let absence = self.away.as_deref().and_then(absence);
+        absence.is_none_or(|(_, back)| now() - back > TimeDelta::days(LONGEST))
     }
 
     async fn pace(&mut self) {
@@ -157,7 +176,9 @@ impl<'a> Cycle<'a> {
         report: &mut Changes,
     ) -> Result<()> {
         let chat = peer.id.bot_api_dialog_id_unchecked();
-        if self.progress.done.contains(&chat) {
+        let regular = self.cfg.reaction_resweep_days;
+        let covered = self.progress.covered.contains(&chat);
+        if self.progress.done.contains(&chat) || (covered && regular <= 0.) {
             return Ok(());
         }
         if self.floods >= 3 || self.until.is_some_and(|t| t > Instant::now()) {
@@ -167,13 +188,14 @@ impl<'a> Cycle<'a> {
         let ids = store
             .ids(
                 chat,
-                cutoff(self.days),
+                cutoff(if covered { regular } else { self.days }),
                 None,
                 None,
                 self.cfg.reaction_resweep_max_per_chat,
                 true,
             )
-            .await?;
+            .await
+            .inspect_err(|_| self.failed |= !covered)?;
         let skip = self
             .progress
             .partial
@@ -240,7 +262,7 @@ impl<'a> Cycle<'a> {
                 }
             }
         }
-        self.failed |= failed.is_some();
+        self.failed |= failed.is_some() && !covered;
         // As in 9.x (telegram_backup.py:4225-4236), only a chat whose batches all
         // landed counts as covered, so a deferred cycle comes back to the others.
         if failed.is_none() {
@@ -267,13 +289,19 @@ impl<'a> Cycle<'a> {
         }
     }
 
-    pub async fn finish(self, store: &Store<'_>, deferred: usize) {
+    pub async fn finish(mut self, store: &Store<'_>, deferred: usize) {
         if self.days <= 0. {
             return;
         }
-        // Without the regular re-sweep, no later run would read a failed chat.
-        let again = self.failed && self.cfg.reaction_resweep_days <= 0.;
-        let left = deferred > 0 || (again && !self.expired());
+        // The regular window is shorter, so without the mark no later run would
+        // read all of a failed chat.
+        let again = self.failed && self.days > self.cfg.reaction_resweep_days && !self.expired();
+        let left = deferred > 0 || again;
+        // Every chat had its turn, so the next run is a new cycle. A chat that
+        // keeps failing must not hold back the regular re-sweep of the others.
+        if again && deferred == 0 {
+            self.progress.covered.append(&mut self.progress.done);
+        }
         if let Some(away) = self.away.as_ref().filter(|_| !left)
             && let Err(e) = store
                 .forget(&ta_backup::listener_away_key(store.account), away)
@@ -284,8 +312,9 @@ impl<'a> Cycle<'a> {
         let data = if !left {
             json!({})
         } else {
-            json!({"days":self.days,"saved_at":now().format("%FT%T%.6f").to_string(),
-                   "done":self.progress.done,"partial":self.progress.partial})
+            json!({"days":self.cfg.reaction_resweep_days,"away":self.away,
+                   "saved_at":now().format("%FT%T%.6f").to_string(),"done":self.progress.done,
+                   "partial":self.progress.partial,"covered":self.progress.covered})
         };
         if let Err(e) = store.save_meta(&self.key, data.to_string()).await {
             ta_say::say!(

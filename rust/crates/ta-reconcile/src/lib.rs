@@ -4,6 +4,7 @@
 
 mod cleared;
 mod cycle;
+mod held;
 mod rich;
 mod source;
 mod store;
@@ -51,6 +52,13 @@ pub async fn sweep(
     if report.dialogs == 0 {
         return Ok(report);
     }
+    if let Err(e) = held_edits(&db, client, &report, started).await {
+        ta_say::say!(
+            Error,
+            "telegram_backup",
+            "Error storing edits that could not be stored before: {e}."
+        );
+    }
     if let Err(e) = finish_parts(&db, client, &report, started).await {
         ta_say::say!(
             Error,
@@ -68,6 +76,20 @@ pub async fn sweep(
         );
     }
     Ok(report)
+}
+
+async fn held_edits(db: &Database, client: &Account, report: &Report, started: Time) -> Result<()> {
+    let store = Store::new(db, report.account_id, client.me().id()).await?;
+    let source = client.backup();
+    let edited = held::retry(&store, &source, &report.completed, started).await?;
+    if edited > 0 {
+        ta_say::say!(
+            Info,
+            "telegram_backup",
+            "Stored {edited} edit(s) that could not be stored before"
+        );
+    }
+    Ok(())
 }
 
 async fn finish_parts(

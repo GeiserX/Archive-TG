@@ -56,6 +56,18 @@ impl Store<'_> {
             );
             tx.commit().await?;
         }
+        self.waiting(&prefix).await
+    }
+
+    /// The messages whose edit the archive could not take, with the time of the
+    /// last try.
+    pub async fn held(&self) -> Result<Vec<(i64, i64, String)>> {
+        self.waiting(&ta_backup::held_edit_prefix(self.account))
+            .await
+    }
+
+    /// The rows under this prefix: chat, message and value.
+    async fn waiting(&self, prefix: &str) -> Result<Vec<(i64, i64, String)>> {
         let rows: Vec<(String, Option<String>)> = read!(
             self.db,
             fetch_all,
@@ -63,7 +75,7 @@ impl Store<'_> {
             format!("{prefix}%")
         );
         let read = |(key, value): (String, Option<String>)| {
-            let (chat, id) = key.strip_prefix(&prefix)?.split_once(':')?;
+            let (chat, id) = key.strip_prefix(prefix)?.split_once(':')?;
             Some((
                 chat.parse().ok()?,
                 id.parse().ok()?,
@@ -157,6 +169,7 @@ impl Tx {
         key: Key,
         m: &t::Message,
         expanded: Option<Value>,
+        held: bool,
         emoji: &mut BTreeSet<i64>,
     ) -> Result<bool> {
         let Key {
@@ -217,7 +230,7 @@ impl Tx {
             }
         }
         if let Some(remote) = edit_date {
-            if Some(remote) == edited {
+            if Some(remote) == edited && !held {
                 if hidden.is_none() {
                     run!(
                         self,
@@ -228,7 +241,7 @@ impl Tx {
                         i32::from(m.edit_hide)
                     );
                 }
-            } else if edited.is_none_or(|t| remote > t) {
+            } else if edited.is_none_or(|t| remote > t || (held && remote == t)) {
                 let since = if hidden == Some(1) {
                     date
                 } else {
@@ -323,7 +336,7 @@ impl Tx {
         raw: &Value,
     ) -> Result<bool> {
         // False when the version cannot be stored. The message then keeps its
-        // old text and edit date, and the next check tries the edit again.
+        // old text and edit date, and the next backup tries the edit again.
         run!(self, "SAVEPOINT message_version");
         let written = self.write_version(key, text, since, raw).await;
         if let Err(e) = &written {
@@ -335,6 +348,16 @@ impl Tx {
             );
         }
         run!(self, "RELEASE SAVEPOINT message_version");
+        if written.is_err() {
+            let prefix = ta_backup::held_edit_prefix(key.account);
+            run!(
+                self,
+                "INSERT INTO metadata(key,value) VALUES($1,$2)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                format!("{prefix}{}:{}", key.chat, key.id),
+                tried(now())
+            );
+        }
         Ok(written.is_ok())
     }
 

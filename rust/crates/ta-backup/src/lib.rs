@@ -34,8 +34,10 @@ pub fn listener_reaction_prefix(account: i32) -> String {
     format!("listener:reaction:{account}:")
 }
 
-/// The metadata key that holds when an account's listener went away, until a
-/// backup has read the reactions of the recent messages.
+/// The metadata key that holds when an account's listener went away and when it
+/// was back, until a backup has read the reactions of the recent messages. The
+/// two times are in RFC 3339 with a space between them. After several absences
+/// they are the start of the first one and the end of the last one.
 pub fn listener_away_key(account: i32) -> String {
     match account {
         1 => "listener_away_since".to_owned(),
@@ -49,9 +51,16 @@ pub fn rich_part_prefix(account: i32) -> String {
     format!("rich_part:{account}:")
 }
 
+/// A message that keeps its old text because no version of it could be stored
+/// has a row under this prefix, followed by `{chat}:{message}`. Its value is the
+/// time of the last try. The next backup asks Telegram for that edit again.
+pub fn held_edit_prefix(account: i32) -> String {
+    format!("held_edit:{account}:")
+}
+
 /// Execute inside the chat purge transaction, after deleting its messages.
-/// Bind [reaction_prefix], or [listener_reaction_prefix] followed by
-/// `{chat}:`, as the sole parameter. Literal comparison avoids
+/// Bind [reaction_prefix], or [listener_reaction_prefix] or [held_edit_prefix]
+/// followed by `{chat}:`, as the sole parameter. Literal comparison avoids
 /// treating underscores as wildcards or folding case on SQLite.
 pub const PURGE_REACTION_OBSERVATIONS: &str = "DELETE FROM metadata WHERE key >= CAST($1 AS TEXT)
         AND key <= CAST($1 AS TEXT) || '99999999999999999999'
