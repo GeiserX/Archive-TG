@@ -43,10 +43,19 @@ pub async fn sweep(
     held: &mut ta_capture::Held,
 ) -> std::result::Result<Report, CaptureError> {
     let cfg = scope.base;
+    let started = now();
     let report = ta_capture::sweep(db.clone(), client, scope, held).await?;
-    if report.dialogs == 0
-        || (!cfg.sync_deletions_edits && cfg.listener.reaction_resweep_days <= 0.)
-    {
+    if report.dialogs == 0 {
+        return Ok(report);
+    }
+    if let Err(e) = finish_parts(&db, client, &report, started).await {
+        ta_say::say!(
+            Error,
+            "telegram_backup",
+            "Error completing texts that arrived in part: {e}."
+        );
+    }
+    if !cfg.sync_deletions_edits && cfg.listener.reaction_resweep_days <= 0. {
         return Ok(report);
     }
     // As in 9.x, a check that cannot run costs the backup none of its later
@@ -59,6 +68,25 @@ pub async fn sweep(
         );
     }
     Ok(report)
+}
+
+async fn finish_parts(
+    db: &Database,
+    client: &Account,
+    report: &Report,
+    started: Time,
+) -> Result<()> {
+    let store = Store::new(db, report.account_id, client.me().id()).await?;
+    let source = client.backup();
+    let whole = rich::finish_parts(&store, &source, &report.completed, started).await?;
+    if whole > 0 {
+        ta_say::say!(
+            Info,
+            "telegram_backup",
+            "Completed {whole} message(s) whose text had arrived in part"
+        );
+    }
+    Ok(())
 }
 
 async fn check(db: &Database, client: &Account, cfg: &Config, report: &Report) -> Result<()> {

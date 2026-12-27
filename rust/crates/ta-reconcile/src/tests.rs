@@ -13,6 +13,7 @@ use ta_telegram::{
 
 mod access;
 mod edits;
+mod parts;
 #[cfg(unix)]
 mod postgres;
 #[cfg(unix)]

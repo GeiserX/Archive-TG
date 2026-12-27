@@ -12,6 +12,145 @@ type Stored = (
     Option<String>,
 );
 
+/// The time of a try, as the row of a text that arrived in part holds it.
+pub(crate) fn tried(at: Time) -> String {
+    at.format("%FT%T%.6f").to_string()
+}
+
+/// What became of a text that arrived in part.
+pub(crate) enum Rest {
+    /// The whole text is stored, or the message no longer waits for it.
+    Done,
+    /// Telegram's message is not the whole of the stored part.
+    Other,
+}
+
+impl Store<'_> {
+    /// The messages of this account whose text arrived in part, with the time
+    /// of the last try. The first call also finds those from before the
+    /// archive recorded them.
+    pub async fn parts(&self) -> Result<Vec<(i64, i64, String)>> {
+        let prefix = ta_backup::rich_part_prefix(self.account);
+        let scanned = format!("rich_part_scanned:{}", self.account);
+        if self.meta(&scanned).await?.is_none() {
+            // Read first: a scan inside a write would lock a SQLite archive.
+            let found: Vec<(i64, i64)> = read!(
+                self.db,
+                fetch_all,
+                "SELECT chat_id,id FROM messages WHERE account_id=$1 AND is_deleted=0
+                 AND (raw_data LIKE '%\"part\": true%' OR raw_data LIKE '%\"part\":true%')",
+                self.account
+            );
+            let mut tx = self.writer().await?;
+            for (chat, id) in found {
+                run!(
+                    &mut tx,
+                    "INSERT INTO metadata(key,value) VALUES($1,'') ON CONFLICT(key) DO NOTHING",
+                    format!("{prefix}{chat}:{id}")
+                );
+            }
+            run!(
+                &mut tx,
+                "INSERT INTO metadata(key,value) VALUES($1,'1') ON CONFLICT(key) DO NOTHING",
+                scanned
+            );
+            tx.commit().await?;
+        }
+        let rows: Vec<(String, Option<String>)> = read!(
+            self.db,
+            fetch_all,
+            "SELECT key,value FROM metadata WHERE key LIKE $1",
+            format!("{prefix}%")
+        );
+        let read = |(key, value): (String, Option<String>)| {
+            let (chat, id) = key.strip_prefix(&prefix)?.split_once(':')?;
+            Some((
+                chat.parse().ok()?,
+                id.parse().ok()?,
+                value.unwrap_or_default(),
+            ))
+        };
+        Ok(rows.into_iter().filter_map(read).collect())
+    }
+
+    /// Store the whole text in place of the part, if `full` is the same edit of
+    /// the message and starts with that part. That is no new version. Without
+    /// `full`, only forget a message that no longer waits.
+    pub async fn finish(&self, chat: i64, id: i64, full: Option<&t::Message>) -> Result<Rest> {
+        let a = self.account;
+        let mut tx = self.writer().await?;
+        // The same order of locks as `apply`.
+        if let Tx::Pg(transaction) = &mut tx {
+            sqlx::query("SELECT id FROM chats WHERE account_id=$1 AND id=$2 FOR UPDATE")
+                .bind(a)
+                .bind(chat)
+                .fetch_optional(&mut **transaction)
+                .await?;
+        }
+        type Part = (Option<String>, Option<Time>, Option<String>);
+        let row: Option<Part> = rows!(
+            &mut tx,
+            fetch_optional,
+            "SELECT text,edit_date,raw_data FROM messages
+             WHERE account_id=$1 AND chat_id=$2 AND id=$3 AND is_deleted=0",
+            a,
+            chat,
+            id
+        );
+        let part = row.and_then(|(text, edited, raw)| {
+            let raw = clean::read_json(raw.as_deref()?).ok()?;
+            (raw["rich_message"]["part"] == true).then(|| (text.unwrap_or_default(), edited, raw))
+        });
+        let pg = tx.pg();
+        if let Some((old, edited, mut raw)) = part {
+            let Some(m) = full else {
+                return Ok(Rest::Other);
+            };
+            let mut snapshot = wire::snapshot(m, None);
+            clean::json(pg, &mut snapshot);
+            let mut text = snapshot["text"].as_str().ok_or(Error::Invalid)?.to_owned();
+            if wire::edit_date(m) != edited
+                || !m.message.is_empty()
+                || snapshot["text_may_be_truncated"] == true
+                || !snapshot["raw_data"]["rich_message"].is_object()
+                || !text.starts_with(&old)
+            {
+                return Ok(Rest::Other);
+            }
+            if let Tx::Pg(t) = &mut tx {
+                clean::fit(t, &mut text).await?;
+            }
+            for k in ["entities", "rich_message"] {
+                if let Some(value) = snapshot["raw_data"].get(k) {
+                    raw[k] = value.clone();
+                }
+            }
+            tx.emoji(
+                ta_messages::custom_emoji_ids_from_entities(&raw["entities"])
+                    .into_iter()
+                    .collect(),
+            )
+            .await?;
+            run!(
+                &mut tx,
+                "UPDATE messages SET text=$4,raw_data=$5 WHERE account_id=$1 AND chat_id=$2 AND id=$3",
+                a,
+                chat,
+                id,
+                text,
+                raw.to_string()
+            );
+        }
+        run!(
+            &mut tx,
+            "DELETE FROM metadata WHERE key=$1",
+            format!("{}{chat}:{id}", ta_backup::rich_part_prefix(a))
+        );
+        tx.commit().await?;
+        Ok(Rest::Done)
+    }
+}
+
 impl Tx {
     pub(super) async fn edit(
         &mut self,
@@ -163,6 +302,15 @@ impl Tx {
                 i,
                 raw.to_string()
             );
+            if raw["rich_message"]["part"] == true {
+                run!(
+                    self,
+                    "INSERT INTO metadata(key,value) VALUES($1,$2)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    format!("{}{c}:{i}", ta_backup::rich_part_prefix(a)),
+                    tried(now())
+                );
+            }
         }
         Ok(applied)
     }

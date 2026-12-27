@@ -422,6 +422,12 @@ impl Tx {
                     a,chat,m.id,&m.sender.first_name,(m.sender.id!=0).then_some(m.sender.id),m.reply_to,f.top,&f.quote,f.forward_from);
             }
         }
+        // Telegram did not give the rest. A later backup asks for it again.
+        if source == "backup" && item.raw["rich_message"]["part"] == true {
+            let key = format!("{}{chat}:{}", crate::rich_part_prefix(a), m.id);
+            let value = now.format("%FT%T%.6f").to_string();
+            self.meta(&key, &value).await?;
+        }
         if fields.is_some() {
             let mut emoji = ta_messages::custom_emoji_ids_from_entities(&item.raw["entities"]);
             emoji.extend(

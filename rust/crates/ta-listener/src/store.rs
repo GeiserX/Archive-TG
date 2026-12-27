@@ -988,12 +988,21 @@ impl Listener<'_> {
             tx.emoji(doc).await?
         }
         if let Some(cut) = cut {
-            write!(
+            let key = self.cut_prefix() + &cut.name((c, id));
+            let held: Option<(String,)> = rows!(
                 &mut tx,
-                "INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                self.cut_prefix() + &cut.name((c, id)),
-                cut.encode()
+                fetch_optional,
+                "SELECT value FROM metadata WHERE key=$1",
+                &key
             );
+            if !held.is_some_and(|(value,)| self.delivered_again(&value, cut)) {
+                write!(
+                    &mut tx,
+                    "INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    key,
+                    cut.encode()
+                );
+            }
         } else if edit
             && !matches!(outcome, Outcome::Held)
             && row["text_may_be_truncated"] != true
@@ -1008,6 +1017,19 @@ impl Listener<'_> {
         }
         tx.commit().await?;
         Ok((outcome, storage, stored))
+    }
+
+    /// An earlier start stored this same part, and stopped before it confirmed
+    /// the update. Telegram then sends the update again. Both requests ask for
+    /// one text, so the first answer counts.
+    fn delivered_again(&self, held: &str, cut: &Cut) -> bool {
+        let own = cut.encode();
+        let (mut held, mut own) = (held.splitn(4, ':'), own.splitn(4, ':'));
+        (0..3).all(|_| held.next() == own.next())
+            && held
+                .next()
+                .and_then(|update| update.split('.').next()?.parse::<i64>().ok())
+                .is_none_or(|receipt| receipt < self.opened)
     }
 
     fn cut_prefix(&self) -> String {
@@ -1061,7 +1083,7 @@ impl Listener<'_> {
         } else {
             Outcome::Missing
         };
-        if held.is_none_or(|(value,)| value != cut.encode()) {
+        if held.is_none_or(|(value,)| value != cut.encode() && !self.delivered_again(&value, cut)) {
             return Ok(outcome);
         }
         if let (Some(msg), Some(prior)) = (full, prior) {

@@ -41,6 +41,7 @@ macro_rules! read {
 }
 
 mod edits;
+pub(crate) use edits::{Rest, tried};
 mod reactions;
 
 pub(crate) struct Store<'a> {

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{ReadError, Result, Source, Store, wire};
+use crate::{
+    ReadError, Result, Source, Store, Time, now,
+    store::{Rest, tried},
+    wire,
+};
 use std::time::Duration;
 use ta_telegram::{PeerRef, tl::enums as e};
 use tokio::time::Instant;
@@ -77,4 +81,61 @@ impl Expansion {
         }
         Ok(())
     }
+}
+
+/// Requests for the rest of a text in one run. The others wait for the next.
+const LIMIT: usize = 50;
+
+/// Ask again for texts that arrived in part. A request that failed in this run
+/// or that cannot succeed comes after all the others, so none blocks the rest.
+/// Returns how many are whole now.
+pub(super) async fn finish_parts(
+    store: &Store<'_>,
+    source: &impl Source,
+    chats: &[i64],
+    started: Time,
+) -> Result<usize> {
+    let mut parts = store.parts().await?;
+    parts.sort_by(|a, b| a.2.cmp(&b.2));
+    let started = tried(started);
+    let (mut asked, mut whole) = (0, 0);
+    for (chat, id, last) in parts {
+        // An edit, a deletion or the listener may have settled it.
+        if matches!(store.finish(chat, id, None).await?, Rest::Done) {
+            continue;
+        }
+        let Ok(message) = i32::try_from(id) else {
+            continue;
+        };
+        if asked == LIMIT || last >= started || !chats.contains(&chat) {
+            continue;
+        }
+        let Ok(peer) = source.resolve(chat).await else {
+            continue;
+        };
+        asked += 1;
+        let rest = match source.rich(peer, message).await {
+            Ok(reply) => {
+                let fetched = wire::batch(peer, &[message], &reply);
+                match fetched.present.as_slice() {
+                    [e::Message::Message(full)] => store.finish(chat, id, Some(full)).await?,
+                    _ => Rest::Other,
+                }
+            }
+            // The client has logged the pause.
+            Err(ReadError::Flood { .. } | ReadError::Stopped) => break,
+            Err(e) => {
+                ta_capture::rich_failed(&e);
+                Rest::Other
+            }
+        };
+        match rest {
+            Rest::Done => whole += 1,
+            Rest::Other => {
+                let key = format!("{}{chat}:{id}", ta_backup::rich_part_prefix(store.account));
+                store.save_meta(&key, tried(now())).await?;
+            }
+        }
+    }
+    Ok(whole)
 }

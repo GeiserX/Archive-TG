@@ -32,6 +32,12 @@ pub fn listener_reaction_prefix(account: i32) -> String {
     format!("listener:reaction:{account}:")
 }
 
+/// A message whose rich text arrived in part has a row under this prefix,
+/// followed by `{chat}:{message}`. Its value is the time of the last try.
+pub fn rich_part_prefix(account: i32) -> String {
+    format!("rich_part:{account}:")
+}
+
 /// Execute inside the chat purge transaction, after deleting its messages.
 /// Bind [reaction_prefix], or [listener_reaction_prefix] followed by
 /// `{chat}:`, as the sole parameter. Literal comparison avoids

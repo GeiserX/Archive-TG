@@ -134,6 +134,8 @@ pub struct Listener<'a> {
     scope: Arc<tokio::sync::Notify>,
     // The envelope the source still holds after a failure, and its receipt time.
     receipt: Option<(u64, Receipt)>,
+    /// Every receipt of this start has a later number.
+    opened: i64,
     // The media rows the driven envelope replaced. Only these retry a
     // transfer on an edit; any other pending row stays with the backup, as in 9.x.
     // A standalone call passes its own set instead, so this one never leaves.
@@ -238,6 +240,7 @@ impl<'a> Listener<'a> {
             lookup: Some(lookup),
             scope: Arc::default(),
             receipt: None,
+            opened: Receipt::new(ta_clock::now().naive_utc()).number,
             replacing: HashSet::new(),
             applied: Applied::default(),
             standalone: None,
