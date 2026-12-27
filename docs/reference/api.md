@@ -31,7 +31,7 @@ With no mode configured, every protected route answers 503 `Viewer authenticatio
 `POST /api/login` takes `{"username": "...", "password": "..."}`. It checks viewer accounts first, then the master credentials from the environment. On success it sets the `viewer_auth` cookie and answers:
 
 ```json
-{"success": true, "role": "master", "username": "admin"}
+{"success": true, "role": "master", "username": "admin", "no_download": false}
 ```
 
 `role` is `master` or `viewer`.
