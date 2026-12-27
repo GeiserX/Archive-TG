@@ -1,0 +1,1 @@
+- **One channel can no longer hold back every other chat.** When Telegram took a request for missed updates and never answered it, the listener stored no new message of any chat until a restart. It now waits 30 seconds, says so in the log, goes on with the other chats and asks again later. (#1106)
