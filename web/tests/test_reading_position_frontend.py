@@ -39,7 +39,8 @@ const fetch = async (url) => {
     if (query.get('hide_service')) ids = ids.filter((id) => !SERVICE.has(id))
     if (query.has('before_id')) ids = ids.filter((id) => id < Number(query.get('before_id')))
     if (query.has('after_id')) ids = ids.filter((id) => id > Number(query.get('after_id'))).slice(-50)
-    return { ok: true, status: 200, json: async () => ids.slice(0, 50).map((id) => ({ id })) }
+    const rows = ids.slice(0, 50).map(id => ({ id, date: new Date(id * 1000).toISOString() }))
+    return { ok: true, status: 200, json: async () => rows }
 }
 
 // Rows of 100 px in a pane of 500, newest at the bottom: scrollTop 0 is the
@@ -131,11 +132,13 @@ const hideService = ref(false)
 const viewerFilterParams = () => hideService.value ? '&hide_service=1' : ''
 const resetMessagePagination = () => {
     page.value = 0; hasMore.value = true; hasMoreNewer.value = false
+    oldestMessageCursor = null
     viewingPinnedWindow.value = false; messagesLoadError.value = false
 }
-const messageCursor = (m) => ({ id: m.id })
-const oldestMessageFrom = (rows) => rows[rows.length - 1]
-const updateOldestMessageCursor = () => {}
+const moment = { utc: date => {
+    const time = Date.parse(date)
+    return { isValid: () => Number.isFinite(time), valueOf: () => time }
+} }
 const newestLoadedMessageId = () => messages.value[0]?.id ?? null
 const upsertMessages = (rows) => { messages.value = [...messages.value, ...rows] }
 const syncPendingMediaNotice = () => {}
@@ -173,6 +176,7 @@ const readTo100 = async () => {
 
 _SLICES = (
     "const STICK_TO_BOTTOM_PX = ",
+    "const sortTimeCache = new WeakMap()",
     "const JUMP_OUTLINE_MS = ",
     "const jumpTarget = ref(null)",
     "const jumpDateById = new Map()",
@@ -182,6 +186,11 @@ _SLICES = (
     "const selectChat = async (chat, options = {}) =>",
 )
 _FUNCTIONS = (
+    "const messageSortTime = (msg) =>",
+    "const compareMessagesDesc = (a, b) =>",
+    "const messageCursor = (msg) =>",
+    "const oldestMessageFrom = (messageList) =>",
+    "const updateOldestMessageCursor = (loadedMessages) =>",
     "const isNearMessageBottom = (container) =>",
     "const activeTopicId = () =>",
     "const markJumpTarget = (msgId) =>",
@@ -355,7 +364,6 @@ class TestTheReadingPosition(unittest.TestCase):
                 observe() {}
             }
             await selectChat(A)
-            oldestMessageCursor = { id: 351, date: '2026-01-01T00:00:00Z' }
             setupMessagesScrollObserver()
             URLS.length = 0
             FAIL = () => true
@@ -368,14 +376,19 @@ class TestTheReadingPosition(unittest.TestCase):
             OUT.push(state())
             FAIL = () => false
             await retryLoadMessages()
-            OUT.push(state(), URLS)
+            OUT.push(state(), oldestMessageCursor.id)
+            messagesScrollObserver.callback([{ isIntersecting: true }])
+            await sleep(0)
+            OUT.push(URLS)
             """
         )
-        failed, retried, urls = out
+        failed, retried, cursor, urls = out
         self.assertEqual(failed, {"requests": 1, "oldest": 351, "page": 1, "more": True, "error": True})
         self.assertEqual(retried, {"requests": 2, "oldest": 301, "page": 2, "more": True, "error": False})
         self.assertIn("before_id=351", urls[0])
         self.assertEqual(urls[1], urls[0])
+        self.assertEqual(cursor, 301)
+        self.assertIn("before_id=301", urls[2])
 
     def test_a_503_for_the_saved_window_shows_the_newest_page_and_keeps_the_position(self) -> None:
         out = self._run(
