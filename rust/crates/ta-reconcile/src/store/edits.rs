@@ -178,7 +178,10 @@ impl Tx {
             id: i,
         } = key;
         let edit_date = wire::edit_date(m);
+        // A backup can hold the first text of an empty row, and that text needs
+        // no edit date.
         if edit_date.is_none()
+            && !held
             && !matches!(
                 m.media,
                 Some(e::MessageMedia::Poll(_) | e::MessageMedia::WebPage(_))
@@ -229,8 +232,11 @@ impl Tx {
                 clean::json(pg, &mut newest[kind]);
             }
         }
-        if let Some(remote) = edit_date {
-            if Some(remote) == edited && !held {
+        let first = held
+            && old.as_deref().unwrap_or_default().is_empty()
+            && snapshot["text"].as_str().is_some_and(|t| !t.is_empty());
+        if edit_date.is_some() || first {
+            if edit_date == edited && !held {
                 if hidden.is_none() {
                     run!(
                         self,
@@ -241,13 +247,15 @@ impl Tx {
                         i32::from(m.edit_hide)
                     );
                 }
-            } else if edited.is_none_or(|t| remote > t || (held && remote == t)) {
+            } else if first
+                || edited.is_none_or(|t| edit_date > Some(t) || (held && edit_date == Some(t)))
+            {
                 let since = if hidden == Some(1) {
                     date
                 } else {
                     edited.unwrap_or(date)
                 };
-                let replaced = self.replace_media(key, m, since).await?;
+                let replaced = edit_date.is_some() && self.replace_media(key, m, since).await?;
                 // A truncated prefix cannot displace the full caption or its
                 // formatting. A different prefix is evidence of a real rewrite.
                 let rendered = snapshot["text"].as_str().ok_or(Error::Invalid)?;
@@ -276,7 +284,7 @@ impl Tx {
                         c,
                         i,
                         text,
-                        Stamp(remote),
+                        edit_date.or(edited).map(Stamp),
                         i32::from(m.edit_hide)
                     );
                 }
@@ -349,16 +357,22 @@ impl Tx {
         }
         run!(self, "RELEASE SAVEPOINT message_version");
         if written.is_err() {
-            let prefix = ta_backup::held_edit_prefix(key.account);
-            run!(
-                self,
-                "INSERT INTO metadata(key,value) VALUES($1,$2)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                format!("{prefix}{}:{}", key.chat, key.id),
-                tried(now())
-            );
+            self.hold(key).await?;
         }
         Ok(written.is_ok())
+    }
+
+    /// A later backup asks for this message again.
+    pub(super) async fn hold(&mut self, key: Key) -> Result<()> {
+        let prefix = ta_backup::held_edit_prefix(key.account);
+        run!(
+            self,
+            "INSERT INTO metadata(key,value) VALUES($1,$2)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            format!("{prefix}{}:{}", key.chat, key.id),
+            tried(now())
+        );
+        Ok(())
     }
 
     async fn write_version(

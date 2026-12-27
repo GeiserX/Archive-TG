@@ -35,9 +35,12 @@ pub(super) async fn retry(
     let mut expansion = rich::Expansion::default();
     for (chat, rows) in by_chat {
         let Ok(peer) = source.resolve(chat).await else {
+            store.postpone(chat, &rows).await?;
             continue;
         };
-        for rows in rows.chunks(100) {
+        for start in (0..rows.len()).step_by(100) {
+            let waiting = &rows[start..];
+            let rows = &waiting[..waiting.len().min(100)];
             let ids: Vec<i32> = rows.iter().map(|(id, _)| *id).collect();
             let reply = match source.lookup(peer, &ids, false).await {
                 Ok(reply) => reply,
@@ -45,6 +48,7 @@ pub(super) async fn retry(
                 Err(ReadError::Flood { .. } | ReadError::Stopped) => return Ok(changes.edited),
                 Err(e) => {
                     unread(SCAN, &e);
+                    store.postpone(chat, waiting).await?;
                     break;
                 }
             };
@@ -69,9 +73,9 @@ pub(super) async fn retry(
             .await;
             if let Err(e) = applied {
                 failed_batch(SCAN, e);
-                // One read tells a lost database, which ends this step, from an
-                // error in one chat.
-                store.meta("backup_in_progress").await?;
+                // This write also tells a lost database, which ends this step,
+                // from an error in one chat.
+                store.postpone(chat, waiting).await?;
                 break;
             }
         }
