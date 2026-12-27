@@ -1610,3 +1610,61 @@ fn an_empty_viewer_port_is_not_set_and_blanks_do_not_count() {
         assert_eq!(loaded.report.errors.len(), 1);
     }
 }
+
+#[test]
+fn runtime_readers_get_the_same_numbers_as_the_typed_config() {
+    let viewer = [
+        (
+            "DISPLAY_CHAT_IDS",
+            "-1_000, +2_000, -1_000",
+            "-1000,2000,-1000",
+        ),
+        ("AUTH_SESSION_DAYS", "1_2", "12"),
+        ("MAX_WS_CONNECTIONS", " 1_000 ", "1000"),
+        ("MAX_WS_SUBSCRIPTIONS_PER_CONNECTION", "2_000", "2000"),
+        ("STATS_CALCULATION_HOUR", "1_0", "10"),
+        ("MEDIA_MAX_DOWNLOAD_ATTEMPTS", "1_2", "12"),
+        ("VIEWER_PORT", "8_088", "8088"),
+        ("POSTGRES_PORT", "5_432", "5432"),
+        ("DATABASE_TIMEOUT", "1_0.0_5", "10.05"),
+    ];
+    let backup = [
+        ("MAX_FLOOD_RETRIES", "1_0", "10"),
+        ("MAX_FLOOD_WAIT_SECONDS", "1_000", "1000"),
+        ("FLOOD_WAIT_LOG_THRESHOLD", "2_0", "20"),
+        ("MEDIA_REFRESH_MAX_ATTEMPTS", "1_2", "12"),
+        ("MEDIA_REFRESH_TIMEOUT_SECONDS", "1_20", "120"),
+        ("BACKOFF_MIN_SECONDS", "1_2.3_4", "12.34"),
+        ("BACKOFF_MAX_SECONDS", "3_0e1", "30e1"),
+        ("HEARTBEAT_MAX_AGE_SECONDS", "1_80", "180"),
+    ];
+    for (role, cases) in [
+        (Role::Viewer, viewer.as_slice()),
+        (Role::Backup, backup.as_slice()),
+    ] {
+        let items: Vec<_> = cases.iter().map(|&(k, v, _)| (k, v)).collect();
+        let loaded = read(role, &items);
+        let cfg = loaded
+            .config()
+            .unwrap_or_else(|| panic!("{:?}", loaded.report.errors));
+        if role == Role::Viewer {
+            assert_eq!(cfg.viewer.stats_calculation_hour, 10);
+            assert_eq!(cfg.viewer.display_chat_ids, [-1000, 2000].into());
+            assert_eq!(cfg.database_timeout, 10.05);
+        }
+        for &(key, _, expected) in cases {
+            assert_eq!(loaded.get(key).map(String::as_str), Some(expected), "{key}");
+            let invalid = read(role, &[(key, "1__0"), ("DB_TYPE", "postgresql")]);
+            assert!(
+                invalid.report.errors.iter().any(|e| e.contains(key)),
+                "{key}"
+            );
+            assert!(invalid.config().is_none());
+        }
+    }
+    assert_eq!(
+        crate::parse_backoff_seconds("1_0"),
+        Some(std::time::Duration::from_secs(10))
+    );
+    assert_eq!(crate::parse_backoff_seconds("1__0"), None);
+}

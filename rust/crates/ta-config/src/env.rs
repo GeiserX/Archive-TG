@@ -48,10 +48,60 @@ pub fn first_var(keys: &[&str]) -> Option<String> {
 }
 
 pub fn var(key: &str) -> std::result::Result<String, env::VarError> {
-    var_os(key)
+    let mut value = var_os(key)
         .ok_or(env::VarError::NotPresent)?
         .into_string()
-        .map_err(env::VarError::NotUnicode)
+        .map_err(env::VarError::NotUnicode)?;
+    if crate::v10::startup().is_none() {
+        // The standalone viewer has no installed snapshot. Leave malformed
+        // inputs intact for validation, especially a restrictive chat list.
+        let _ = normalize_number(key, &mut value);
+    }
+    Ok(value)
+}
+
+/// String consumers use Rust's decimal syntax. Normalize only settings
+/// they parse again, preserving the order and duplicates in the chat list.
+pub(crate) fn normalize_number(key: &str, value: &mut String) -> Result<()> {
+    match key {
+        "DISPLAY_CHAT_IDS" => {
+            if let Ok(ids) = csv(value)
+                .map(|id| integer(key, id).map(|n| n.to_string()))
+                .collect::<Result<Vec<_>>>()
+            {
+                *value = ids.join(",");
+            }
+        }
+        "VIEWER_PORT"
+        | "POSTGRES_PORT"
+        | "AUTH_SESSION_DAYS"
+        | "MAX_WS_CONNECTIONS"
+        | "MAX_WS_SUBSCRIPTIONS_PER_CONNECTION"
+        | "STATS_CALCULATION_HOUR"
+        | "MEDIA_MAX_DOWNLOAD_ATTEMPTS"
+        | "HEARTBEAT_MAX_AGE_SECONDS"
+        | "MAX_FLOOD_RETRIES"
+        | "MAX_FLOOD_WAIT_SECONDS"
+        | "FLOOD_WAIT_LOG_THRESHOLD"
+        | "MEDIA_REFRESH_MAX_ATTEMPTS"
+        | "MEDIA_REFRESH_TIMEOUT_SECONDS"
+        | "DATABASE_TIMEOUT"
+        | "BACKOFF_MIN_SECONDS"
+        | "BACKOFF_MAX_SECONDS" => {
+            match number(value.trim()) {
+                Some(number) => *value = number,
+                None if key == "POSTGRES_PORT" => {} // Only checked when selected.
+                None => {
+                    return Err(ConfigError::invalid(
+                        key,
+                        "use underscores only between digits",
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 impl Env {
@@ -247,7 +297,7 @@ pub(crate) fn boolean(key: &str, raw: &str, default: bool) -> Result<bool> {
     }
 }
 
-fn number(raw: &str) -> Option<String> {
+pub(crate) fn number(raw: &str) -> Option<String> {
     let raw: String = raw.chars().map(crate::decimal::ascii).collect();
     let bytes = raw.as_bytes();
     for (i, _) in raw.match_indices('_') {
@@ -270,7 +320,8 @@ pub(crate) fn not_a_number(key: &str) -> &'static str {
     }
 }
 
-pub(crate) fn integer(key: &str, raw: &str) -> Result<i64> {
+/// Parse a decimal setting, allowing single underscores between digits.
+pub fn integer(key: &str, raw: &str) -> Result<i64> {
     number(raw.trim())
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| ConfigError::invalid(key, not_a_number(key)))
@@ -316,4 +367,32 @@ pub fn dotenv_disabled(value: &str) -> bool {
         value.to_lowercase().as_str(),
         "1" | "true" | "t" | "yes" | "y"
     )
+}
+
+#[test]
+fn standalone_viewer_reads_normalized_numbers_without_an_installed_snapshot() {
+    const NAME: &str =
+        "env::standalone_viewer_reads_normalized_numbers_without_an_installed_snapshot";
+    if std::env::var_os("TA_TEST_STANDALONE_NUMBERS").is_some() {
+        assert_eq!(var("DISPLAY_CHAT_IDS").unwrap(), "-1000,2000");
+        assert_eq!(var("MAX_WS_CONNECTIONS").unwrap(), "1000");
+        assert_eq!(var("STATS_CALCULATION_HOUR").unwrap(), "10");
+        assert_eq!(var("VIEWER_USERNAME").unwrap(), "1_000");
+        return;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .env("TA_TEST_STANDALONE_NUMBERS", "1")
+        .env("DISPLAY_CHAT_IDS", "-1_000,2_000")
+        .env("MAX_WS_CONNECTIONS", "1_000")
+        .env("STATS_CALCULATION_HOUR", "1_0")
+        .env("VIEWER_USERNAME", "1_000")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
 }

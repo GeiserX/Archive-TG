@@ -23,6 +23,20 @@ pub struct ViewerConfig {
 
 impl ViewerConfig {
     pub(crate) fn parse(env: &Env, warnings: &mut Vec<&'static str>) -> Result<Self> {
+        for key in [
+            "AUTH_SESSION_DAYS",
+            "MAX_WS_CONNECTIONS",
+            "MAX_WS_SUBSCRIPTIONS_PER_CONNECTION",
+        ] {
+            if let Some(raw) = env.get(key)
+                && !integer(key, raw).is_ok_and(|n| u32::try_from(n).is_ok())
+            {
+                return Err(crate::ConfigError::invalid(
+                    key,
+                    "expected a nonnegative integer",
+                ));
+            }
+        }
         Ok(Self {
             display_chat_ids: env.ids("DISPLAY_CHAT_IDS")?,
             viewer_timezone: env

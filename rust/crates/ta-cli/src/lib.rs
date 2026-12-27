@@ -316,11 +316,8 @@ fn check_health(env: &Environment, args: &[OsString]) -> u8 {
         ta_say::err!("usage: archive-tg check-health");
         return 2;
     }
-    let Some(age) = env
-        .get("HEARTBEAT_MAX_AGE_SECONDS")
-        .unwrap_or("180")
-        .trim()
-        .parse()
+    let key = "HEARTBEAT_MAX_AGE_SECONDS";
+    let Some(age) = ta_config::integer(key, env.get(key).unwrap_or("180"))
         .ok()
         .and_then(Duration::try_seconds)
         .filter(|age| *age > Duration::zero())
