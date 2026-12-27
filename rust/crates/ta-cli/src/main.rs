@@ -68,6 +68,7 @@ fn main() -> ExitCode {
         }
     }
     if let Some((index, data_dir)) = config {
+        end_on_interrupt(false);
         let Ok(options) = args[index + 1..]
             .iter()
             .cloned()
@@ -197,6 +198,12 @@ fn main() -> ExitCode {
             matches!(parsed.command, Some(ta_command::Command::Migrate { .. }))
         });
         let command = parsed.as_ref().and_then(|cli| cli.command.as_ref());
+        let module = ta_cli::entry_point().unwrap_or_default();
+        let (handled, cleans_cmd) = signal_policy(role, command, &module);
+        cleans = cleans_cmd;
+        if !handled {
+            end_on_interrupt(cleans);
+        }
         let data_dir = parsed.as_ref().and_then(|parsed| parsed.data_dir.clone());
         // As in 9.x, the folders exist before the search for .env, which can
         // be a link through them. ta_command creates them too and reports
@@ -235,29 +242,7 @@ fn main() -> ExitCode {
         if role == Role::Viewer {
             return ta_viewer::serve();
         }
-        // Services shut down cleanly on Ctrl+C. A login deletes its new store.
-        use ta_command::Command::{Auth, BackfillTopics, Backup, Export, ExportChat, FillGaps, Import, Schedule};
-        let module = ta_cli::entry_point().unwrap_or_default();
-        let handled = matches!(command, Some(Schedule | Auth { action: None, .. }))
-            || module.ends_with(".scheduler")
-            || module.ends_with(".listener")
-            || module.ends_with(".setup_auth");
-        // Ctrl+C lets a sweep close first and drops the work with its files.
-        cleans = matches!(
-            command,
-            Some(
-                Backup
-                    | BackfillTopics { .. }
-                    | FillGaps { .. }
-                    | Export(_)
-                    | ExportChat(_)
-                    | Import(_)
-            )
-        ) || module.ends_with(".telegram_backup")
-            || module.ends_with(".export_backup");
-        if !handled {
-            end_on_interrupt(cleans);
-        }
+
         ta_command::Environment::from_loaded(loaded)
     };
     ta_say::log_archive(env.get("LOG_LEVEL").unwrap_or_default());
@@ -271,18 +256,21 @@ fn main() -> ExitCode {
     let code = runtime.block_on(async {
         tokio::select! {
             biased;
-            () = ta_cli::interrupted(), if cleans => None,
-            code = ta_cli::run(env, args) => Some(code),
+            exit = stop_signal(), if cleans => Err(exit),
+            code = ta_cli::run(env, args) => Ok(code),
         }
     });
-    code.unwrap_or_else(|| {
-        // Stop any blocking import/export copy so its NamedTempFile drops cleanly.
-        ta_import::request_stop();
-        ta_export::cli::request_stop();
-        // A blocking thread can still hold a temporary file.
-        runtime.shutdown_timeout(CLEAN_UP);
-        ExitCode::from(130)
-    })
+    match code {
+        Ok(code) => code,
+        Err(exit) => {
+            // Stop any blocking import/export copy so its NamedTempFile drops cleanly.
+            ta_import::request_stop();
+            ta_export::cli::request_stop();
+            // A blocking thread can still hold a temporary file.
+            runtime.shutdown_timeout(CLEAN_UP);
+            ExitCode::from(exit)
+        }
+    }
 }
 
 /// How long Ctrl+C waits for the temporary files of a command.
@@ -296,27 +284,139 @@ const CLEAN_UP: std::time::Duration = std::time::Duration::from_secs(5);
 /// With `cleans`, in any process, only the second Ctrl+C ends there. The first
 /// one drops the work in `main`, and a thread ends the wait even if `main` is
 /// blocked on a full pipe.
-#[cfg_attr(not(unix), allow(unused_variables))]
+/// Decide `(handled, cleans)` for signal installation before settings load.
+/// Services and interactive auth install their own handlers (`handled = true`).
+/// One-shot commands that write sweeps or staging files clean up on stop (`cleans = true`).
+fn signal_policy(
+    role: Role,
+    command: Option<&ta_command::Command>,
+    module: &str,
+) -> (bool, bool) {
+    use ta_command::Command::{
+        Auth, BackfillTopics, Backup, Export, ExportChat, FillGaps, Import, Schedule,
+    };
+    let handled = role == Role::Viewer
+        || matches!(command, Some(Schedule | Auth { action: None, .. }))
+        || module.ends_with(".scheduler")
+        || module.ends_with(".listener")
+        || module.ends_with(".setup_auth");
+    let cleans = !handled
+        && (matches!(
+            command,
+            Some(
+                Backup
+                    | BackfillTopics { .. }
+                    | FillGaps { .. }
+                    | Export(_)
+                    | ExportChat(_)
+                    | Import(_)
+            )
+        ) || module.ends_with(".telegram_backup")
+            || module.ends_with(".export_backup"));
+    (handled, cleans)
+}
+
+async fn stop_signal() -> u8 {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let terminate = async {
+            match term.as_mut() {
+                Some(sig) => {
+                    sig.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            () = ta_cli::interrupted() => 130,
+            () = terminate => {
+                ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+                143
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        ta_cli::interrupted().await;
+        130
+    }
+}
+
 fn end_on_interrupt(cleans: bool) {
     #[cfg(unix)]
     if cleans && let Ok((mut signal, sender)) = std::os::unix::net::UnixStream::pair() {
-        use signal_hook::{consts::SIGINT, flag, low_level::pipe};
-        let again = std::sync::Arc::new(false.into());
-        let _ = flag::register_conditional_shutdown(SIGINT, 130, std::sync::Arc::clone(&again));
-        let _ = flag::register(SIGINT, again);
+        use signal_hook::{
+            consts::{SIGINT, SIGTERM},
+            flag,
+            low_level::pipe,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let again = Arc::new(AtomicBool::new(false));
+        let got_term = Arc::new(AtomicBool::new(false));
+        let _ = flag::register_conditional_shutdown(SIGINT, 130, Arc::clone(&again));
+        let _ = flag::register_conditional_shutdown(SIGTERM, 143, Arc::clone(&again));
+        let _ = flag::register(SIGINT, Arc::clone(&again));
+        let _ = flag::register(SIGTERM, again);
+        let _ = flag::register(SIGTERM, Arc::clone(&got_term));
+        if let Ok(term_sender) = sender.try_clone() {
+            let _ = pipe::register(SIGTERM, term_sender);
+        }
         let _ = pipe::register(SIGINT, sender);
         std::thread::spawn(move || {
             if io::Read::read_exact(&mut signal, &mut [0]).is_ok() {
                 std::thread::sleep(CLEAN_UP);
-                std::process::exit(130);
+                let code = if got_term.load(Ordering::Relaxed) {
+                    143
+                } else {
+                    130
+                };
+                std::process::exit(code);
             }
         });
     } else if std::process::id() == 1 {
+        let always = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let _ = signal_hook::flag::register_conditional_shutdown(
             signal_hook::consts::SIGINT,
             130,
-            std::sync::Arc::new(true.into()),
+            std::sync::Arc::clone(&always),
         );
+        let _ = signal_hook::flag::register_conditional_shutdown(
+            signal_hook::consts::SIGTERM,
+            143,
+            always,
+        );
+    }
+
+    #[cfg(not(unix))]
+    if cleans {
+        // Run a dedicated Ctrl+C watchdog off the main thread so a blocked
+        // stdout/stderr pipe still honors the 5-second clean-up deadline and
+        // exits immediately on a second Ctrl+C.
+        std::thread::spawn(|| {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async {
+                if tokio::signal::ctrl_c().await.is_err() {
+                    return;
+                }
+                ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+                ta_import::request_stop();
+                ta_export::cli::request_stop();
+                tokio::select! {
+                    _ = tokio::time::sleep(CLEAN_UP) => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                std::process::exit(130);
+            });
+        });
     }
 }
 
@@ -332,4 +432,55 @@ fn folders(data_dir: Option<String>) -> impl Iterator<Item = (String, String)> {
         })
         .into_iter()
         .flatten()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::signal_policy;
+    use ta_config::v10::Role;
+
+    #[test]
+    fn signal_policy_classifies_services_and_cleanup_commands() {
+        for argv in [
+            &["backup"][..],
+            &["fill-gaps"][..],
+            &["backfill-topics", "-c", "1"][..],
+            &["export", "-o", "out.json"][..],
+            &["export-chat", "--chat", "1"][..],
+            &["import", "--path", "dump"][..],
+        ] {
+            let cmd = ta_command::parse(argv).unwrap().command;
+            assert_eq!(
+                signal_policy(Role::Backup, cmd.as_ref(), ""),
+                (false, true),
+                "argv={argv:?}"
+            );
+        }
+
+        for argv in [&["stats"][..], &["status"][..], &["check-media"][..]] {
+            let cmd = ta_command::parse(argv).unwrap().command;
+            assert_eq!(
+                signal_policy(Role::Backup, cmd.as_ref(), ""),
+                (false, false),
+                "argv={argv:?}"
+            );
+        }
+
+        let sched = ta_command::parse(["schedule"]).unwrap().command;
+        assert_eq!(signal_policy(Role::Backup, sched.as_ref(), ""), (true, false));
+
+        let auth = ta_command::parse(["auth"]).unwrap().command;
+        assert_eq!(signal_policy(Role::Backup, auth.as_ref(), ""), (true, false));
+
+        assert_eq!(
+            signal_policy(Role::Backup, None, "telegram_archive.export_backup"),
+            (false, true)
+        );
+        assert_eq!(
+            signal_policy(Role::Backup, None, "telegram_archive.scheduler"),
+            (true, false)
+        );
+        assert_eq!(signal_policy(Role::Viewer, None, ""), (true, false));
+    }
 }
