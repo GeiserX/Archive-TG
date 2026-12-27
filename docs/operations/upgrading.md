@@ -419,14 +419,14 @@ The stock `docker-compose.yml`, `init_auth.sh` and `init_auth.bat` use the new n
 
 ## Releases that need action { #releases-that-need-action }
 
-Every release needs the routine upgrade. From 9.x, follow [Upgrading to 10.0](#upgrading-to-100) before moving to any 10.x release. This table lists the extra steps, newest release first.
+10.x releases use [the routine upgrade](#the-routine-upgrade). In the 9.x rows, that means [Python releases before 10.0](#python-releases-before-100). From 9.x, follow [Upgrading to 10.0](#upgrading-to-100) before moving to any 10.x release. This table lists the extra steps, newest release first.
 
 | Release | What to do |
 |---------|------------|
 | 10.1.0 | From 10.0.x, follow [the routine upgrade](#the-routine-upgrade). No database migration is needed. Non-numeric values in numeric environment variables now stop startup instead of silently using defaults. |
 | 10.0.1 | From 10.0.0, follow the routine upgrade. No database migration is needed. From 9.x, follow [Upgrading to 10.0](#upgrading-to-100). |
 | 10.0.0 | Back up 9.x before upgrading in place. Check each account and review the settings. Follow [Upgrading to 10.0](#upgrading-to-100). |
-| 9.16.3 | Follow the routine upgrade. No database migration is needed. If you moved from SQLite to PostgreSQL before 9.16.3, see [Archives moved before 9.16.3](../configuration/database.md#archives-moved-before-9163) and [Duplicate key errors on PostgreSQL](../configuration/database.md#duplicate-key-errors-on-reactions). |
+| 9.16.3 | Follow [Python releases before 10.0](#python-releases-before-100). No database migration is needed. If you moved from SQLite to PostgreSQL before 9.16.3, see [Archives moved before 9.16.3](../configuration/database.md#archives-moved-before-9163) and [Duplicate key errors on PostgreSQL](../configuration/database.md#duplicate-key-errors-on-reactions). |
 | 9.16.2 | Follow the routine upgrade. No database migration is needed. A chat that had stopped catches up on the next backup. |
 | 9.16.1 | Follow the routine upgrade. No database migration is needed. |
 | 9.16.0 | Follow the routine upgrade. No database migration is needed. The default event webhook body has one new number, `is_outgoing`. A receiver that rejects unknown fields needs to accept it, or set `EVENT_WEBHOOK_BODY_TEMPLATE`. |
