@@ -884,7 +884,12 @@ impl Tx {
         let tree = previous
             .get("rich_message")
             .is_some_and(|t| t != &raw["rich_message"]);
-        let hydrate = !live && old.as_deref().unwrap_or_default().is_empty() && !text.is_empty();
+        // An empty text that a newer edit left is a removed caption. A page that
+        // was read before that edit must not bring the caption back.
+        let hydrate = !live
+            && old.as_deref().unwrap_or_default().is_empty()
+            && !text.is_empty()
+            && m.edit_date >= edited;
         let truncated = partial && old.as_deref().is_some_and(|s| s.starts_with(text));
         let apply = if truncated {
             false

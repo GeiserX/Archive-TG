@@ -971,6 +971,7 @@ async fn postgres_capture() {
     the_flag_outlives_the_messages(&db, &a).await;
     the_count_leaves_the_account_free(pool, &db, &a).await;
     a_version_that_fails_keeps_the_old_text(&db, &a).await;
+    a_buffered_page_keeps_a_removed_caption(&db, &a).await;
     a_cut_connection_costs_no_chat(pool, &db, &a).await;
     late_reset_after_three_starts(&db, &a).await;
     first_starts_without_a_stored_stamp(&db, &socket).await;
@@ -4591,6 +4592,74 @@ async fn a_version_that_fails_keeps_the_old_text(db: &Database, a: &Archive) {
 async fn a_failed_message_version_keeps_the_old_text() {
     let (db, _, _dir, a) = setup().await;
     a_version_that_fails_keeps_the_old_text(&db, &a).await;
+}
+
+/// A page that was read before an edit removed the caption keeps it removed.
+/// The older text is a version. A text that was never stored is still filled.
+async fn a_buffered_page_keeps_a_removed_caption(db: &Database, a: &Archive) {
+    empty(db).await;
+    sql(db, "DELETE FROM message_versions".into()).await;
+    let two = 2.try_into().unwrap();
+    let hour = |n| Some(time() + TimeDelta::hours(n));
+    let page = |edit_date| {
+        Transport::new(vec![Message {
+            edit_date,
+            ..message(7)
+        }])
+    };
+    const READ: &str = "SELECT COALESCE(m.text,''),(SELECT COUNT(*) FROM message_versions v
+        WHERE v.chat_id=44 AND v.message_id=7 AND v.text='item 7') FROM messages m
+        WHERE m.chat_id=44 AND m.id=7";
+    let read = async || -> (String, i64) {
+        match db {
+            Database::Sqlite(p) => sqlx::query_as(READ).fetch_one(p).await.unwrap(),
+            Database::Postgres(p) => sqlx::query_as(READ).fetch_one(p).await.unwrap(),
+        }
+    };
+    a.sweep(&mut page(hour(1)), time(), two).await.unwrap();
+    let removed = Update::Edit(Message {
+        text: String::new(),
+        edit_date: hour(2),
+        ..message(7)
+    });
+    a.listener()
+        .dispatch(&mut page(None), &user(44), removed, time())
+        .await
+        .unwrap();
+    assert_eq!(read().await.0, "");
+    // Never edited, an older edit, the same edit, a newer edit, and a stored
+    // row without an edit date.
+    for (stored, incoming, text) in [
+        (hour(2), None, ""),
+        (hour(2), hour(1), ""),
+        (hour(2), hour(2), "item 7"),
+        (hour(2), hour(3), "item 7"),
+        (None, None, "item 7"),
+    ] {
+        let date = stored.map_or("NULL".into(), |t| format!("'{t}'"));
+        sql(
+            db,
+            format!(
+                "UPDATE messages SET text='',edit_date={date} WHERE chat_id=44 AND id=7;
+                 UPDATE sync_status SET last_message_id=0"
+            ),
+        )
+        .await;
+        a.sweep(&mut page(incoming), time() + TimeDelta::hours(4), two)
+            .await
+            .unwrap();
+        let (now, versions) = read().await;
+        assert_eq!(now, text, "stored {stored:?}, incoming {incoming:?}");
+        assert!(versions > 0, "the older text is kept as a version");
+    }
+    sql(db, "DELETE FROM message_versions".into()).await;
+    empty(db).await;
+}
+
+#[tokio::test]
+async fn a_buffered_page_never_restores_a_removed_caption() {
+    let (db, _, _dir, a) = setup().await;
+    a_buffered_page_keeps_a_removed_caption(&db, &a).await;
 }
 
 /// A listener that starts during a long backup tells by this time which
