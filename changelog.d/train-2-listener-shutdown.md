@@ -3,3 +3,4 @@
 - The listener no longer misses a message that arrives while it starts, when Telegram's first answer already holds a newer message of the same channel. In 10.0.1 the earlier message came with the next backup, and its event webhook never fired. (#1131)
 - One slow transcription no longer holds back the voice messages behind it. The listener now sends up to three files of an account at the same time, and up to 32 can wait or run. The others are left for the scheduled drain, as before. (#1062)
 - The event webhook now sends `message_new` for a message that a running backup stored before the listener did. The event still fires at most once for each message. (#1115)
+- When PostgreSQL is away while a message arrives, the log now says `connection to the archive database lost`. Before, it said only `archive operation failed`. The message is stored when the database is back, as before. (#1098)

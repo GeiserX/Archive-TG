@@ -193,7 +193,7 @@ impl<'a> Listener<'a> {
                                 Some(done) = self.files.done.recv() => {
                                     let mut retry = Retry::new(S::PAUSES);
                                     while let Err(e) = self.finished(&done).await {
-                                        if retry.stopped(e, &mut shutdown).await? {
+                                        if retry.stopped(e, &self.db, &mut shutdown).await? {
                                             return Ok(());
                                         }
                                     }
@@ -232,7 +232,7 @@ impl<'a> Listener<'a> {
                     // its edit. Again after it, for a backup that came between.
                     let mut retry = Retry::new(S::PAUSES);
                     while let Err(e) = self.announce_stored(batch).await {
-                        if retry.stopped(e, &mut shutdown).await? {
+                        if retry.stopped(e, &self.db, &mut shutdown).await? {
                             return Ok(());
                         }
                     }
@@ -241,13 +241,13 @@ impl<'a> Listener<'a> {
                         .apply_envelope(client, batch, receipt, timed.then_some(&mut window), None)
                         .await
                     {
-                        if retry.stopped(e, &mut shutdown).await? {
+                        if retry.stopped(e, &self.db, &mut shutdown).await? {
                             return Ok(());
                         }
                     }
                     let mut retry = Retry::new(S::PAUSES);
                     while let Err(e) = self.announce_stored(batch).await {
-                        if retry.stopped(e, &mut shutdown).await? {
+                        if retry.stopped(e, &self.db, &mut shutdown).await? {
                             return Ok(());
                         }
                     }
@@ -302,8 +302,22 @@ impl Retry {
     }
     /// Wait for the next try. True if a stop request came first. Any other
     /// error, and the one after the last pause, goes back to the caller.
-    async fn stopped(&mut self, e: Error, stop: impl Future<Output = ()>) -> Result<bool> {
+    async fn stopped(
+        &mut self,
+        mut e: Error,
+        db: &Database,
+        stop: impl Future<Output = ()>,
+    ) -> Result<bool> {
         use ta_backup::Error::{Database, Denied, Disconnected, Io, Locked, Storage};
+        tokio::pin!(stop);
+        let mut stopped = false;
+        if matches!(e, Error::Database | Error::Writer(Database)) {
+            tokio::select! {
+                biased;
+                () = &mut stop => stopped = true,
+                lost = lost(db) => if lost { e = Error::Writer(Disconnected) },
+            }
+        }
         let archive = matches!(
             e,
             Error::Database
@@ -321,7 +335,25 @@ impl Retry {
             );
             self.said = text;
         }
-        Ok(timeout(Duration::from_secs_f64(pause), stop).await.is_ok())
+        let pause = Duration::from_secs_f64(pause);
+        Ok(stopped || timeout(pause, stop).await.is_ok())
+    }
+}
+
+/// A failed write does not say whether the server is there, so ask it.
+async fn lost(db: &ta_db::Database) -> bool {
+    let ta_db::Database::Postgres(pool) = db else {
+        return false;
+    };
+    match timeout(
+        Duration::from_secs(2),
+        sqlx::query("SELECT 1").execute(pool),
+    )
+    .await
+    {
+        Ok(Ok(_)) => false,
+        Ok(Err(e)) => ta_db::is_unavailable_sqlx_error(&e),
+        Err(_) => true,
     }
 }
 
@@ -786,6 +818,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::{Feed, Offline, new};
+
     // A request made during a reload applies before the reload returns.
     #[tokio::test]
     async fn a_reload_requested_during_a_reload_applies_before_the_envelope() {
@@ -950,15 +984,138 @@ mod tests {
         let disk = Error::Writer(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
         let refused = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the system");
         let folder = ta_media::denied(std::path::Path::new("."), refused);
+        let db = Database::connect("sqlite::memory:").await.unwrap();
         for (error, again) in [
             (disk, true),
             (Error::Writer(folder.into()), true),
             (Error::Writer(ta_backup::Error::Unauthorized), false),
         ] {
             let mut retry = Retry::new(&[0.0]);
-            let stopped = retry.stopped(error, std::future::pending()).await;
+            let stopped = retry.stopped(error, &db, std::future::pending()).await;
             assert_eq!(matches!(stopped, Ok(false)), again, "{stopped:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_to_the_database_is_named() {
+        // Nothing listens on port 1.
+        let away = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://user@127.0.0.1:1/archive")
+            .unwrap();
+        let away = Database::Postgres(away);
+        let here = Database::connect("sqlite::memory:").await.unwrap();
+        let line = |cause| {
+            format!(
+                "ERROR - telegram_archive.listener - Error storing a live update: {cause}. Trying again."
+            )
+        };
+        let lost = "connection to the archive database lost";
+        for (db, error, cause) in [
+            (&away, Error::Database, lost),
+            (&away, Error::Writer(ta_backup::Error::Database), lost),
+            (&here, Error::Database, "archive operation failed"),
+        ] {
+            let log = ta_say::capture();
+            let mut retry = Retry::new(&[0.0]);
+            let stopped = retry.stopped(error, db, std::future::pending()).await;
+            assert!(matches!(stopped, Ok(false)), "{stopped:?}");
+            assert_eq!(log.take(), [line(cause)]);
+        }
+        // A stop request does not wait for the answer.
+        let mut retry = Retry::new(&[0.0]);
+        let stopped = retry.stopped(Error::Database, &away, std::future::ready(()));
+        assert!(matches!(stopped.await, Ok(true)));
+    }
+
+    /// A PostgreSQL that is stopped while a message comes, and started again.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+    async fn a_message_is_stored_after_the_database_was_away_and_the_log_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, data) = (dir.path().canonicalize().unwrap(), dir.path().join("data"));
+        let run = move |program: &str, args: &[&str]| {
+            let mut command = std::process::Command::new(program);
+            command.arg("-D").arg(&data).args(args);
+            let null = std::process::Stdio::null;
+            command.stdout(null()).stderr(null());
+            assert!(command.status().unwrap().success(), "{program} {args:?}");
+        };
+        let options = format!("-c listen_addresses='' -k '{}'", home.display());
+        let start = || run("pg_ctl", &["-o", &options, "-w", "start"]);
+        let stop = || run("pg_ctl", &["-m", "immediate", "-w", "stop"]);
+        let away = run.clone();
+        run(
+            "initdb",
+            &[
+                "--no-locale",
+                "-E",
+                "UTF8",
+                "-U",
+                "synthetic",
+                "-A",
+                "trust",
+            ],
+        );
+        start();
+        let url = format!(
+            "postgresql://synthetic@localhost/postgres?host={}&sslmode=disable",
+            home.display()
+        );
+        let db = Database::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let cfg = ta_config::Config::from_map([("LISTEN_REACTIONS", "true")]).unwrap();
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap();
+        let mut feed = Feed::new([vec![new(2, "late")]]);
+        feed.first = Some(Box::new(move || {
+            away("pg_ctl", &["-m", "immediate", "-w", "stop"]);
+        }));
+        let idle = feed.idle.clone();
+        let log = ta_say::capture();
+        let said = std::cell::RefCell::new(Vec::new());
+        let back = async {
+            loop {
+                said.borrow_mut().extend(log.take());
+                if said
+                    .borrow()
+                    .iter()
+                    .any(|line| line.contains("live update"))
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+            start();
+            std::future::pending::<()>().await;
+        };
+        let mut client = Offline;
+        let end = timeout(Duration::from_secs(90), async {
+            tokio::select! {
+                end = l.drive(&mut feed, &mut client, idle.notified()) => end,
+                () = back => unreachable!(),
+            }
+        });
+        end.await.expect("the message is stored").unwrap();
+        let line = "ERROR - telegram_archive.listener - Error storing a live update: connection to the archive database lost. Trying again.";
+        let said = said.into_inner();
+        assert!(said.iter().any(|l| l == line), "{said:?}");
+        let Database::Postgres(pool) = &db else {
+            unreachable!()
+        };
+        let stored = "SELECT count(*) FROM messages WHERE text='late'";
+        let stored: i64 = sqlx::query_scalar(stored).fetch_one(pool).await.unwrap();
+        // The server answers this one, so the reason is another.
+        let log = ta_say::capture();
+        let mut retry = Retry::new(&[0.0]);
+        let again = retry.stopped(Error::Database, &db, std::future::pending());
+        let again = again.await;
+        stop();
+        assert_eq!(stored, 1);
+        assert!(matches!(again, Ok(false)));
+        let line = "ERROR - telegram_archive.listener - Error storing a live update: archive operation failed. Trying again.";
+        assert_eq!(log.take(), [line]);
     }
 
     /// Without a request there is no answer: the journal must keep the text.
