@@ -410,6 +410,12 @@ pub(super) async fn every_case(db: &Database) {
                 &case.reply,
             );
             let unknown = 3 - missing.present.len() - case.deleted.len();
+            // Without a message below them, two or three missing ones of three
+            // are a cleared history, and their rows stay.
+            let first = missing.present.iter().map(|m| i64::from(m.id())).min();
+            let below = |id: &&i64| first.is_none_or(|first| **id < first);
+            let last = case.deleted.iter().filter(below).max().copied();
+            let cleared = last.filter(|&id| id >= 2).unwrap_or(0);
             drop(missing);
             s.lookups.borrow_mut().push_back(Ok(case.reply));
             s.lookups.borrow_mut().extend(case.again);
@@ -431,7 +437,7 @@ pub(super) async fn every_case(db: &Database) {
                 .collect();
             assert_eq!(gone, case.deleted, "{at}");
             let removed = if mode == DeletionMode::Hard {
-                gone.len()
+                gone.iter().filter(|&&id| id > cleared).count()
             } else {
                 0
             };

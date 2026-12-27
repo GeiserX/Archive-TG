@@ -11,7 +11,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use db::{Sql, Tx, checked, execute, now, rows, storage_error, transaction, unless_refused};
 use std::{borrow::Cow, path::Path};
 use ta_db::{Database, SenderProfile, clean};
-use ta_import::{Accounts, ChatKey, ChatPatch, Message, Names, Result, Storage, media::Media};
+use ta_import::{
+    Accounts, ChatKey, ChatPatch, Error, Message, Names, Result, Storage, media::Media,
+};
 pub use ta_import::{Options, Summary};
 use tokio::runtime::Handle;
 
@@ -314,11 +316,11 @@ impl Storage for ImportStore {
                 partial: true,
                 ..Default::default()
             };
-            match tx {
-                Tx::Lite(t) => profile.save(&mut **t, id, now()).await?,
-                Tx::Pg(t) => profile.save(&mut **t, id, now()).await?,
-            }
-            Ok(())
+            let saved = match tx {
+                Tx::Lite(t) => profile.save(&mut **t, id, now()).await,
+                Tx::Pg(t) => profile.save(&mut **t, id, now()).await,
+            };
+            unless_refused(saved.map(drop), (), "a sender row, set aside")
         })
     }
 
@@ -352,23 +354,34 @@ impl Storage for ImportStore {
     }
 
     fn upsert_media(&mut self, key: ChatKey, row: Media) -> Result<()> {
-        self.write(async |tx| media::save(tx, key, &row, media::Write::Metadata).await)
+        self.write(async |tx| {
+            let saved = media::save(tx, key, &row, media::Write::Metadata).await;
+            unless_refused(saved, (), &file_row(&row))
+        })
     }
 
     fn publish_media(&mut self, key: ChatKey, row: Media) -> Result<bool> {
-        self.write(async |tx| media::publish(tx, key, &row, media::Write::Replacement, None).await)
+        self.write(async |tx| {
+            let saved = media::publish(tx, key, &row, media::Write::Replacement, None).await;
+            unless_refused(saved.map(Some), None, &file_row(&row))
+        })?
+        .ok_or(Error::RefusedMedia)
     }
 
     fn refresh_media(&mut self, key: ChatKey, row: Media) -> Result<bool> {
         self.write(async |tx| {
-            media::publish(tx, key, &row, media::Write::Metadata, Some(&row)).await
-        })
+            let saved = media::publish(tx, key, &row, media::Write::Metadata, Some(&row)).await;
+            unless_refused(saved.map(Some), None, &file_row(&row))
+        })?
+        .ok_or(Error::RefusedMedia)
     }
 
     fn replace_media(&mut self, key: ChatKey, seen: &Media, row: Media) -> Result<bool> {
         self.write(async |tx| {
-            media::publish(tx, key, &row, media::Write::Replacement, Some(seen)).await
-        })
+            let saved = media::publish(tx, key, &row, media::Write::Replacement, Some(seen)).await;
+            unless_refused(saved.map(Some), None, &file_row(&row))
+        })?
+        .ok_or(Error::RefusedMedia)
     }
 
     fn advance_sync(&mut self, key: ChatKey, last_message_id: i64) -> Result<()> {
@@ -399,6 +412,12 @@ impl Storage for ImportStore {
             Ok(())
         })
     }
+}
+
+/// Without a row the import removes the copy it just made. The next import of
+/// this export tries the file again.
+fn file_row(row: &Media) -> String {
+    format!("a file row, set aside: message {}", row.message_id)
 }
 
 type Columns = (Option<String>, Option<String>, Option<String>);

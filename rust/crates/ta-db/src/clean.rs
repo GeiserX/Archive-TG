@@ -6,7 +6,7 @@
 //! or merging: the next read is compared with the stored value. An ID is never
 //! cleaned: a wrong ID is worse than a row left out.
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use std::borrow::Cow;
 
 /// PostgreSQL limits the search data of one message, not its text. A text it
@@ -30,10 +30,15 @@ pub fn fix(pg: bool, value: &mut String, limit: usize) {
     }
 }
 
+/// False for a text that [fit] never cuts.
+pub fn may_not_fit(value: &str) -> bool {
+    value.len() > SEARCHABLE
+}
+
 /// Cut a text that PostgreSQL would refuse as too big, before it is written.
 /// For writers whose rows share one transaction.
 pub async fn fit(conn: &mut PgConnection, value: &mut String) -> sqlx::Result<()> {
-    if value.len() <= SEARCHABLE {
+    if !may_not_fit(value) {
         return Ok(());
     }
     sqlx::raw_sql("SAVEPOINT fit").execute(&mut *conn).await?;
@@ -56,6 +61,16 @@ pub async fn fit(conn: &mut PgConnection, value: &mut String) -> sqlx::Result<()
         }
         tried => tried.map(drop),
     }
+}
+
+/// [fit], for a writer that has no transaction yet.
+pub async fn fit_first(pool: &PgPool, value: &mut String) -> sqlx::Result<()> {
+    if !may_not_fit(value) {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    fit(&mut tx, value).await?;
+    tx.commit().await
 }
 
 /// Serialized JSON without the escapes that PostgreSQL's jsonb refuses: U+0000

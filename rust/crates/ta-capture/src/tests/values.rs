@@ -58,8 +58,8 @@ pub fn expected(case: &str, pg: bool) -> String {
             cut(300, 255)
         }
         "phone_60" => "1".repeat(if pg { 50 } else { 60 }),
-        // Too big to search: the message is set aside.
-        "text_huge" if pg => String::new(),
+        // Too big to search: the start of it is stored.
+        "text_huge" if pg => huge().chars().take(100_000).collect(),
         "text_huge" => huge(),
         _ => text.into(),
     }

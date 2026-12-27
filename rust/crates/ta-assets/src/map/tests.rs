@@ -137,6 +137,56 @@ async fn rejects_non_images_and_inconsistent_lengths() {
     assert_eq!(fs::read_dir(root.path().join("7")).unwrap().count(), 0);
 }
 
+/// A full disk or a power cut can leave an empty picture under the final name.
+#[tokio::test]
+async fn an_empty_picture_is_replaced_and_no_other_file() {
+    const NEW: &[u8] = b"\xff\xd8\xffnew";
+    let name = "map_206a66029fdcb66a.jpg";
+    // What is there before, and what is there after.
+    for (before, after) in [
+        (b"".as_slice(), NEW),
+        (b"?", b"?"),
+        (b"not a picture", b"not a picture"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("7");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(name), before).unwrap();
+        let fake = Fake(Mutex::new(VecDeque::from([(
+            0,
+            Ok((NEW.len() as i32, NEW.to_vec())),
+        )])));
+        let got = Previews::history()
+            .picture(Some(&fake), root.path(), &location(), 60)
+            .await;
+        assert_eq!(matches!(got, Outcome::Saved(_)), before.is_empty());
+        assert_eq!(fs::read(folder.join(name)).unwrap(), after);
+        // Nothing stays beside it, except the lock file on Windows.
+        let left = fs::read_dir(&folder).unwrap().filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name != ".ta-publish.lock"
+        });
+        assert_eq!(left.count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_an_empty_picture_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("7");
+    fs::create_dir(&folder).unwrap();
+    let target = root.path().join("other");
+    fs::write(&target, b"").unwrap();
+    let link = folder.join("map_206a66029fdcb66a.jpg");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let dir = folder.canonicalize().unwrap();
+    let data = b"\xff\xd8\xffnew".to_vec();
+    assert!(publish(dir, "map_206a66029fdcb66a".into(), data).is_err());
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert_eq!(fs::read(&target).unwrap(), b"");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn rejects_redirected_chat_directory() {

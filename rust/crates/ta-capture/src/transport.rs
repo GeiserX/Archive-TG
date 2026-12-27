@@ -54,6 +54,16 @@ pub(crate) trait Source: Send + Sync + ta_assets::map::Source {
         options: &DownloadOptions<'_>,
         short_wait: i64,
     ) -> impl Future<Output = Result<FileOutcome>> + Send;
+    /// As `save`, for an archive that flushes the file when it stores it.
+    fn save_staged(
+        &self,
+        file: &Download,
+        path: &Path,
+        options: &DownloadOptions<'_>,
+        short_wait: i64,
+    ) -> impl Future<Output = Result<FileOutcome>> + Send {
+        self.save(file, path, options, short_wait)
+    }
     fn refresh(&self, peer: PeerRef, id: i32) -> impl Future<Output = Result<e::Message>> + Send;
     fn refresh_policy(&self) -> &RefreshPolicy {
         RefreshPolicy::from_env()
@@ -369,6 +379,18 @@ impl Source for Backup<'_> {
             .await
     }
 
+    async fn save_staged(
+        &self,
+        file: &Download,
+        path: &Path,
+        options: &DownloadOptions<'_>,
+        short_wait: i64,
+    ) -> Result<FileOutcome> {
+        self.with_short_floods(short_wait)
+            .download_staged(file, path, options)
+            .await
+    }
+
     async fn lookup_message(&self, peer: PeerRef, id: i32) -> Result<Option<e::Message>> {
         let lookup = self.lookup(peer, &[id]).await?;
         Ok(match lookup.observations().next() {
@@ -474,7 +496,8 @@ async fn attempts(
     // A refreshed reference must still identify the original attachment.
     for attempt in 1..=policy.max_attempts {
         let more = attempt < policy.max_attempts;
-        let save = source.save(
+        // The archive flushes the file and its folder when it stores it.
+        let save = source.save_staged(
             &current.download,
             path,
             &options,

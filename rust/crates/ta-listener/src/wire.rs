@@ -40,7 +40,7 @@ fn constructor(obj: &impl tl::Serializable) -> String {
 pub fn user(u: &t::User) -> Value {
     let name = |field: &Option<String>| field.clone().filter(|_| !u.deleted);
     json!({"id":u.id,"first_name":name(&u.first_name),"last_name":name(&u.last_name),
-        "username":name(&u.username),"phone":u.phone,"bot":u.bot,"deleted":u.deleted,"min":u.min})
+        "username":name(&ta_capture::handle(&u.username, &u.usernames)),"phone":u.phone,"bot":u.bot,"deleted":u.deleted,"min":u.min})
 }
 
 pub struct Peers<'a> {
@@ -82,7 +82,8 @@ impl<'a> Peers<'a> {
         match self.chat(id) {
             Some(e::Chat::Chat(c)) => json!({"id":id,"title":c.title}),
             Some(e::Chat::Channel(c)) => {
-                json!({"id":id,"title":c.title,"username":c.username,"forum":c.forum})
+                let username = ta_capture::handle(&c.username, &c.usernames);
+                json!({"id":id,"title":c.title,"username":username,"forum":c.forum})
             }
             _ => Value::Null,
         }

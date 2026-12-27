@@ -17,7 +17,12 @@ pub(crate) struct Batch<'a> {
     pub present: Vec<&'a e::Message>,
     pub expanded: BTreeMap<i32, Value>,
     pub deleted: Vec<i32>,
+    /// Missing ids up to this one keep their rows, whatever the mode says.
+    pub cleared: Option<i32>,
     pub unknown: usize,
+    /// The archive kept the old texts of these messages, so an edit of the
+    /// same second as the stored one is still a new one.
+    pub held: bool,
 }
 
 pub(crate) fn present(peer: PeerRef, message: &e::Message) -> bool {
@@ -85,7 +90,9 @@ pub(crate) fn batch<'a>(peer: PeerRef, ids: &[i32], reply: &'a Messages) -> Batc
         present: vec![],
         expanded: BTreeMap::new(),
         deleted: vec![],
+        cleared: None,
         unknown: 0,
+        held: false,
     };
     for &id in ids {
         let mut found = rows.iter().filter(|m| m.id() == id);

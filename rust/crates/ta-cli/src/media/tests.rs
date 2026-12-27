@@ -1066,6 +1066,7 @@ async fn the_first_backup_of_an_old_archive_runs_the_clean_ups() {
 }
 
 /// The rows that 9.16.0 leaves from the same start (twins.json), run twice.
+/// Unlike there, the transcript moves to the voice row.
 async fn voice_twins_as_9x(db: &Database) {
     let seed = include_str!("twins.sql");
     match db {
@@ -1093,11 +1094,86 @@ async fn voice_twins_as_9x(db: &Database) {
             "SELECT account_id,media_id,status FROM media_transcripts ORDER BY id"
         )
         .unwrap();
-        assert_eq!(serde_json::json!(transcripts), expected["transcripts"]);
+        assert_eq!(
+            expected["transcripts"],
+            serde_json::json!([[1, "gone-pair", "done"]])
+        );
+        assert_eq!(transcripts, [(1, "keep-pair".into(), "done".into())]);
     }
     // A failure is only logged.
     db.close().await;
     remove_voice_twins(db, 21).await;
+}
+
+/// Each transcript, with its status and the media row it belongs to at the end.
+async fn a_transcript_moves_to_the_voice_row(db: &Database) {
+    let seed = concat!(
+        include_str!("twins.sql"),
+        "DELETE FROM media_transcripts;
+        INSERT INTO media(account_id,chat_id,message_id,id,type,file_path,downloaded) VALUES
+          (1,7,8,'own-audio','audio','7/o.ogg',1),(1,7,8,'own-voice','voice','7/o.ogg',1);
+        INSERT INTO media_transcripts(id,account_id,media_id,status,requested_at,created_at) VALUES
+          (1,1,'gone-pair','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (2,1,'gone-pair','pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (3,1,'gone-first','queued',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (4,1,'gone-second','queued',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (5,1,'own-audio','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (6,1,'own-voice','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (7,1,'keep-other-file','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (8,2,'keep-second-account','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+          (9,2,'gone-pair','done',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"
+    );
+    match db {
+        Database::Sqlite(pool) => sqlx::raw_sql(seed).execute(pool).await.map(drop),
+        Database::Postgres(pool) => sqlx::raw_sql(seed).execute(pool).await.map(drop),
+    }
+    .unwrap();
+    let after = [
+        (1, "keep-pair"),
+        (2, "keep-pair"),
+        (3, "keep-both"),
+        // A media row has one open request at most, so this one stays as in 9.x.
+        (4, "gone-second"),
+        // The voice row has its own.
+        (5, "own-audio"),
+        (6, "own-voice"),
+        (7, "keep-other-file"),
+        (8, "keep-second-account"),
+        (9, "gone-pair"),
+    ];
+    for _ in 0..2 {
+        remove_voice_twins(db, 21).await;
+        let rows: Vec<(i32, String)> = rows!(
+            db,
+            fetch_all,
+            "SELECT id,media_id FROM media_transcripts ORDER BY id"
+        )
+        .unwrap();
+        assert_eq!(rows, after.map(|(id, media)| (id, media.to_owned())));
+    }
+    let left: Vec<(String,)> = rows!(
+        db,
+        fetch_all,
+        "SELECT id FROM media WHERE id='own-audio' OR id LIKE 'gone%'"
+    )
+    .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn a_transcript_of_a_removed_audio_row_moves() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_transcript_moves_to_the_voice_row(&db).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_transcript_of_a_removed_audio_row_moves_on_postgres() {
+    let (_cluster, db) = crate::gaps::tests::people::postgres().await;
+    a_transcript_moves_to_the_voice_row(&db).await;
+    db.close().await;
 }
 
 #[tokio::test]
@@ -1113,4 +1189,50 @@ async fn duplicate_voice_rows_go_as_in_9x() {
 async fn duplicate_voice_rows_go_as_in_9x_on_postgres() {
     let (_cluster, db) = crate::gaps::tests::people::postgres().await;
     voice_twins_as_9x(&db).await;
+}
+
+/// Account 2 has a downloaded file, so an empty folder is one without its
+/// volume. The pending file of account 1 waits, and nothing is written.
+#[tokio::test]
+async fn pending_files_wait_for_an_unmounted_media_folder() {
+    let (dir, db) = fixture().await;
+    sql(
+        &db,
+        "DELETE FROM media WHERE chat_id=8;
+         UPDATE media SET downloaded=0,file_path=NULL,file_name=NULL,type='document',file_size=NULL
+           WHERE account_id=1;",
+    )
+    .await;
+    let root = dir.path().join("media");
+    let mut cfg = Config::from_map([("BACKUP_PATH", dir.path().to_str().unwrap())]).unwrap();
+    cfg.media_path = root.clone();
+    let mut report = ta_capture::Report {
+        account_id: 1,
+        dialogs: 1,
+        completed: vec![7],
+        ..Default::default()
+    };
+    // Every request is counted, and none may come before the folder is back.
+    let source = Scripted::new([("lookup", None), ("save", None)]);
+    let skip = Ids::new();
+    let retry = async |report: &mut ta_capture::Report| {
+        let ran = retry_mounted(&db, &source, &cfg, 1, report, &skip).await;
+        assert!(ran.unwrap());
+    };
+    retry(&mut report).await;
+    assert_eq!((report.downloads, root.exists()), (0, false));
+    fs::create_dir(&root).unwrap();
+    retry(&mut report).await;
+    assert_eq!(report.downloads, 0);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    let attempts: (i64,) = rows!(
+        &db,
+        fetch_one,
+        "SELECT sum(download_attempts) FROM media WHERE account_id=1"
+    )
+    .unwrap();
+    assert_eq!(attempts, (0,));
+    fs::create_dir(root.join("7")).unwrap();
+    retry(&mut report).await;
+    assert_eq!(report.downloads, 1);
 }

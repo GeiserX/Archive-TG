@@ -579,6 +579,25 @@ fn invalid() -> Error {
     Error::InvalidSession("The file is damaged or is not a Telethon session")
 }
 
+/// Why SQLite could not read the copy of `source`. "Damaged" is only for a file
+/// that it can read: where it cannot lock, read or write the copy, the folder is
+/// the problem, and every backup beside `source` would fail in the same way.
+fn unreadable(error: &sqlx::Error, source: &Path) -> Error {
+    let sqlx::Error::Database(e) = error else {
+        return invalid();
+    };
+    let code = e.code().and_then(|c| c.parse::<i32>().ok()).unwrap_or(0);
+    // SQLITE_PERM, SQLITE_BUSY, SQLITE_LOCKED, SQLITE_IOERR, SQLITE_PROTOCOL, SQLITE_NOLFS.
+    if matches!(code & 0xff, 3 | 5 | 6 | 10 | 15 | 22) {
+        Error::StoreUnusable {
+            path: source.to_owned(),
+            cause: format!("{} (SQLite error {code})", e.message()),
+        }
+    } else {
+        invalid()
+    }
+}
+
 async fn read(source: &Path, watched: &Watched, scratch: &Path) -> Result<(Telethon, Stamps)> {
     let metadata = fs::metadata(source)?;
     if !metadata.is_file() {
@@ -611,8 +630,8 @@ async fn read(source: &Path, watched: &Watched, scratch: &Path) -> Result<(Telet
         .disable_statement_logging()
         .connect()
         .await
-        .map_err(|_| invalid())?;
-    let result = parse(&mut db).await;
+        .map_err(|e| unreadable(&e, source))?;
+    let result = parse(&mut db, source).await;
     let _ = db.close().await;
     Ok((result?, copied))
 }
@@ -743,27 +762,27 @@ fn private_copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn table(db: &mut SqliteConnection, name: &str) -> Result<bool> {
+async fn table(db: &mut SqliteConnection, source: &Path, name: &str) -> Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
     )
     .bind(name)
     .fetch_one(db)
     .await
-    .map_err(|_| invalid())
+    .map_err(|e| unreadable(&e, source))
 }
 
-async fn parse(db: &mut SqliteConnection) -> Result<Telethon> {
+async fn parse(db: &mut SqliteConnection, source: &Path) -> Result<Telethon> {
     // Telethon schema versions 1 to 8 all keep these four columns. Later
     // versions only append columns (takeout_id, tmp_auth_key), which an
     // import does not need: the archive never opens a takeout session.
-    if !table(db, "version").await? || !table(db, "sessions").await? {
+    if !table(db, source, "version").await? || !table(db, source, "sessions").await? {
         return Err(invalid());
     }
     let version: i64 = sqlx::query_scalar("SELECT max(version) FROM version")
         .fetch_one(&mut *db)
         .await
-        .map_err(|_| invalid())?;
+        .map_err(|e| unreadable(&e, source))?;
     if version < 1 {
         return Err(invalid());
     }
@@ -773,7 +792,7 @@ async fn parse(db: &mut SqliteConnection) -> Result<Telethon> {
     )
     .fetch_all(&mut *db)
     .await
-    .map_err(|_| invalid())?;
+    .map_err(|e| unreadable(&e, source))?;
     // Telethon keeps one row. Several keyed rows would leave the account
     // ambiguous, so refuse rather than guess.
     let row = match rows.as_slice() {
@@ -798,8 +817,8 @@ async fn parse(db: &mut SqliteConnection) -> Result<Telethon> {
     if dc_id <= 0 {
         return Err(invalid());
     }
-    let state = if table(db, "update_state").await? {
-        updates(db).await?
+    let state = if table(db, source, "update_state").await? {
+        updates(db, source).await?
     } else {
         None
     };
@@ -809,14 +828,14 @@ async fn parse(db: &mut SqliteConnection) -> Result<Telethon> {
         port,
         auth_key,
         state,
-        peers: entities(db).await,
+        peers: entities(db, source).await,
         names: known_names(db).await.unwrap_or_default(),
     })
 }
 
 // Telethon saves the account state under id 0 and each channel under its
 // bare ID. Dates may be stored as REAL by Python's `timestamp()`.
-async fn updates(db: &mut SqliteConnection) -> Result<Option<UpdatesState>> {
+async fn updates(db: &mut SqliteConnection, source: &Path) -> Result<Option<UpdatesState>> {
     let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT id, coalesce(pts, 0), coalesce(qts, 0),
                 CAST(coalesce(date, 0) AS INTEGER), coalesce(seq, 0)
@@ -824,7 +843,7 @@ async fn updates(db: &mut SqliteConnection) -> Result<Option<UpdatesState>> {
     )
     .fetch_all(&mut *db)
     .await
-    .map_err(|_| invalid())?;
+    .map_err(|e| unreadable(&e, source))?;
     let narrow = |v: i64| i32::try_from(v).map_err(|_| invalid());
     let Some(&(_, pts, qts, date, seq)) = rows.iter().find(|r| r.0 == 0) else {
         return Ok(None);
@@ -898,8 +917,8 @@ fn entity(marked: i64, hash: i64) -> Option<PeerInfo> {
 
 // A broken optional cache must never send a valid live login down
 // the damaged-file path, which can select an older backup instead.
-async fn entities(db: &mut SqliteConnection) -> Vec<PeerInfo> {
-    read_entities(db).await.unwrap_or_else(|_| {
+async fn entities(db: &mut SqliteConnection, source: &Path) -> Vec<PeerInfo> {
+    read_entities(db, source).await.unwrap_or_else(|_| {
         ta_say::say!(
             Warn,
             "connection",
@@ -909,8 +928,8 @@ async fn entities(db: &mut SqliteConnection) -> Vec<PeerInfo> {
     })
 }
 
-async fn read_entities(db: &mut SqliteConnection) -> Result<Vec<PeerInfo>> {
-    if !table(db, "entities").await? {
+async fn read_entities(db: &mut SqliteConnection, source: &Path) -> Result<Vec<PeerInfo>> {
+    if !table(db, source, "entities").await? {
         return Ok(Vec::new());
     }
     let mut rows = sqlx::query("SELECT id, hash FROM entities").fetch(db);
@@ -1076,7 +1095,30 @@ fn publish(staged: &Path, store_dir: &Path, parent: &Path) -> Result<()> {
 }
 
 // Never replace a directory another process created meanwhile, even an empty
+// one. `fs::rename` replaces an empty one. tempfile calls MoveFileExW without
+// MOVEFILE_REPLACE_EXISTING, which refuses in the same step as the move.
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    // `canonicalize` gives the form that has no limit of 260 characters.
+    let target = std::path::absolute(to)?;
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let target = fs::canonicalize(folder)?.join(name);
+    let mut source = tempfile::TempPath::try_from_path(fs::canonicalize(from)?)?;
+    source.disable_cleanup(true);
+    source.persist_noclobber(&target).map_err(|e| {
+        if target.symlink_metadata().is_ok() {
+            std::io::ErrorKind::AlreadyExists.into()
+        } else {
+            e.error
+        }
+    })
+}
+
+// Never replace a directory another process created meanwhile, even an empty
 // one. Where the kernel has no such rename, check first.
+#[cfg(not(windows))]
 fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     {
@@ -1089,20 +1131,12 @@ fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
             result => return result.map_err(Into::into),
         }
     }
-    // Where the flag is missing. On Unix an empty directory created between
-    // this check and the rename can still be replaced. Windows never renames a
-    // directory over an existing one, so there the rename itself refuses and
-    // the check after it only gives that error its kind.
+    // Where the flag is missing, an empty directory created between this check
+    // and the rename can still be replaced.
     match to.symlink_metadata() {
         Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    fs::rename(from, to).map_err(|e| {
-        if cfg!(windows) && to.symlink_metadata().is_ok() {
-            std::io::ErrorKind::AlreadyExists.into()
-        } else {
-            e
-        }
-    })
+    fs::rename(from, to)
 }

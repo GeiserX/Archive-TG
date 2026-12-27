@@ -193,7 +193,7 @@ impl<'a> Listener<'a> {
                                 Some(done) = self.files.done.recv() => {
                                     let mut retry = Retry::new(S::PAUSES);
                                     while let Err(e) = self.finished(&done).await {
-                                        if retry.stopped(e, &mut shutdown).await? {
+                                        if retry.stopped(e, &self.db, &mut shutdown).await? {
                                             return Ok(());
                                         }
                                     }
@@ -228,12 +228,26 @@ impl<'a> Listener<'a> {
                         || crate::Receipt::new(Utc::now().naive_utc()),
                         |(_, receipt)| receipt,
                     );
+                    // First, so that the event of a message comes before that of
+                    // its edit. Again after it, for a backup that came between.
+                    let mut retry = Retry::new(S::PAUSES);
+                    while let Err(e) = self.announce_stored(batch).await {
+                        if retry.stopped(e, &self.db, &mut shutdown).await? {
+                            return Ok(());
+                        }
+                    }
                     let mut retry = Retry::new(S::PAUSES);
                     while let Err(e) = self
                         .apply_envelope(client, batch, receipt, timed.then_some(&mut window), None)
                         .await
                     {
-                        if retry.stopped(e, &mut shutdown).await? {
+                        if retry.stopped(e, &self.db, &mut shutdown).await? {
+                            return Ok(());
+                        }
+                    }
+                    let mut retry = Retry::new(S::PAUSES);
+                    while let Err(e) = self.announce_stored(batch).await {
+                        if retry.stopped(e, &self.db, &mut shutdown).await? {
                             return Ok(());
                         }
                     }
@@ -245,8 +259,17 @@ impl<'a> Listener<'a> {
             }
             .await;
             // Shutdown, failed checkpoint, transport stop or dispatch error.
-            // Keep that first error. The drain counts its own failures.
-            let drained = self.drain_reactions(client, &mut window).await;
+            // Keep that first error. The drain counts its own failures. What it
+            // does not reach stays stored for the next start.
+            let drain = self.drain_reactions(client, &mut window);
+            let drained = timeout(FINISH, drain).await.unwrap_or_else(|_| {
+                ta_say::say!(
+                    Warn,
+                    "listener",
+                    "Not every waiting reaction was written before the stop. The next start writes the rest."
+                );
+                Ok(())
+            });
             result.and(drained)
         };
         // This future runs concurrently even while the transport is waiting
@@ -255,10 +278,8 @@ impl<'a> Listener<'a> {
             r=process=>r,
             ()=status.beats(&mut rx)=>unreachable!(),
         };
-        let _ = timeout(WRITE_TIMEOUT, status.flush(&self.stats, false)).await;
-        status.write("listener_active_since", String::new()).await;
-        status.log_failed();
-        self.close_delivery().await;
+        let stats = self.stats.clone();
+        tokio::join!(status.end(&stats), self.close_delivery());
         if self.stats.errors > 0 {
             ta_say::say!(Warn, "listener", "   ⚠️ Errors: {}", self.stats.errors);
         }
@@ -288,8 +309,22 @@ impl Retry {
     }
     /// Wait for the next try. True if a stop request came first. Any other
     /// error, and the one after the last pause, goes back to the caller.
-    async fn stopped(&mut self, e: Error, stop: impl Future<Output = ()>) -> Result<bool> {
+    async fn stopped(
+        &mut self,
+        mut e: Error,
+        db: &Database,
+        stop: impl Future<Output = ()>,
+    ) -> Result<bool> {
         use ta_backup::Error::{Database, Denied, Disconnected, Io, Locked, Storage};
+        tokio::pin!(stop);
+        let mut stopped = false;
+        if matches!(e, Error::Database | Error::Writer(Database)) {
+            tokio::select! {
+                biased;
+                () = &mut stop => stopped = true,
+                lost = lost(db) => if lost { e = Error::Writer(Disconnected) },
+            }
+        }
         let archive = matches!(
             e,
             Error::Database
@@ -307,10 +342,32 @@ impl Retry {
             );
             self.said = text;
         }
-        Ok(timeout(Duration::from_secs_f64(pause), stop).await.is_ok())
+        let pause = Duration::from_secs_f64(pause);
+        Ok(stopped || timeout(pause, stop).await.is_ok())
     }
 }
 
+/// A failed write does not say whether the server is there, so ask it.
+async fn lost(db: &ta_db::Database) -> bool {
+    let ta_db::Database::Postgres(pool) = db else {
+        return false;
+    };
+    match timeout(
+        Duration::from_secs(2),
+        sqlx::query("SELECT 1").execute(pool),
+    )
+    .await
+    {
+        Ok(Ok(_)) => false,
+        Ok(Err(e)) => ta_db::is_unavailable_sqlx_error(&e),
+        Err(_) => true,
+    }
+}
+
+/// The limit of each of the two steps at the end of a listener: the waiting
+/// reactions, and then the status beside the webhooks. Both together must end
+/// within the scheduler's own limit, `ta_schedule::runtime::TEARDOWN`.
+const FINISH: Duration = Duration::from_secs(2);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 struct Status {
     db: Database,
@@ -414,6 +471,18 @@ impl Status {
             self.write("listener_heartbeat", Utc::now().to_rfc3339())
                 .await
         }
+    }
+    /// The viewer shows the listener as running until the first write is done.
+    async fn end(&mut self, stats: &Stats) {
+        let writes = async {
+            self.write("listener_active_since", String::new()).await;
+            self.flush(stats, false).await;
+        };
+        if timeout(FINISH, writes).await.is_err() {
+            let reason = format!("no answer within {}s", FINISH.as_secs());
+            self.away.get_or_insert(reason);
+        }
+        self.log_failed();
     }
     async fn beats(&mut self, rx: &mut watch::Receiver<Stats>) {
         loop {
@@ -660,8 +729,120 @@ pub(crate) fn digest(batch: &UpdateAndPeers) -> u64 {
     hash.finish()
 }
 
+/// A feed for the tests of a whole listener. It waits when it is empty.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::collections::VecDeque;
+    use ta_telegram::tl::Deserializable;
+    use tokio::sync::Notify;
+
+    pub(crate) struct Feed {
+        queue: VecDeque<UpdateAndPeers>,
+        held: Option<u64>,
+        /// Runs before the first envelope.
+        pub first: Option<Box<dyn FnOnce() + Send>>,
+        pub idle: std::sync::Arc<Notify>,
+    }
+
+    impl Feed {
+        pub fn new(envelopes: impl IntoIterator<Item = Vec<enums::Update>>) -> Self {
+            let state = grammers_session::updates::State {
+                date: 10,
+                seq: 1,
+                message_box: None,
+            };
+            let envelope = |updates: Vec<enums::Update>| {
+                let updates = updates.into_iter().map(|update| (update, state.clone()));
+                (updates.collect(), vec![], vec![])
+            };
+            Self {
+                queue: envelopes.into_iter().map(envelope).collect(),
+                held: None,
+                first: None,
+                idle: Default::default(),
+            }
+        }
+    }
+
+    impl Source for Feed {
+        const TIMED_REACTIONS: bool = true;
+        const PAUSES: &'static [f64] = &[0.2; 100];
+        async fn batch(&mut self) -> ta_telegram::Result<&UpdateAndPeers> {
+            if let Some(first) = self.first.take() {
+                first();
+            }
+            let Some(envelope) = self.queue.front() else {
+                self.idle.notify_one();
+                return std::future::pending().await;
+            };
+            self.held.get_or_insert_with(ta_telegram::envelope_id);
+            Ok(envelope)
+        }
+        fn pending_id(&self) -> u64 {
+            self.held.unwrap_or(0)
+        }
+        async fn ack(&mut self) -> ta_telegram::Result<()> {
+            self.queue.pop_front();
+            self.held = None;
+            Ok(())
+        }
+    }
+
+    pub(crate) struct Offline;
+    impl Client for Offline {
+        async fn dialogs(&mut self, _: bool) -> ta_backup::Result<Vec<ta_backup::User>> {
+            unreachable!()
+        }
+        async fn history(&mut self, _: i64, _: i64) -> ta_backup::Result<()> {
+            unreachable!()
+        }
+        fn history_observed_at(&self) -> chrono::NaiveDateTime {
+            unreachable!()
+        }
+        async fn next_message(&mut self) -> ta_backup::Result<Option<ta_backup::Message>> {
+            unreachable!()
+        }
+        async fn pinned(&mut self, _: i64, _: usize) -> ta_backup::Result<Vec<i64>> {
+            unreachable!()
+        }
+        async fn folders(&mut self) -> ta_backup::Result<Vec<ta_backup::Folder>> {
+            unreachable!()
+        }
+        async fn download(
+            &mut self,
+            _: i64,
+            _: i64,
+            _: &ta_backup::Document,
+        ) -> ta_backup::Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    /// A message in the chat with user 7.
+    pub(crate) fn message(id: i32, text: &str) -> types::Message {
+        let mut raw = vec![0; 8];
+        raw.extend(id.to_bytes());
+        raw.extend(enums::Peer::from(PeerId::user(7).unwrap()).to_bytes());
+        raw.extend(10_i32.to_bytes());
+        raw.extend(text.to_string().to_bytes());
+        types::Message::from_bytes(&raw).unwrap()
+    }
+
+    pub(crate) fn new(id: i32, text: &str) -> enums::Update {
+        types::UpdateNewMessage {
+            message: message(id, text).into(),
+            pts: 3,
+            pts_count: 1,
+        }
+        .into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::{Feed, Offline, new};
+
     // A request made during a reload applies before the reload returns.
     #[tokio::test]
     async fn a_reload_requested_during_a_reload_applies_before_the_envelope() {
@@ -826,15 +1007,212 @@ mod tests {
         let disk = Error::Writer(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
         let refused = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the system");
         let folder = ta_media::denied(std::path::Path::new("."), refused);
+        let db = Database::connect("sqlite::memory:").await.unwrap();
         for (error, again) in [
             (disk, true),
             (Error::Writer(folder.into()), true),
             (Error::Writer(ta_backup::Error::Unauthorized), false),
         ] {
             let mut retry = Retry::new(&[0.0]);
-            let stopped = retry.stopped(error, std::future::pending()).await;
+            let stopped = retry.stopped(error, &db, std::future::pending()).await;
             assert_eq!(matches!(stopped, Ok(false)), again, "{stopped:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_to_the_database_is_named() {
+        // Nothing listens on port 1.
+        let away = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://user@127.0.0.1:1/archive")
+            .unwrap();
+        let away = Database::Postgres(away);
+        let here = Database::connect("sqlite::memory:").await.unwrap();
+        let line = |cause| {
+            format!(
+                "ERROR - telegram_archive.listener - Error storing a live update: {cause}. Trying again."
+            )
+        };
+        let lost = "connection to the archive database lost";
+        for (db, error, cause) in [
+            (&away, Error::Database, lost),
+            (&away, Error::Writer(ta_backup::Error::Database), lost),
+            (&here, Error::Database, "archive operation failed"),
+        ] {
+            let log = ta_say::capture();
+            let mut retry = Retry::new(&[0.0]);
+            let stopped = retry.stopped(error, db, std::future::pending()).await;
+            assert!(matches!(stopped, Ok(false)), "{stopped:?}");
+            assert_eq!(log.take(), [line(cause)]);
+        }
+        // A stop request does not wait for the answer.
+        let mut retry = Retry::new(&[0.0]);
+        let stopped = retry.stopped(Error::Database, &away, std::future::ready(()));
+        assert!(matches!(stopped.await, Ok(true)));
+    }
+
+    /// A PostgreSQL that is stopped while a message comes, and started again.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+    async fn a_message_is_stored_after_the_database_was_away_and_the_log_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, data) = (dir.path().canonicalize().unwrap(), dir.path().join("data"));
+        let run = move |program: &str, args: &[&str]| {
+            let mut command = std::process::Command::new(program);
+            command.arg("-D").arg(&data).args(args);
+            let null = std::process::Stdio::null;
+            command.stdout(null()).stderr(null());
+            assert!(command.status().unwrap().success(), "{program} {args:?}");
+        };
+        let options = format!("-c listen_addresses='' -k '{}'", home.display());
+        let start = || run("pg_ctl", &["-o", &options, "-w", "start"]);
+        let stop = || run("pg_ctl", &["-m", "immediate", "-w", "stop"]);
+        let away = run.clone();
+        run(
+            "initdb",
+            &[
+                "--no-locale",
+                "-E",
+                "UTF8",
+                "-U",
+                "synthetic",
+                "-A",
+                "trust",
+            ],
+        );
+        start();
+        let url = format!(
+            "postgresql://synthetic@localhost/postgres?host={}&sslmode=disable",
+            home.display()
+        );
+        let db = Database::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let cfg = ta_config::Config::from_map([("LISTEN_REACTIONS", "true")]).unwrap();
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap();
+        let mut feed = Feed::new([vec![new(2, "late")]]);
+        feed.first = Some(Box::new(move || {
+            away("pg_ctl", &["-m", "immediate", "-w", "stop"]);
+        }));
+        let idle = feed.idle.clone();
+        let log = ta_say::capture();
+        let said = std::cell::RefCell::new(Vec::new());
+        let back = async {
+            loop {
+                said.borrow_mut().extend(log.take());
+                if said
+                    .borrow()
+                    .iter()
+                    .any(|line| line.contains("live update"))
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+            start();
+            std::future::pending::<()>().await;
+        };
+        let mut client = Offline;
+        let end = timeout(Duration::from_secs(90), async {
+            tokio::select! {
+                end = l.drive(&mut feed, &mut client, idle.notified()) => end,
+                () = back => unreachable!(),
+            }
+        });
+        end.await.expect("the message is stored").unwrap();
+        let line = "ERROR - telegram_archive.listener - Error storing a live update: connection to the archive database lost. Trying again.";
+        let said = said.into_inner();
+        assert!(said.iter().any(|l| l == line), "{said:?}");
+        let Database::Postgres(pool) = &db else {
+            unreachable!()
+        };
+        let stored = "SELECT count(*) FROM messages WHERE text='late'";
+        let stored: i64 = sqlx::query_scalar(stored).fetch_one(pool).await.unwrap();
+        // The server answers this one, so the reason is another.
+        let log = ta_say::capture();
+        let mut retry = Retry::new(&[0.0]);
+        let again = retry.stopped(Error::Database, &db, std::future::pending());
+        let again = again.await;
+        stop();
+        assert_eq!(stored, 1);
+        assert!(matches!(again, Ok(false)));
+        let line = "ERROR - telegram_archive.listener - Error storing a live update: archive operation failed. Trying again.";
+        assert_eq!(log.take(), [line]);
+    }
+
+    /// Another program holds the SQLite file from the stop on. Both limits hold,
+    /// and the next start writes the reaction that waited.
+    #[tokio::test]
+    async fn a_locked_archive_does_not_hold_the_stop_and_no_reaction_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite:///{}", dir.path().join("archive.db").display());
+        let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
+        db.migrate().await.unwrap();
+        let cfg = ta_config::Config::from_map([("LISTEN_REACTIONS", "true")]).unwrap();
+        let open = || Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100);
+        let reaction = types::ReactionCount {
+            chosen_order: None,
+            reaction: types::ReactionEmoji {
+                emoticon: "👍".into(),
+            }
+            .into(),
+            count: 1,
+        };
+        let reactions = types::MessageReactions {
+            min: false,
+            can_see_list: false,
+            reactions_as_tags: false,
+            results: vec![reaction.into()],
+            recent_reactions: None,
+            top_reactors: None,
+        };
+        let reacted = types::UpdateMessageReactions {
+            peer: types::PeerUser { user_id: 7 }.into(),
+            msg_id: 2,
+            top_msg_id: None,
+            saved_peer_id: None,
+            reactions: reactions.into(),
+        };
+        let mut feed = Feed::new([vec![new(2, "one")], vec![reacted.into()]]);
+        let idle = feed.idle.clone();
+        let other = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let count = async |table: &str| {
+            let query = sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}"));
+            let count = sqlx::query_scalar(query).fetch_one(&other);
+            count.await.unwrap()
+        };
+        let mut locked = None;
+        let stop = async {
+            idle.notified().await;
+            let lock = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            locked = Some((lock, std::time::Instant::now()));
+        };
+        let log = ta_say::capture();
+        let mut l = open().await.unwrap();
+        l.drive(&mut feed, &mut Offline, stop).await.unwrap();
+        let (lock, since) = locked.unwrap();
+        assert!(since.elapsed() < FINISH * 2 + Duration::from_millis(900));
+        let mut said = log.take();
+        said.retain(|line| !line.starts_with("INFO"));
+        assert_eq!(
+            said,
+            [
+                "WARNING - telegram_archive.listener - Not every waiting reaction was written before the stop. The next start writes the rest.",
+                "ERROR - telegram_archive.db.adapter - Database error on set_metadata. Giving up. no answer within 2s"
+            ]
+        );
+        lock.rollback().await.unwrap();
+        let stored: i64 = count("reactions").await;
+        assert_eq!(stored, 0);
+        let mut feed = Feed::new([]);
+        let idle = feed.idle.clone();
+        let mut l = open().await.unwrap();
+        l.drive(&mut feed, &mut Offline, idle.notified())
+            .await
+            .unwrap();
+        let stored: i64 = count("reactions").await;
+        assert_eq!(stored, 1);
     }
 
     /// Without a request there is no answer: the journal must keep the text.

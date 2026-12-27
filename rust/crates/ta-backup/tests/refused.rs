@@ -366,16 +366,15 @@ async fn a_refused_row_costs_only_itself_on_postgres() {
             "media",
             "media",
             "NEW.message_id=3 AND NEW.chat_id<-9",
-            [all, but, but],
+            [all, but, all],
         ),
         (
             "reactions",
             "reactions",
             "NEW.message_id=3 AND NEW.chat_id<-9",
-            [all, but, but],
+            [all, all, but],
         ),
-        // The files and reactions of this person's one message go with the name.
-        ("users", "users", "NEW.id=21", [all, but, but]),
+        ("users", "users", "NEW.id=21", [all; 3]),
         ("chats", "chats", "NEW.title IS NOT NULL", [all; 3]),
     ] {
         for code in ["22021", "22001", "54000"] {
@@ -392,6 +391,10 @@ async fn a_refused_row_costs_only_itself_on_postgres() {
                 assert_eq!(ids(&db, table, GOOD).await, all, "{name} {code} {table}");
             }
             assert_eq!(cursors(&db).await, "5,5", "{name} {code}");
+            // The sender of the message in question.
+            let sender = list(&db, "SELECT CAST(count(*) AS TEXT) FROM users WHERE id=21").await;
+            let lost = matches!(name, "messages" | "users");
+            assert_eq!(sender == "0", lost, "{name} {code}");
             // The next start asks only for what is new.
             sweep(&db, &Feed { last: 6, ..feed }).await;
             assert_eq!(cursors(&db).await, "6,6", "{name} {code}");
@@ -496,7 +499,7 @@ async fn each_loss_is_one_line_on_postgres() {
     if !cluster::logged_again(
         "each_loss_is_one_line_on_postgres",
         &[
-            "The database refused a detail (22001). Retried message 2 without the sender profile, file download details or reaction counts.",
+            "The database refused a file row, set aside: message 2, 22001",
             "The database refused a message, set aside: message 3, 22021",
         ],
     ) {
@@ -539,12 +542,23 @@ async fn an_error_after_a_refusal_still_keeps_the_later_messages_on_postgres() {
 /// PostgreSQL refuses this text for its search column alone.
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
-async fn a_text_too_big_to_search_is_set_aside_on_postgres() {
+async fn a_text_too_big_to_search_is_shortened_on_postgres() {
     let cluster = Cluster::new();
     let db = cluster.database("big").await;
-    sweep(&db, &Feed::new(&huge())).await;
-    assert_eq!(ids(&db, "messages", BAD).await, "1,2,4,5");
-    assert_eq!(cursors(&db).await, "5,5");
+    let mut feed = Feed::new(&huge());
+    let start: String = huge().chars().take(100_000).collect();
+    // To read the same text again, also with an edit date, is no new version.
+    for edited in [false, false, true] {
+        feed.edited = edited;
+        sweep(&db, &feed).await;
+        assert_eq!(ids(&db, "messages", BAD).await, "1,2,3,4,5");
+        assert_eq!(cursors(&db).await, "5,5");
+        let text = "SELECT text FROM messages WHERE chat_id<-9 AND id=3";
+        assert!(list(&db, text).await == start);
+        let versions = "SELECT CAST(count(*) AS TEXT) FROM message_versions";
+        assert_eq!(list(&db, versions).await, "0");
+        run(&db, "UPDATE sync_status SET last_message_id=0").await;
+    }
     db.close().await;
 }
 
@@ -597,12 +611,11 @@ async fn a_normal_run_writes_each_message_once_on_postgres() {
     let sent = cluster.log().matches("execute ").count();
     println!("statements of a normal run: {sent}");
     assert_eq!(written(), 10);
-    // The control: in each chat, one batch of two, then the refused message
-    // twice and the other one once.
+    // The control: in each chat, one batch of two, then each message once.
     refuse(&db, "messages", "NEW.id=6", "22021").await;
     let feed = Feed::new("m3");
     sweep(&db, &Feed { last: 7, ..feed }).await;
     assert_eq!(ids(&db, "messages", GOOD).await, "1,2,3,4,5,7");
-    assert_eq!(written(), 18);
+    assert_eq!(written(), 16);
     db.close().await;
 }

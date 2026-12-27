@@ -295,7 +295,7 @@ async fn long_legacy_channel_marks_keep_the_modern_hash_when_both_exist() {
     .execute(&mut db)
     .await
     .unwrap();
-    let peers: HashMap<_, _> = entities(&mut db)
+    let peers: HashMap<_, _> = entities(&mut db, Path::new("test.session"))
         .await
         .into_iter()
         .map(|p| (p.id(), p.auth().unwrap().hash()))
@@ -3007,15 +3007,26 @@ fn windows_never_renames_a_store_over_an_existing_one() {
     fs::write(from.join("new"), b"new").unwrap();
     let to = root.path().join("store");
     fs::create_dir(&to).unwrap();
-    // The plain rename, without the check before it: Windows itself refuses
-    // to rename a directory over an existing, even empty, one.
-    assert!(fs::rename(&from, &to).is_err());
+    // No check comes before the move, so this is also the case of a folder that
+    // another start creates at the last moment.
     assert_eq!(
         rename_new(&from, &to).unwrap_err().kind(),
         std::io::ErrorKind::AlreadyExists
     );
     assert!(from.join("new").is_file());
     assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+
+    // To a free name it moves, also where the path is longer than 260 characters.
+    fs::remove_dir(&to).unwrap();
+    let deep = root.path().join("d".repeat(150)).join("e".repeat(150));
+    fs::create_dir_all(&deep).unwrap();
+    for to in [to, deep.join("store")] {
+        rename_new(&from, &to).unwrap();
+        assert!(to.join("new").is_file() && !from.exists());
+        rename_new(&to, &from).unwrap();
+    }
+    let missing = rename_new(&root.path().join("none"), &root.path().join("free"));
+    assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
 }
 
 #[cfg(unix)]
@@ -3777,4 +3788,139 @@ async fn a_changing_authenticated_backup_stops_before_the_older_backup() {
         );
         assert!(!dir.exists());
     }
+}
+
+thread_local! {
+    /// Holds the exclusive lock that [`lock_the_copy`] took, until it is dropped.
+    static COPY_LOCK: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Hook for DURING_COPY: SQLite finds the staged copy locked, as on a file
+/// system where its lock calls fail.
+fn lock_the_copy(source: &Path) {
+    let copy = fs::read_dir(source.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("telethon.sqlite"))
+        .find(|path| path.is_file())
+        .expect("the staged copy");
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(async {
+            let mut db = connect(&copy).await;
+            sqlx::query("BEGIN EXCLUSIVE")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            locked.send(()).unwrap();
+            let _ = released.recv();
+            db.close().await.unwrap();
+        });
+    });
+    is_locked.recv().unwrap();
+    COPY_LOCK.with(|lock| *lock.borrow_mut() = Some(release));
+}
+
+/// The session is fine and its folder is not: name the file, SQLite's reason
+/// and the mount option, and never go on to an older backup.
+#[tokio::test]
+async fn a_session_that_sqlite_cannot_lock_is_not_called_damaged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("locked");
+    let [live, golden, _] = telethon_files(&dir);
+    let key = random_key();
+    fs81_session(&live, &key).await;
+    fs81_session(&golden, &random_key()).await;
+
+    DURING_COPY.with(|hook| *hook.borrow_mut() = Some(lock_the_copy));
+    let result = import_if_missing(&dir).await;
+    DURING_COPY.with(|hook| *hook.borrow_mut() = None);
+    COPY_LOCK.with(|lock| lock.borrow_mut().take());
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Cannot use the account store at {}: database is locked (SQLite error 5). Stop any other program that uses it. If there is none, its file system cannot lock files: mount an SMB/CIFS share with nobrl.",
+            real_path(&live).display()
+        )
+    );
+    assert!(!dir.exists());
+
+    // The file never changed: on a folder that can lock, the next start imports it.
+    let imported = import_if_missing(&dir).await.unwrap().unwrap();
+    assert_eq!(imported.auth_key_id, key_id(&key));
+}
+
+/// Only SQLite's lock and I/O errors say nothing about the file.
+#[tokio::test]
+async fn a_readable_file_with_the_wrong_content_is_still_damaged() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, sql) in [
+        ("foreign", None),
+        ("other", Some("CREATE TABLE notes (x)")),
+        (
+            "columns",
+            Some(
+                "CREATE TABLE version (version); INSERT INTO version VALUES (8); CREATE TABLE sessions (x)",
+            ),
+        ),
+    ] {
+        let dir = root.path().join(name);
+        let [live, ..] = telethon_files(&dir);
+        match sql {
+            None => fs::write(&live, [7; 4096]).unwrap(),
+            Some(sql) => {
+                let mut db = connect(&live).await;
+                sqlx::raw_sql(sql).execute(&mut db).await.unwrap();
+                db.close().await.unwrap();
+            }
+        }
+        let error = import_if_missing(&dir).await.unwrap_err();
+        assert_eq!(error.to_string(), invalid().to_string(), "{name}");
+    }
+}
+
+/// The staged folder is gone a moment later, so the warning names the folder
+/// that the account keeps, once for the import and the start after it.
+#[tokio::test]
+async fn an_import_without_file_locks_warns_about_the_final_store() {
+    if let Some(dir) = std::env::var_os("TA_TEST_UNLOCKED_DIR").map(PathBuf::from) {
+        let [live, ..] = telethon_files(&dir);
+        fs81_session(&live, &random_key()).await;
+        let staged = stage_if_missing(&dir, std::future::pending())
+            .await
+            .unwrap()
+            .unwrap();
+        // The login is tried in the staged folder, as `resume_until` does.
+        let trial = store::open_at(&staged.path(), false, &dir).await.unwrap();
+        trial.close().await.unwrap();
+        staged.publish().unwrap();
+        let opened = store::open(&dir, false).await.unwrap();
+        return opened.close().await.unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("account");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "telethon::tests::an_import_without_file_locks_warns_about_the_final_store",
+            "--nocapture",
+        ])
+        .env("TA_TEST_UNLOCKED_DIR", &dir)
+        .env("TA_TEST_NO_STORE_LOCKS", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{err}");
+    assert!(dir.is_dir(), "the child did not import: {err}");
+    let warnings: Vec<_> = err
+        .lines()
+        .filter(|line| line.contains("cannot lock files"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{err}");
+    let expected = format!("The account folder {} cannot lock files", dir.display());
+    assert!(warnings[0].contains(&expected), "{err}");
 }

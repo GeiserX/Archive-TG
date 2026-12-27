@@ -41,6 +41,7 @@ macro_rules! read {
 }
 
 mod edits;
+pub(crate) use edits::{Rest, tried};
 mod reactions;
 
 pub(crate) struct Store<'a> {
@@ -116,6 +117,18 @@ impl<'a> Store<'a> {
         tx.commit().await
     }
 
+    /// Remove `key` if it still holds `value`.
+    pub async fn forget(&self, key: &str, value: &str) -> Result<()> {
+        let mut tx = self.writer().await?;
+        run!(
+            &mut tx,
+            "DELETE FROM metadata WHERE key=$1 AND value=$2",
+            key,
+            value
+        );
+        tx.commit().await
+    }
+
     pub async fn ids(
         &self,
         chat: i64,
@@ -143,6 +156,39 @@ impl<'a> Store<'a> {
             limit
         );
         Ok(rows.into_iter().map(|(id,)| id as i32).collect())
+    }
+
+    /// How many live messages the chat has, and up to 100 of them that are
+    /// spread over it, newest first. Always include the first row past halfway.
+    /// Otherwise a failed batch at that boundary can turn a cleared majority
+    /// into an apparent minority and allow a hard delete.
+    pub async fn sample(&self, chat: i64) -> Result<(i64, Vec<i32>)> {
+        let (count,) = self.live(chat, i32::MAX).await?;
+        let rows: Vec<(i64,)> = read!(
+            self.db,
+            fetch_all,
+            "SELECT id FROM (SELECT id,ROW_NUMBER() OVER (ORDER BY id) AS place FROM messages
+               WHERE account_id=$1 AND chat_id=$2 AND is_deleted=0 AND id>0 AND id<=2147483647) spread
+             WHERE (place-1) % $3 = 0 OR place = $4 ORDER BY id DESC",
+            self.account,
+            chat,
+            if count <= 100 { 1 } else { (count + 98) / 99 },
+            count / 2 + 1
+        );
+        Ok((count, rows.into_iter().map(|(id,)| id as i32).collect()))
+    }
+
+    /// The live messages of the chat up to `last`.
+    pub async fn live(&self, chat: i64, last: i32) -> Result<(i64,)> {
+        Ok(read!(
+            self.db,
+            fetch_one,
+            "SELECT count(*) FROM messages WHERE account_id=$1 AND chat_id=$2
+             AND is_deleted=0 AND id>0 AND id<=$3",
+            self.account,
+            chat,
+            i64::from(last)
+        ))
     }
 
     pub async fn rotation(&self, chat: i64) -> Result<(Option<i32>, Option<Time>)> {
@@ -218,19 +264,20 @@ impl<'a> Store<'a> {
                 .await?;
         }
         let mut deleted = 0;
+        let mut kept = 0;
         let mut edited = 0;
         let mut emoji = BTreeSet::new();
         for id in batch.deleted {
-            deleted += tx
-                .delete(
-                    Key {
-                        account: self.account,
-                        chat,
-                        id: id.into(),
-                    },
-                    mode,
-                )
-                .await?;
+            let keep = batch.cleared.is_some_and(|last| id <= last);
+            let mode = if keep { DeletionMode::Soft } else { mode };
+            let key = Key {
+                account: self.account,
+                chat,
+                id: id.into(),
+            };
+            let changed = tx.delete(key, mode).await?;
+            deleted += changed;
+            kept += if keep { changed } else { 0 };
         }
         let mut damaged = 0;
         for m in batch.present {
@@ -241,7 +288,7 @@ impl<'a> Store<'a> {
             };
             if let e::Message::Message(m) = m {
                 let expanded = batch.expanded.remove(&m.id);
-                match tx.edit(key, m, expanded, &mut emoji).await {
+                match tx.edit(key, m, expanded, batch.held, &mut emoji).await {
                     Err(Error::Invalid) => {
                         damaged += 1;
                         continue;
@@ -264,6 +311,9 @@ impl<'a> Store<'a> {
             );
         }
         report.deleted += deleted;
+        if kept > 0 {
+            *report.cleared.entry(chat).or_default() += kept;
+        }
         report.edited += edited;
         report.unknown += batch.unknown;
         Ok(())

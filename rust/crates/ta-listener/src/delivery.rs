@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Optional post-commit delivery. Offline callers never resolve HTTP endpoints.
-use crate::{Error, Hook, Listener, NotificationType, RealtimeConfig, Result, names::LIMIT};
+use crate::{
+    Error, Hook, Listener, NotificationType, RealtimeConfig, Result,
+    media::Attachment,
+    names::LIMIT,
+    wire::{Message, Peers},
+};
+use chrono::NaiveDateTime;
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use ta_db::Database;
+use ta_db::{Database, clean};
 use ta_jobs::{
     Runner,
     transcription::{DrainSettings, ProviderOptions, TranscriptionClient, is_transcribable},
@@ -12,8 +19,9 @@ use ta_notify::{
     event_webhook::{EventWebhookSender, MAX_WAITED, WebhookConfig, WebhookEvent, WebhookStats},
     realtime::RealtimeNotifier,
 };
+use ta_telegram::{Event, UpdateAndPeers, classify, tl::enums as tl};
 use tokio::{
-    sync::{Mutex, mpsc},
+    sync::{Mutex, Semaphore, mpsc},
     task::JoinSet,
     time::timeout,
 };
@@ -22,6 +30,10 @@ use tokio::{
 const VIEWER_PUSH: Duration = Duration::from_secs(5);
 /// The viewer events that wait at most.
 const PUSHES: usize = 512;
+/// The live transcriptions of one account that wait or run at most.
+const TRANSCRIPTIONS: usize = 32;
+/// How many of them run at the same time.
+const AT_ONCE: usize = 3;
 
 /// The events for the viewer. One task sends them in order beside the updates,
 /// so a viewer that does not answer delays no message.
@@ -187,7 +199,43 @@ impl Before {
     }
 }
 
+/// The messages whose event for a new message is out. Beside the start of this
+/// listener, they tell which message only a backup has stored since: that one
+/// is in the archive, and its event did not fire yet.
+struct Announced {
+    since: NaiveDateTime,
+    messages: IndexMap<(i64, i64), NaiveDateTime>,
+}
+
+/// The messages that [`Announced`] knows by name.
+const NAMED: usize = 10_000;
+
+impl Announced {
+    fn new(since: NaiveDateTime) -> Self {
+        Self {
+            since,
+            messages: IndexMap::new(),
+        }
+    }
+
+    fn note(&mut self, message: (i64, i64)) {
+        self.messages.insert(message, ta_clock::now().naive_utc());
+        // A message that is forgotten counts as one from before the start, and
+        // so does every older one: no event fires twice.
+        while self.messages.len() > NAMED {
+            if let Some((_, at)) = self.messages.shift_remove_index(0) {
+                self.since = self.since.max(at);
+            }
+        }
+    }
+
+    fn missed(&self, message: (i64, i64), stored: NaiveDateTime) -> bool {
+        stored > self.since && !self.messages.contains_key(&message)
+    }
+}
+
 pub(super) struct Delivery {
+    announced: Announced,
     audio: Option<Arc<Audio>>,
     tasks: JoinSet<()>,
     disabled: Vec<DisabledDelivery>,
@@ -197,7 +245,19 @@ struct Audio {
     account: i64,
     runner: Runner,
     settings: DrainSettings,
-    client: Mutex<TranscriptionClient>,
+    /// In the order of arrival, a task gets a place and then a free client.
+    places: Semaphore,
+    clients: [Mutex<TranscriptionClient>; AT_ONCE],
+}
+
+impl Audio {
+    /// A place means that at least one client is free.
+    async fn client(&self) -> tokio::sync::MutexGuard<'_, TranscriptionClient> {
+        match self.clients.iter().find_map(|c| c.try_lock().ok()) {
+            Some(client) => client,
+            None => self.clients[0].lock().await,
+        }
+    }
 }
 
 impl Delivery {
@@ -214,12 +274,14 @@ impl Delivery {
             return;
         }
         while self.tasks.try_join_next().is_some() {}
-        if self.tasks.len() >= 32 {
+        if self.tasks.len() >= TRANSCRIPTIONS {
             return;
         }
         let audio = audio.clone();
         self.tasks.spawn(async move {
-            let mut client = audio.client.lock().await;
+            // The runner itself sends no file twice, also beside a drain.
+            let _place = audio.places.acquire().await;
+            let mut client = audio.client().await;
             if let Err(error) = audio
                 .runner
                 .download(audio.account, &storage, &mut client, &audio.settings)
@@ -323,16 +385,16 @@ impl Listener<'_> {
         })
         .map_err(|_| Error::Delivery)?;
         let t = &cfg.transcription;
-        let client = if t.enabled && !t.url.is_empty() {
-            let client = transcription(t);
-            if client.is_none() {
+        let clients = if t.enabled && !t.url.is_empty() {
+            let clients: Option<Vec<_>> = (0..AT_ONCE).map(|_| transcription(t)).collect();
+            if clients.is_none() {
                 disabled.push(DisabledDelivery::Transcription);
             }
-            client
+            clients.and_then(|clients| clients.try_into().ok())
         } else {
             None
         };
-        let audio = client.map(|client| {
+        let audio = clients.map(|clients: [_; AT_ONCE]| {
             Arc::new(Audio {
                 account: self.account_id().into(),
                 runner: Runner::new(self.db.clone(), &cfg.media_path)
@@ -343,12 +405,14 @@ impl Listener<'_> {
                     max_upload_mb: t.max_upload_mb_set.then_some(t.max_upload_mb.max(0) as u64),
                     ..Default::default()
                 },
-                client: Mutex::new(client),
+                places: Semaphore::new(AT_ONCE),
+                clients: clients.map(Mutex::new),
             })
         });
         self.outlet().realtime = Some(realtime);
         self.outlet().hooks = Some(hooks);
         self.delivery = Some(Delivery {
+            announced: Announced::new(self.opened.at),
             audio,
             tasks: JoinSet::new(),
             disabled,
@@ -387,6 +451,11 @@ impl Listener<'_> {
         let Ok(title) = self.chat_title(key.0).await else {
             return false;
         };
+        if event == Hook::MessageNew
+            && let Some(delivery) = &mut self.delivery
+        {
+            delivery.announced.note(key);
+        }
         let notice = Notice {
             event,
             account: self.account_id().into(),
@@ -404,6 +473,69 @@ impl Listener<'_> {
             outlet.release(key, held);
         }
         waits
+    }
+
+    /// Fire the event of each new message here that a backup stored before this
+    /// listener could. The insert that fires it in every other case finds the
+    /// row there and does nothing.
+    pub(super) async fn announce_stored(&mut self, batch: &UpdateAndPeers) -> Result<()> {
+        if self.delivery.is_none() || !self.config.base.listener.listen_new_messages {
+            return Ok(());
+        }
+        let peers = Peers::new(&batch.1, &batch.2);
+        for (update, _) in &batch.0 {
+            let Event::New(tl::Message::Message(m)) = classify(update) else {
+                continue;
+            };
+            let msg = Message::Regular(m);
+            let key @ (chat, id) = (msg.chat(), msg.id());
+            if !self.wants(Hook::MessageNew, chat)
+                || !self.allows(chat, peers.kind(chat))
+                || self.skip(chat, msg.topic())
+            {
+                continue;
+            }
+            const STORED: &str = "SELECT created_at,sender_name,text FROM messages
+                WHERE account_id=$1 AND chat_id=$2 AND id=$3 AND is_deleted=0";
+            type Row = (Option<NaiveDateTime>, Option<String>, Option<String>);
+            let account = self.account_id();
+            let row: Option<Row> = match &self.db {
+                Database::Sqlite(p) => {
+                    let row = sqlx::query_as(STORED).bind(account).bind(chat).bind(id);
+                    row.fetch_optional(p).await?
+                }
+                Database::Postgres(p) => {
+                    let row = sqlx::query_as(STORED).bind(account).bind(chat).bind(id);
+                    row.fetch_optional(p).await?
+                }
+            };
+            let Some((Some(created), name, whole)) = row else {
+                continue;
+            };
+            let announced = self.delivery.as_ref().map(|d| &d.announced);
+            if !announced.is_some_and(|a| a.missed(key, created)) {
+                continue;
+            }
+            let mut new = msg.snapshot(&peers, self.owner);
+            clean::json(self.db.is_postgres(), &mut new);
+            let field = |field| new[field].as_str().map(str::to_owned);
+            let cut = new["text_may_be_truncated"] == true;
+            let limit = self.config.base.media.max_filename_bytes.max(1) as usize;
+            let kind = Attachment::from_message(msg, limit).map(|file| file.kind);
+            let message = Before {
+                sender_id: new["sender_id"].as_i64(),
+                sender_name: field("sender_name").or(name.filter(|name| !name.is_empty())),
+                // The backup asks for the whole of a long text.
+                text: if cut { whole } else { field("text") },
+                media_type: kind.or_else(|| msg.metadata_kind()).map(str::to_owned),
+                outgoing: new["is_outgoing"] == 1,
+                date: Some(msg.date().format("%FT%T+00:00").to_string()),
+                unnamed: false,
+                cut: None,
+            };
+            self.webhook(Hook::MessageNew, key, message, None).await;
+        }
+        Ok(())
     }
 
     pub fn webhook_stats(&mut self) -> WebhookStats {
@@ -500,6 +632,7 @@ mod tests {
         listener.outlet().realtime = Some(Arc::new(RealtimeNotifier::postgres(pool)));
         listener.outlet().hooks = EventWebhookSender::new(WebhookConfig::default()).ok();
         listener.delivery = Some(Delivery {
+            announced: Announced::new(ta_clock::now().naive_utc()),
             audio: None,
             tasks: JoinSet::new(),
             disabled: vec![],
@@ -563,5 +696,262 @@ mod tests {
                 "WARNING - telegram_archive.listener - Immediate transcription failed: archive database operation failed"
             ]
         );
+    }
+
+    /// An account that transcribes, with a voice message for each of these ids.
+    /// The guard against a second send is one per process and knows a file by
+    /// account and id: tests that run side by side need ids of their own.
+    async fn voices(
+        dir: &std::path::Path,
+        url: &str,
+        ids: std::ops::RangeInclusive<usize>,
+    ) -> (Database, ta_config::Config) {
+        let cfg = ta_config::Config::from_map([
+            ("BACKUP_PATH", dir.to_str().unwrap()),
+            ("TRANSCRIPTION_PROVIDER", "openai"),
+            ("TRANSCRIPTION_URL", url),
+        ])
+        .unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        let chat = "INSERT INTO chats(account_id,id,ref,type,last_synced_message_id) VALUES(1,7,'7','private',0)";
+        sqlx::query(chat).execute(pool).await.unwrap();
+        for id in ids.map(|id| id as i64) {
+            let file = dir.join(format!("{id}.ogg"));
+            std::fs::write(&file, id.to_string()).unwrap();
+            let message = "INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned) VALUES(1,7,$1,'2026-01-01 00:00:00',0,0)";
+            sqlx::query(message).bind(id).execute(pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO media(account_id,id,chat_id,message_id,type,mime_type,file_path,duration,downloaded)
+                 VALUES(1,$1,7,$2,'voice','audio/ogg',$3,1,1)",
+            )
+            .bind(format!("7_{id}_voice"))
+            .bind(id)
+            .bind(file.to_str().unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        (db, cfg)
+    }
+
+    fn arrives(delivery: &mut Delivery, id: usize) {
+        let voice = json!({"type":"voice","mime_type":"audio/ogg"});
+        delivery.download(format!("7_{id}_voice"), &voice);
+    }
+
+    /// Waits for this number of transcripts, at most a minute.
+    async fn transcribed(db: &Database, wanted: i64) {
+        let Database::Sqlite(pool) = db else {
+            unreachable!()
+        };
+        let done = "SELECT count(*) FROM media_transcripts WHERE status='done'";
+        let mut count = 0;
+        for _ in 0..3000 {
+            count = sqlx::query_scalar(done).fetch_one(pool).await.unwrap();
+            if count == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{count} of {wanted} transcripts");
+    }
+
+    fn transcript(delay: Duration) -> wiremock::ResponseTemplate {
+        let body = json!({"text":"example","language":"eng"});
+        wiremock::ResponseTemplate::new(200)
+            .set_body_json(body)
+            .set_delay(delay)
+    }
+
+    #[tokio::test]
+    async fn a_slow_transcription_holds_back_no_other_and_none_is_sent_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = wiremock::MockServer::start().await;
+        let sent = std::sync::atomic::AtomicUsize::new(0);
+        // The first one never ends within the test.
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(move |_: &wiremock::Request| {
+                let first = sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+                transcript(Duration::from_secs(if first { 600 } else { 0 }))
+            })
+            .mount(&server)
+            .await;
+        let (db, cfg) = voices(dir.path(), &server.uri(), 1..=6).await;
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+            .with_delivery(RealtimeConfig::default())
+            .unwrap();
+        let delivery = l.delivery.as_mut().unwrap();
+        for id in 1..=6 {
+            arrives(delivery, id);
+        }
+        transcribed(&db, 5).await;
+        // One place is taken, and the other two take no file again.
+        for id in 1..=6 {
+            arrives(delivery, id);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn three_transcriptions_run_at_once_and_only_a_few_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(transcript(Duration::from_secs(600)))
+            .mount(&server)
+            .await;
+        let ids = 101..=105 + TRANSCRIPTIONS;
+        let (db, cfg) = voices(dir.path(), &server.uri(), ids.clone()).await;
+        let mut l = Listener::open(db, cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+            .with_delivery(RealtimeConfig::default())
+            .unwrap();
+        let delivery = l.delivery.as_mut().unwrap();
+        for id in ids {
+            arrives(delivery, id);
+        }
+        assert_eq!(delivery.tasks.len(), TRANSCRIPTIONS);
+        let running = async || server.received_requests().await.unwrap().len();
+        for _ in 0..3000 {
+            if running().await >= AT_ONCE {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(running().await, AT_ONCE);
+    }
+
+    use crate::driver::testing::{self, Feed, Offline, new};
+
+    /// The kind and the message of each event for these envelopes, sorted: each
+    /// delivery runs on its own. `stored` runs after the listener opened, as a
+    /// backup beside it.
+    async fn events(
+        before: &'static str,
+        stored: &'static str,
+        envelopes: Vec<Vec<tl::Update>>,
+    ) -> Vec<(String, i64)> {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let cfg = ta_config::Config::from_map([
+            ("EVENT_WEBHOOK_ENABLED", "true"),
+            ("EVENT_WEBHOOK_URL", &server.uri()),
+            ("EVENT_WEBHOOK_EVENTS", "message_new,message_edited"),
+        ])
+        .unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        let chat = "INSERT INTO chats(account_id,id,ref,type,last_synced_message_id) VALUES(1,7,'7','private',0)";
+        sqlx::query(chat).execute(pool).await.unwrap();
+        // The clock of the archive has microseconds.
+        let backup = async |rows: &'static str| {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            let now = ta_clock::now().naive_utc();
+            sqlx::query(rows).bind(now).execute(pool).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        };
+        backup(before).await;
+        let listener = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap();
+        // The initial sweep can write before delivery setup finishes.
+        backup(stored).await;
+        let mut l = listener.with_delivery(RealtimeConfig::default()).unwrap();
+        let mut feed = Feed::new(envelopes);
+        let idle = feed.idle.clone();
+        l.drive(&mut feed, &mut Offline, idle.notified())
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let events = requests.iter().map(|request| {
+            let body: Value = request.body_json().unwrap();
+            let kind = body["event"].as_str().unwrap().to_owned();
+            (kind, body["message_id"].as_i64().unwrap())
+        });
+        let mut events: Vec<_> = events.collect();
+        events.sort();
+        events
+    }
+
+    const NOTHING: &str = "UPDATE chats SET updated_at=$1";
+
+    fn all_new(ids: std::ops::RangeInclusive<i64>) -> Vec<(String, i64)> {
+        ids.map(|id| ("message_new".to_owned(), id)).collect()
+    }
+
+    /// Seven messages come, and a running backup stores them all first. Then
+    /// Telegram sends them again.
+    #[tokio::test]
+    async fn a_message_that_a_backup_stored_first_has_its_event_once() {
+        let stored =
+            "INSERT INTO messages(account_id,chat_id,id,date,text,created_at,is_outgoing,is_pinned)
+            WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<7)
+            SELECT 1,7,id,'2026-01-01 00:00:00','text',$1,0,0 FROM n";
+        let feed = || (1..=7).map(|id| vec![new(id, "text")]);
+        let twice = feed().chain(feed()).collect();
+        assert_eq!(events(NOTHING, stored, twice).await, all_new(1..=7));
+        // The same rows from before the start had their event, or need none.
+        let old = events(stored, NOTHING, feed().collect()).await;
+        assert_eq!(old, []);
+        // Without a backup nothing changes.
+        let twice = feed().chain(feed()).collect();
+        assert_eq!(events(NOTHING, NOTHING, twice).await, all_new(1..=7));
+    }
+
+    /// The backup stores message 2 after the check for it, and before the
+    /// listener stores it.
+    #[tokio::test]
+    async fn a_message_that_a_backup_stores_at_the_same_time_has_its_event() {
+        let race = "CREATE TRIGGER race AFTER INSERT ON messages WHEN NEW.id=1 BEGIN
+            INSERT INTO messages(account_id,chat_id,id,date,text,created_at,is_outgoing,is_pinned)
+            VALUES(1,7,2,NEW.date,'text',NEW.created_at,0,0); END";
+        let both = vec![vec![new(1, "text"), new(2, "text")]];
+        assert_eq!(events(NOTHING, race, both).await, all_new(1..=2));
+    }
+
+    #[tokio::test]
+    async fn a_stored_message_has_its_event_beside_that_of_its_edit() {
+        let stored =
+            "INSERT INTO messages(account_id,chat_id,id,date,text,created_at,is_outgoing,is_pinned)
+            VALUES(1,7,2,'2026-01-01 00:00:00','text',$1,0,0)";
+        let mut edited = testing::message(2, "changed");
+        edited.edit_date = Some(60);
+        let edit = tl::Update::EditMessage(ta_telegram::tl::types::UpdateEditMessage {
+            message: edited.into(),
+            pts: 4,
+            pts_count: 1,
+        });
+        let events = events(NOTHING, stored, vec![vec![new(2, "text"), edit]]).await;
+        let edited = ("message_edited".to_owned(), 2);
+        assert_eq!(events, [vec![edited], all_new(2..=2)].concat());
+    }
+
+    #[test]
+    fn a_forgotten_message_counts_as_one_from_before_the_start() {
+        let mut announced = Announced::new(ta_clock::now().naive_utc());
+        for id in 0..=NAMED as i64 {
+            announced.note((7, id));
+        }
+        assert_eq!(announced.messages.len(), NAMED);
+        let first = announced.since;
+        assert!(!announced.missed((7, 0), first));
+        let later = first + chrono::TimeDelta::hours(1);
+        assert!(!announced.missed((7, NAMED as i64), later));
+        assert!(announced.missed((7, -1), later));
     }
 }

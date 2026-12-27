@@ -24,6 +24,9 @@ pub const RESTART_PAUSE: Duration = Duration::from_secs(5);
 /// opens a new connection and rescans dialogs, unlike the reference, so
 /// consecutive failures back off instead of retrying every few seconds.
 pub const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+/// The limit for the end of all jobs and connections together. A container gets
+/// 10 seconds by default, and the end of the database comes after this.
+pub const TEARDOWN: Duration = Duration::from_secs(5);
 pub const DEFAULT_HEARTBEAT_FILE: &str = "/tmp/telegram-archive.heartbeat";
 
 /// File-backed implementation for [BackupJobs::heartbeat]. Supply the
@@ -598,27 +601,61 @@ impl<J: BackupJobs> Runtime<'_, J> {
         }
     }
 
-    async fn teardown(&self) {
-        if self.settings.drain.is_some() && self.jobs.close_drain().await.is_err() {
-            self.jobs.event(Event::CloseDrainFailed);
-        }
-        if self.settings.listener {
-            for entry in &self.entries {
-                let running = self.jobs.listener(entry.index) != Listener::Absent;
-                if running {
-                    self.jobs.step(Step::ListenerStopping(entry.index));
-                }
-                self.close_listener(entry.index).await;
-                if running {
-                    self.jobs.step(Step::ListenerStopped(entry.index));
-                }
-            }
+    /// Close every account at the same time, until the limit or `again`. The
+    /// result has the failure event of each step that did not end by then.
+    async fn teardown(&self, again: impl Future<Output = ()>) -> Vec<Event> {
+        let mut steps = Vec::new();
+        if self.settings.drain.is_some() {
+            steps.push(Event::CloseDrainFailed);
         }
         for entry in &self.entries {
-            if self.jobs.disconnect(entry.index).await.is_err() {
-                self.jobs.event(Event::DisconnectFailed(entry.index));
+            if self.settings.listener {
+                steps.push(Event::CloseListenerFailed(entry.index));
             }
+            steps.push(Event::DisconnectFailed(entry.index));
         }
+        let left = std::sync::Mutex::new(steps);
+        let ended = |step| {
+            left.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|other| *other != step)
+        };
+        let drain = async {
+            if self.settings.drain.is_some() {
+                if self.jobs.close_drain().await.is_err() {
+                    self.jobs.event(Event::CloseDrainFailed);
+                }
+                ended(Event::CloseDrainFailed);
+            }
+        };
+        let accounts = join_all(self.entries.iter().map(|entry| async {
+            let i = entry.index;
+            if self.settings.listener {
+                let running = self.jobs.listener(i) != Listener::Absent;
+                if running {
+                    self.jobs.step(Step::ListenerStopping(i));
+                }
+                self.close_listener(i).await;
+                if running {
+                    self.jobs.step(Step::ListenerStopped(i));
+                }
+                ended(Event::CloseListenerFailed(i));
+                // Every listener gets its stop request before a connection ends.
+                tokio::task::yield_now().await;
+            }
+            if self.jobs.disconnect(i).await.is_err() {
+                self.jobs.event(Event::DisconnectFailed(i));
+            }
+            ended(Event::DisconnectFailed(i));
+        }));
+        tokio::select! {
+            biased;
+            _ = async { tokio::join!(biased; drain, accounts) } => {}
+            () = again => {}
+            () = sleep(TEARDOWN) => {}
+        }
+        left.into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -631,6 +668,20 @@ pub async fn run_forever<J: BackupJobs>(
     now: impl Fn() -> DateTime<Utc> + Sync,
     shutdown: impl Future<Output = ()>,
 ) -> JobResult {
+    run_forever_until(jobs, settings, now, shutdown, pending())
+        .await
+        .0
+}
+
+/// [run_forever], where `again` ends the wait for the last jobs. It is polled
+/// only then. The events name the steps that did not end, by it or in time.
+pub async fn run_forever_until<J: BackupJobs>(
+    jobs: &J,
+    settings: &Settings,
+    now: impl Fn() -> DateTime<Utc> + Sync,
+    shutdown: impl Future<Output = ()>,
+    again: impl Future<Output = ()>,
+) -> (JobResult, Vec<Event>) {
     let runtime = Runtime {
         jobs,
         settings,
@@ -653,6 +704,6 @@ pub async fn run_forever<J: BackupJobs>(
         () = runtime.heartbeat(&now) => Ok(()),
         result = runtime.serve(&now) => result,
     };
-    runtime.teardown().await;
-    result
+    let unfinished = runtime.teardown(again).await;
+    (result, unfinished)
 }

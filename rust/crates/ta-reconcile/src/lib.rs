@@ -2,7 +2,9 @@
 //! Revisit previously captured messages without moving the forward checkpoint.
 #![forbid(unsafe_code)]
 
+mod cleared;
 mod cycle;
+mod held;
 mod rich;
 mod source;
 mod store;
@@ -11,11 +13,11 @@ mod wire;
 use chrono::{NaiveDateTime as Time, TimeDelta, Utc};
 use cycle::Cycle;
 use source::Source;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use store::Store;
 use ta_backup::{Error, Result};
 use ta_capture::{CaptureError, Report};
-use ta_config::{AccountScopedConfig, Config};
+use ta_config::{AccountScopedConfig, Config, DeletionMode};
 use ta_db::Database;
 use ta_telegram::{
     Account, Error as ReadError, PeerRef,
@@ -32,6 +34,8 @@ pub struct Changes {
     pub failed_batches: usize,
     pub deferred: usize,
     pub rotation_flood: bool,
+    /// Chats with a cleared history, and how many rows stayed because of that.
+    cleared: BTreeMap<i64, usize>,
 }
 
 /// Drop-in replacement for the capture call inside the CLI media sweep.
@@ -43,11 +47,24 @@ pub async fn sweep(
     held: &mut ta_capture::Held,
 ) -> std::result::Result<Report, CaptureError> {
     let cfg = scope.base;
+    let started = now();
     let report = ta_capture::sweep(db.clone(), client, scope, held).await?;
-    if report.dialogs == 0
-        || (!cfg.sync_deletions_edits && cfg.listener.reaction_resweep_days <= 0.)
-    {
+    if report.dialogs == 0 {
         return Ok(report);
+    }
+    if let Err(e) = held_edits(&db, client, &report, started).await {
+        ta_say::say!(
+            Error,
+            "telegram_backup",
+            "Error storing edits that could not be stored before: {e}."
+        );
+    }
+    if let Err(e) = finish_parts(&db, client, &report, started).await {
+        ta_say::say!(
+            Error,
+            "telegram_backup",
+            "Error completing texts that arrived in part: {e}."
+        );
     }
     // As in 9.x, a check that cannot run costs the backup none of its later
     // steps. A lost database ends it at the statistics.
@@ -61,8 +78,47 @@ pub async fn sweep(
     Ok(report)
 }
 
+async fn held_edits(db: &Database, client: &Account, report: &Report, started: Time) -> Result<()> {
+    let store = Store::new(db, report.account_id, client.me().id()).await?;
+    let source = client.backup();
+    let edited = held::retry(&store, &source, &report.completed, started).await?;
+    if edited > 0 {
+        ta_say::say!(
+            Info,
+            "telegram_backup",
+            "Stored {edited} edit(s) that could not be stored before"
+        );
+    }
+    Ok(())
+}
+
+async fn finish_parts(
+    db: &Database,
+    client: &Account,
+    report: &Report,
+    started: Time,
+) -> Result<()> {
+    let store = Store::new(db, report.account_id, client.me().id()).await?;
+    let source = client.backup();
+    let whole = rich::finish_parts(&store, &source, &report.completed, started).await?;
+    if whole > 0 {
+        ta_say::say!(
+            Info,
+            "telegram_backup",
+            "Completed {whole} message(s) whose text had arrived in part"
+        );
+    }
+    Ok(())
+}
+
 async fn check(db: &Database, client: &Account, cfg: &Config, report: &Report) -> Result<()> {
     let store = Store::new(db, report.account_id, client.me().id()).await?;
+    if !cfg.sync_deletions_edits
+        && cfg.listener.reaction_resweep_days <= 0.
+        && cycle::away(&store, &cfg.listener).await?.is_none()
+    {
+        return Ok(());
+    }
     let source = client.backup();
     let eligible = report.completed.clone();
     let skipped = report.dialogs.saturating_sub(eligible.len());
@@ -194,7 +250,7 @@ async fn run(
                     None => changes.failed_batches += 1,
                 }
             }
-            if cfg.listener.reaction_resweep_days > 0. {
+            if cycle.active() {
                 cycle.refresh(store, source, peer, &mut changes).await?;
             }
             if cfg.sync_deletions_edits_older_budget() > 0 {
@@ -225,12 +281,20 @@ async fn run(
     }
     let mut remaining = cfg.sync_deletions_edits_older_budget();
     rotation.sort_by_key(|entry| entry.0);
-    if let Some(before) = cutoff(days) {
-        for (_, peer, cursor) in rotation {
+    if let Some(before) = cutoff(days)
+        && !rotation.is_empty()
+    {
+        let chats = rotation.len();
+        let mut unfinished = rotation.iter().filter(|entry| !entry.0.0).count();
+        let mut passes = Passes::default();
+        for ((completed, ..), peer, cursor) in rotation {
             if remaining <= 0 || changes.rotation_flood {
                 break;
             }
+            let finished = passes.finished;
+            passes.visited += 1;
             let mut pass = Rotation {
+                passes: &mut passes,
                 before,
                 remaining: &mut remaining,
                 changes: &mut changes,
@@ -245,9 +309,51 @@ async fn run(
                 );
                 store.meta("backup_in_progress").await?;
             }
+            if !completed {
+                unfinished -= passes.finished - finished;
+            }
         }
+        passes.log(unfinished, chats, changes.rotation_flood);
     }
+    cleared::log(&changes.cleared);
     Ok(changes)
+}
+
+/// What the rotation did in one run.
+#[derive(Default)]
+struct Passes {
+    checked: usize,
+    skipped: usize,
+    deleted: usize,
+    edited: usize,
+    visited: usize,
+    finished: usize,
+}
+
+impl Passes {
+    /// The summary of 9.16.2 (telegram_backup.py:3866-3872). It shows whether
+    /// the budget of a run is ever enough for the whole archive.
+    fn log(&self, unfinished: usize, chat_count: usize, flood: bool) {
+        let skipped = match self.skipped {
+            0 => String::new(),
+            n => format!("; {n} skipped after errors, re-checked next pass"),
+        };
+        ta_say::say!(
+            Info,
+            "telegram_backup",
+            "Older-message rotation: re-checked {} older messages in {} chat(s), {} deleted, {} updated; {} chat(s) finished a pass, {unfinished} of {chat_count} have not finished one yet{skipped}{}",
+            self.checked,
+            self.visited,
+            self.deleted,
+            self.edited,
+            self.finished,
+            if flood {
+                "; stopped early after a FloodWait"
+            } else {
+                ""
+            }
+        );
+    }
 }
 
 enum BatchStatus {
@@ -334,6 +440,19 @@ async fn sync_batch(
         batch.unknown += refused;
         batch.deleted = deleted;
     }
+    if cfg.listener.deletion_mode == DeletionMode::Hard && !batch.deleted.is_empty() {
+        match cleared::find(store, source, peer, &batch).await? {
+            Ok(last) => batch.cleared = last,
+            Err(e @ ReadError::Flood { .. }) => return Ok(BatchStatus::Flood(e)),
+            // Nothing tells the two apart, so no row goes in this run.
+            Err(e) => {
+                unread(scan, &e);
+                changes.failed_batches += 1;
+                batch.unknown += batch.deleted.len();
+                batch.deleted.clear();
+            }
+        }
+    }
     if batch.present.is_empty() && batch.deleted.is_empty() {
         changes.unknown += batch.unknown;
     } else {
@@ -356,6 +475,7 @@ struct Rotation<'a> {
     remaining: &'a mut i64,
     changes: &'a mut Changes,
     rich: &'a mut rich::Expansion,
+    passes: &'a mut Passes,
 }
 
 impl Rotation<'_> {
@@ -375,6 +495,11 @@ impl Rotation<'_> {
                 .await?;
             if let Some(&last) = ids.last() {
                 *self.remaining -= 100;
+                let (failed, deleted, edited) = (
+                    self.changes.failed_batches,
+                    self.changes.deleted,
+                    self.changes.edited,
+                );
                 // A rejected write rolls back its own batch only. Count it and
                 // go on, as 9.x does, so the next full rotation retries it.
                 match sync_batch(
@@ -405,11 +530,19 @@ impl Rotation<'_> {
                         failed_batch(ROTATION, e);
                     }
                 }
+                if self.changes.failed_batches > failed {
+                    self.passes.skipped += ids.len();
+                } else {
+                    self.passes.checked += ids.len();
+                }
+                self.passes.deleted += self.changes.deleted - deleted;
+                self.passes.edited += self.changes.edited - edited;
                 cursor = Some(last);
                 store.progress(chat, cursor).await?;
             }
             if (ids.len() as i64) < limit {
                 store.progress(chat, None).await?;
+                self.passes.finished += 1;
                 break;
             }
         }
@@ -636,14 +769,70 @@ mod log_tests {
             )
         };
         let stopped = "WARNING - telegram_archive.telegram_backup -   \u{2192} Older-message rotation stopped for this run: FloodWait of 4000s; it resumes at the same message next run".to_owned();
+        let summary = |text: &str| {
+            format!(
+                "INFO - telegram_archive.telegram_backup - Older-message rotation: re-checked {text}"
+            )
+        };
+        let half = summary(
+            "50 older messages in 1 chat(s), 50 deleted, 0 updated; 1 chat(s) finished a pass, 0 of 1 have not finished one yet; 100 skipped after errors, re-checked next pass",
+        );
+        let none = summary(
+            "0 older messages in 1 chat(s), 0 deleted, 0 updated; 0 chat(s) finished a pass, 1 of 1 have not finished one yet; stopped early after a FloodWait",
+        );
         for (source, sql, expected) in [
-            (answers([Err(rpc())]), "", line("Telegram RPC 400")),
-            (answers([Err(flood())]), "", stopped),
-            (answers([]), REFUSED, line(NO_WRITE)),
+            (
+                answers([Err(rpc())]),
+                "",
+                [line("Telegram RPC 400"), half.clone()],
+            ),
+            (answers([Err(flood())]), "", [stopped, none]),
+            (answers([]), REFUSED, [line(NO_WRITE), half]),
         ] {
             let (db, _) = archive("2020-01-01", sql).await;
-            assert_eq!(lines(&db, &source, &cfg, &[42]).await, [expected]);
+            assert_eq!(lines(&db, &source, &cfg, &[42]).await, expected);
         }
+    }
+
+    /// Four chats of 150 messages and 300 messages in each run.
+    #[tokio::test]
+    async fn the_rotation_logs_how_far_it_has_come() {
+        let cfg = |budget| {
+            Config::from_map([
+                ("SYNC_DELETIONS_EDITS", "true"),
+                ("SYNC_DELETIONS_EDITS_DAYS", "1"),
+                ("SYNC_DELETIONS_EDITS_OLDER_PER_RUN", budget),
+            ])
+            .unwrap()
+        };
+        let (db, _) = archive("2020-01-01", "").await;
+        // Nothing is deleted: the reply names no message.
+        let unknown = || answers((0..8).map(|_| Ok(vec![])));
+        for (budget, text) in [
+            (
+                "300",
+                "250 older messages in 2 chat(s), 0 deleted, 0 updated; 1 chat(s) finished a pass, 3 of 4 have not finished one yet",
+            ),
+            (
+                "300",
+                "200 older messages in 2 chat(s), 0 deleted, 0 updated; 2 chat(s) finished a pass, 1 of 4 have not finished one yet",
+            ),
+            (
+                "10000",
+                "600 older messages in 4 chat(s), 0 deleted, 0 updated; 4 chat(s) finished a pass, 0 of 4 have not finished one yet",
+            ),
+        ] {
+            let mut log = lines(&db, &unknown(), &cfg(budget), &[42, 43, 44, 45]).await;
+            log.retain(|line| !line.contains("misaligned"));
+            assert_eq!(
+                log,
+                [format!(
+                    "INFO - telegram_archive.telegram_backup - Older-message rotation: re-checked {text}"
+                )]
+            );
+        }
+        // Without the rotation there is no such line.
+        assert!(lines(&db, &unknown(), &cfg("0"), &[42]).await.is_empty());
     }
 
     /// A rich message of chat 42 that arrived in part, with an edit.

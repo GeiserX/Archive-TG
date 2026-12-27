@@ -9,6 +9,7 @@ use chrono::{NaiveDateTime as Time, Timelike};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Sqlite, Transaction};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use ta_db::{Stamp, begin_write, clean};
 
@@ -129,6 +130,46 @@ impl Tx {
     }
     fn pg(&self) -> bool {
         matches!(self, Self::Pg(_))
+    }
+    /// Before a detail of a message. With `alone`, [Self::settle] can undo it
+    /// without the rest.
+    pub(super) async fn mark(&mut self, alone: bool) -> Result<()> {
+        if alone {
+            run!(self, "SAVEPOINT detail");
+        }
+        Ok(())
+    }
+    /// The code when the database refused the detail and only that is undone.
+    pub(super) async fn settle(
+        &mut self,
+        alone: bool,
+        written: Result<()>,
+    ) -> Result<Option<String>> {
+        if !alone {
+            return written.map(|()| None);
+        }
+        let refused = match written {
+            Err(Error::Refused(code)) => {
+                run!(self, "ROLLBACK TO SAVEPOINT detail");
+                Some(code)
+            }
+            written => {
+                written?;
+                None
+            }
+        };
+        run!(self, "RELEASE SAVEPOINT detail");
+        Ok(refused)
+    }
+    /// The text as the database can hold it.
+    async fn fit<'t>(&mut self, text: &'t str) -> Result<Cow<'t, str>> {
+        let mut text = Cow::Borrowed(text);
+        if let Self::Pg(c) = self
+            && clean::may_not_fit(&text)
+        {
+            clean::fit(c, text.to_mut()).await?;
+        }
+        Ok(text)
     }
     pub(super) async fn enrich<'e>(
         &mut self,
@@ -356,11 +397,12 @@ impl Tx {
     ) -> Result<bool> {
         let m = &item.message;
         let fields = item.metadata.as_ref();
+        let text = self.fit(&m.text).await?;
         let inserted=run!(self,"INSERT INTO messages(account_id,chat_id,id,sender_id,sender_name,date,text,reply_to_msg_id,
             edit_date,edit_hide,raw_data,created_at,is_outgoing,is_pinned,reply_to_top_id,reply_to_text,forward_from_id)
             VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
             ON CONFLICT(account_id,chat_id,id) DO NOTHING",
-            a,chat,m.id,(m.sender.id!=0).then_some(m.sender.id),&m.sender.first_name,Stamp(m.date),&m.text,m.reply_to,m.edit_date.map(Stamp),
+            a,chat,m.id,(m.sender.id!=0).then_some(m.sender.id),&m.sender.first_name,Stamp(m.date),&*text,m.reply_to,m.edit_date.map(Stamp),
             i32::from(fields.is_some_and(|f| f.hidden)),archive_json(&item.raw),Stamp(now),
             i32::from(fields.map_or(m.sender.id==owner,|f|f.outgoing)),i32::from(fields.is_some_and(|f| f.pinned)),
             fields.and_then(|f| f.top),fields.and_then(|f| f.quote.as_deref()),fields.and_then(|f| f.forward_from));
@@ -379,6 +421,12 @@ impl Tx {
                     WHERE account_id=$1 AND chat_id=$2 AND id=$3",
                     a,chat,m.id,&m.sender.first_name,(m.sender.id!=0).then_some(m.sender.id),m.reply_to,f.top,&f.quote,f.forward_from);
             }
+        }
+        // Telegram did not give the rest. A later backup asks for it again.
+        if source == "backup" && item.raw["rich_message"]["part"] == true {
+            let key = format!("{}{chat}:{}", crate::rich_part_prefix(a), m.id);
+            let value = now.format("%FT%T%.6f").to_string();
+            self.meta(&key, &value).await?;
         }
         if fields.is_some() {
             let mut emoji = ta_messages::custom_emoji_ids_from_entities(&item.raw["entities"]);
@@ -591,12 +639,12 @@ impl Tx {
         row: CurrentMedia,
         file_id: i64,
         kind: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let id = row.id;
         let next = self
             .next_media_id(v.account, &format!("{}_{}_{kind}", v.chat, v.message))
             .await?;
-        self.keep_version(v).await?;
+        let kept = self.keep_version(v).await?;
         run!(self,"INSERT INTO media_versions(account_id,chat_id,message_id,media_id,type,telegram_file_id,
             file_path,file_name,file_size,mime_type,width,height,duration,content_hash,downloaded,download_date,
             skip_reason,first_seen,date,captured_at,source)
@@ -609,24 +657,26 @@ impl Tx {
             download_attempts=0,download_date=NULL,skip_reason=NULL,created_at=$7
             WHERE account_id=$1 AND chat_id=$2 AND message_id=$3 AND id=$4",
             v.account,v.chat,v.message,id,next,file_id.to_string(),Stamp(v.now),kind);
-        Ok(())
+        Ok(kept)
     }
 
-    /// As in 9.x, a version that cannot be stored costs only itself. The
-    /// message, its batch and the cursor are still written. On a lost
-    /// connection the rollback fails too and ends the transaction.
-    async fn keep_version(&mut self, v: &Version<'_>) -> Result<()> {
+    /// False when the version cannot be stored. The caller then keeps the old
+    /// text and its edit date, and the next run tries the edit again. The rest
+    /// of the batch and the cursor are still written. On a lost connection the
+    /// rollback fails too and ends the transaction.
+    async fn keep_version(&mut self, v: &Version<'_>) -> Result<bool> {
         run!(self, "SAVEPOINT message_version");
-        if let Err(e) = self.write_version(v).await {
+        let written = self.write_version(v).await;
+        if let Err(e) = &written {
             run!(self, "ROLLBACK TO SAVEPOINT message_version");
             ta_say::say!(
                 Warn,
                 "db.adapter",
-                "Could not record a message version ({e}); message update continues"
+                "Could not record a message version ({e}); the message keeps its old text"
             );
         }
         run!(self, "RELEASE SAVEPOINT message_version");
-        Ok(())
+        Ok(written.is_ok())
     }
 
     async fn write_version(&mut self, v: &Version<'_>) -> Result<()> {
@@ -761,6 +811,8 @@ impl Tx {
         let Some((old, date, edited, hidden, stored)) = row else {
             return Ok(Edit::Missing);
         };
+        let text = self.fit(&m.text).await?;
+        let text = &*text;
         // An empty raw_data holds nothing. A stored value that is not an
         // object is kept as it is: the edit merges nothing into it.
         let mut previous: Value = match stored.as_deref() {
@@ -790,13 +842,15 @@ impl Tx {
             source: if backup { "backup" } else { "listener" },
         };
         let media = item.media.as_ref();
+        let mut kept = true;
         let replaced = if let Some(id) = media.and_then(|f| f.file_id)
             && m.edit_date.is_some()
             && (m.edit_date > edited || (!edit_hide && m.edit_date == edited))
             && let Some(row) = self.current_media(a, chat, m.id).await?
             && row.conflicts(media.map_or("document", |f| f.kind), &id.to_string())
         {
-            self.replace_document(&v, row, id, media.map_or("document", |f| f.kind))
+            kept = self
+                .replace_document(&v, row, id, media.map_or("document", |f| f.kind))
                 .await?;
             true
         } else {
@@ -816,15 +870,15 @@ impl Tx {
         } else {
             Edit::Existing
         };
-        let same_text = old.as_deref() == Some(&m.text);
+        let same_text = old.as_deref() == Some(text);
         let spans = previous
             .get("entities")
             .is_some_and(|e| e != &raw["entities"]);
         let tree = previous
             .get("rich_message")
             .is_some_and(|t| t != &raw["rich_message"]);
-        let hydrate = !live && old.as_deref().unwrap_or_default().is_empty() && !m.text.is_empty();
-        let truncated = partial && old.as_deref().is_some_and(|s| s.starts_with(&m.text));
+        let hydrate = !live && old.as_deref().unwrap_or_default().is_empty() && !text.is_empty();
+        let truncated = partial && old.as_deref().is_some_and(|s| s.starts_with(text));
         let apply = if truncated {
             false
         } else if same_text {
@@ -837,10 +891,10 @@ impl Tx {
         // state. The unique hash collapses duplicate rows, but PostgreSQL
         // consumes a sequence value on each insert attempt, as in Python.
         if apply {
-            self.keep_version(&v).await?;
+            kept = kept && self.keep_version(&v).await?;
         } else if backup && !truncated && !same_text && m.edit_date < edited {
             self.keep_version(&Version {
-                text: Some(&m.text),
+                text: Some(text),
                 since: if edit_hide {
                     m.date
                 } else {
@@ -850,6 +904,14 @@ impl Tx {
                 ..v
             })
             .await?;
+        }
+        // Without a version of it, the old text and its format stay. The cursor
+        // moves on, so the next backup needs the message's number to ask again.
+        let apply = apply && kept;
+        if !kept {
+            let key = format!("{}{chat}:{}", crate::held_edit_prefix(a), m.id);
+            let tried = ta_clock::now().naive_utc().format("%FT%T%.6f");
+            self.meta(&key, &tried.to_string()).await?;
         }
         let before = previous.clone();
         if fields.is_some() && mergeable {
@@ -872,7 +934,7 @@ impl Tx {
                 a,
                 chat,
                 m.id,
-                &m.text,
+                text,
                 m.edit_date.or(edited).map(Stamp),
                 i32::from(edit_hide),
                 archive_json(&previous)
@@ -882,7 +944,8 @@ impl Tx {
                 values
                     .entry("entities")
                     .or_insert_with(|| raw["entities"].clone());
-                if let Some(tree) = raw.get("rich_message")
+                if kept
+                    && let Some(tree) = raw.get("rich_message")
                     && (values
                         .get("rich_message")
                         .is_none_or(|old| old["part"] == true))
@@ -890,7 +953,7 @@ impl Tx {
                     values.insert("rich_message".into(), tree.clone());
                 }
             }
-            if truncated && replaced && m.edit_date > edited {
+            if truncated && replaced && kept && m.edit_date > edited {
                 run!(
                     self,
                     "UPDATE messages SET raw_data=$4,edit_date=$5,edit_hide=$6 WHERE account_id=$1 AND chat_id=$2 AND id=$3",

@@ -7,7 +7,9 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::Ordering::Relaxed,
 };
+use ta_db::Database;
 use tempfile::TempDir;
 
 pub(super) const HISTORY_TRIES: usize = 3;
@@ -328,6 +330,24 @@ fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The media folder is missing or empty, but the archive has downloaded files:
+/// most likely a volume that is not mounted. Nothing may be written there, or
+/// the folder looks healthy and every other file looks deleted.
+pub async fn media_offline(db: &Database, root: &Path) -> Result<bool> {
+    const FILES: &str = "SELECT id FROM media WHERE downloaded=1 AND file_path<>'' LIMIT 1";
+    let folder = root.to_owned();
+    let visible = move || ta_media::integrity::visible_media_root(&folder).is_some();
+    let visible = tokio::task::spawn_blocking(visible);
+    if visible.await.map_err(|_| Error::Storage)? {
+        return Ok(false);
+    }
+    let file: Option<String> = match db {
+        Database::Sqlite(p) => sqlx::query_scalar(FILES).fetch_optional(p).await?,
+        Database::Postgres(p) => sqlx::query_scalar(FILES).fetch_optional(p).await?,
+    };
+    Ok(file.is_some())
+}
+
 /// The media folder or a chat folder, which may be a link to another disk:
 /// 9.x writes through either (telegram_backup.py:5401-5406). Only _shared
 /// and its buckets must be real folders, as 9.x confines links into it
@@ -468,6 +488,8 @@ fn complete(old: &Path, verified: &Path) -> Result<()> {
     if old.metadata()?.len() >= size {
         return Err(Error::Storage);
     }
+    // The new name can be a link to these same bytes.
+    flush_bytes(verified)?;
     ta_media::atomic::replace_prefix(old, verified, size).map_err(denied(old))?;
     ta_say::say!(
         Info,
@@ -571,6 +593,27 @@ fn copy_new(target: &Path, path: &Path) -> Result<()> {
     tmp.as_file().sync_all()?;
     ta_files::publish(tmp.into_temp_path(), path).map_err(denied(path))?;
     Ok(())
+}
+
+/// Only Windows needs the right to write for this. A shared file can lack it.
+fn flush_bytes(path: &Path) -> Result<()> {
+    let file = fs::File::options()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)?;
+    file.sync_all()?;
+    #[cfg(test)]
+    tests::FLUSHED.with_borrow_mut(|paths| paths.push(path.to_owned()));
+    Ok(())
+}
+
+/// The bytes are on disk already. The name of the file must follow before the
+/// archive counts it as saved.
+fn flush_name(path: &Path) -> Result<()> {
+    let real = path.canonicalize()?;
+    Ok(ta_media::atomic::sync_dir(
+        real.parent().ok_or(Error::Storage)?,
+    )?)
 }
 
 // Keep the legacy byte adapter out of the file-backed transport path.
@@ -831,6 +874,7 @@ impl Destination {
             {
                 return Err(e);
             }
+            flush_name(&self.path)?;
             return Ok(FileRecord {
                 path: self.stored,
                 name: self.name,
@@ -859,6 +903,7 @@ impl Destination {
                     _ => Error::Storage,
                 });
             }
+            flush_name(&target)?;
             target
         };
         link(&self.path, &self.shared, &target)?;
@@ -872,6 +917,21 @@ impl Destination {
 }
 
 impl Archive {
+    /// [media_offline], with one warning until the folder is back.
+    pub async fn offline(&self) -> Result<bool> {
+        let offline = media_offline(&self.db, &self.media).await?;
+        if offline && !self.offline.load(Relaxed) {
+            ta_say::say!(
+                Warn,
+                "telegram_backup",
+                "The media folder {} is missing or empty, but the archive has downloaded files. Until it is back, no media is saved and no download mark changes. Mount or restore the folder. `archive-tg check-media --repair` then corrects marks that are already wrong. If the files are gone for good, put any file into the folder",
+                self.media.display()
+            );
+        }
+        self.offline.store(offline, Relaxed);
+        Ok(offline)
+    }
+
     /// Store the item's file, then save its 320 px still for the viewer, as
     /// 9.x does after each download (telegram_backup.py:5537-5549). The
     /// still is best effort: it never changes the download or its row.
@@ -942,7 +1002,15 @@ impl Archive {
             .filter(|name| stored(name, doc))
             .map_or_else(|| filename(doc), str::to_owned);
         let mut gone = None;
-        let prior = match self.prior_file(chat, item.message.id, doc).await? {
+        let prior = self.prior_file(chat, item.message.id, doc).await?;
+        // A row that has its file keeps it. A new one waits for a retry.
+        if self.offline().await? {
+            return Ok(match prior {
+                Some(Prior::Unproven(..) | Prior::Legacy(..)) => Download::Untouched,
+                _ => Download::Pending(None),
+            });
+        }
+        let prior = match prior {
             Some(Prior::Unproven(stored, size)) => {
                 let root = self.media.clone();
                 let check = tokio::task::spawn_blocking(move || unproven(&root, &stored, size))
@@ -1058,6 +1126,11 @@ impl Archive {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// The files whose bytes [flush_bytes] flushed.
+        pub(super) static FLUSHED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(vec![]) };
+    }
+
     fn disk_size(root: &Path, media: &Path) -> u64 {
         super::disk_size(root, media, None)
     }
@@ -1137,6 +1210,68 @@ mod tests {
                 if repair { b"abc" } else { before }
             );
             assert_eq!(fs::read(blob).unwrap(), b"abc");
+        }
+    }
+
+    /// Nobody can open this folder for the flush. The file is there, but it
+    /// does not count as saved.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_folder_is_not_flushed_is_not_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        for deduplicate in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let publish = |mode: u32| {
+                let name = format!("{mode:o}.bin");
+                let (dest, _) =
+                    Destination::prepare(root.path(), 7, name, None, deduplicate).unwrap();
+                let stage = Stage::new(dest.staging().unwrap()).unwrap();
+                fs::write(stage.path(), b"abc").unwrap();
+                let hash = hex::encode(Sha256::digest(b"abc"));
+                let folder = if deduplicate {
+                    dest.shared.join(&hash[..2])
+                } else {
+                    dest.path.parent().unwrap().to_owned()
+                };
+                fs::create_dir_all(&folder).unwrap();
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+                let readable = fs::File::open(&folder).is_ok();
+                let result = dest.publish(stage, 3, hash, None);
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+                (result.is_ok(), readable)
+            };
+            assert_eq!(publish(0o755), (true, true));
+            // Root opens it all the same.
+            let (saved, readable) = publish(0o300);
+            assert_eq!(saved, readable, "{deduplicate}");
+        }
+    }
+
+    /// The transport leaves the flush to the archive. The file that replaces a
+    /// short one can be a link to the download, so its bytes are flushed first.
+    #[test]
+    fn a_repaired_file_is_flushed_before_it_counts_as_saved() {
+        let hash = hex::encode(Sha256::digest(b"abc"));
+        for deduplicate in [false, true] {
+            FLUSHED.take();
+            let root = tempfile::tempdir().unwrap();
+            let name = "12.bin".to_owned();
+            let (dest, _) = Destination::prepare(root.path(), 7, name, None, deduplicate).unwrap();
+            let stage = Stage::new(dest.staging().unwrap()).unwrap();
+            fs::write(stage.path(), b"abc").unwrap();
+            // An earlier download stopped here.
+            let short = if deduplicate {
+                let bucket = dest.shared.join(&hash[..2]);
+                fs::create_dir(&bucket).unwrap();
+                bucket.join(&dest.name)
+            } else {
+                dest.path.clone()
+            };
+            fs::write(&short, b"a").unwrap();
+            let payload = stage.path();
+            dest.publish(stage, 3, hash.clone(), None).unwrap();
+            assert_eq!(fs::read(&short).unwrap(), b"abc");
+            assert_eq!(FLUSHED.take(), [payload], "{deduplicate}");
         }
     }
 

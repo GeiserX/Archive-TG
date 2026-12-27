@@ -113,16 +113,14 @@ async fn ids(db: &Database, chat: i64) -> usize {
 
 async fn every_value(db: &Database, case: &'static str) {
     seed(db).await;
-    // Too big to search: one message is set aside.
-    let aside = usize::from(case == "text_huge" && db.is_postgres());
     let summary = scan(db, case).await;
     assert_eq!(
-        (summary.total_recovered + aside, summary.errors),
+        (summary.total_recovered, summary.errors),
         (165, 0),
         "{case}"
     );
     assert_eq!(
-        (ids(db, CHAT).await + aside, ids(db, OTHER).await),
+        (ids(db, CHAT).await, ids(db, OTHER).await),
         (160, 9),
         "{case}"
     );

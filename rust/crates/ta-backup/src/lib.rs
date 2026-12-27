@@ -4,8 +4,10 @@
 mod formatting;
 mod media;
 pub use formatting::{Formatting, archive_json};
-pub use media::{DatabaseFile, archive_size};
+pub use media::{DatabaseFile, archive_size, media_offline};
 mod store;
+#[cfg(test)]
+mod unmounted;
 
 use chrono::NaiveDateTime;
 use indexmap::IndexMap;
@@ -32,9 +34,33 @@ pub fn listener_reaction_prefix(account: i32) -> String {
     format!("listener:reaction:{account}:")
 }
 
+/// The metadata key that holds when an account's listener went away and when it
+/// was back, until a backup has read the reactions of the recent messages. The
+/// two times are in RFC 3339 with a space between them. After several absences
+/// they are the start of the first one and the end of the last one.
+pub fn listener_away_key(account: i32) -> String {
+    match account {
+        1 => "listener_away_since".to_owned(),
+        _ => format!("listener_away_since_account_{account}"),
+    }
+}
+
+/// A message whose rich text arrived in part has a row under this prefix,
+/// followed by `{chat}:{message}`. Its value is the time of the last try.
+pub fn rich_part_prefix(account: i32) -> String {
+    format!("rich_part:{account}:")
+}
+
+/// A message that keeps its old text because no version of it could be stored
+/// has a row under this prefix, followed by `{chat}:{message}`. Its value is the
+/// time of the last try. The next backup asks Telegram for that edit again.
+pub fn held_edit_prefix(account: i32) -> String {
+    format!("held_edit:{account}:")
+}
+
 /// Execute inside the chat purge transaction, after deleting its messages.
-/// Bind [reaction_prefix], or [listener_reaction_prefix] followed by
-/// `{chat}:`, as the sole parameter. Literal comparison avoids
+/// Bind [reaction_prefix], or [listener_reaction_prefix] or [held_edit_prefix]
+/// followed by `{chat}:`, as the sole parameter. Literal comparison avoids
 /// treating underscores as wildcards or folding case on SQLite.
 pub const PURGE_REACTION_OBSERVATIONS: &str = "DELETE FROM metadata WHERE key >= CAST($1 AS TEXT)
         AND key <= CAST($1 AS TEXT) || '99999999999999999999'
@@ -83,7 +109,7 @@ pub enum Error {
 /// (telegram_backup.py:1272), then the login page it names
 /// (telegram_archive/__init__.py:25).
 pub const SIGN_IN: &str = "Session not authorized. Please run authentication setup. \
-    https://geiserx.github.io/Telegram-Archive/getting-started/telegram-login/";
+    https://geiserx.github.io/Archive-TG/getting-started/telegram-login/";
 
 impl Error {
     /// A stop and a rejected session. As in 9.x, any other error costs only
@@ -353,6 +379,8 @@ pub struct Archive {
     /// dropped has finished. A receiver can be cloned, so a dropped wait
     /// leaves it for the next one.
     cut: Cut,
+    /// The media folder is offline, and the log says so already.
+    offline: AtomicBool,
 }
 
 type Reset = tokio::sync::watch::Receiver<bool>;
@@ -559,6 +587,7 @@ impl Archive {
             thumbnail_cache: None,
             broken_links: Mutex::default(),
             cut: Default::default(),
+            offline: AtomicBool::default(),
         })
     }
 
@@ -770,7 +799,9 @@ impl Archive {
         };
         // 9.x makes the avatar folder for every chat. A folder that
         // cannot be made costs only the avatars, never the history.
-        if let Err(e) = tokio::fs::create_dir_all(self.media.join(avatars)).await {
+        if !self.offline().await?
+            && let Err(e) = tokio::fs::create_dir_all(self.media.join(avatars)).await
+        {
             ta_say::say!(
                 Warn,
                 "telegram_backup",
@@ -961,9 +992,9 @@ impl Archive {
     }
 
     /// Commit a batch with its cursor. When the database refuses a value, write
-    /// each message in its own transaction instead, then without its details,
-    /// set aside what cannot be stored even so, and move the cursor past it. Any
-    /// other error ends the batch before the cursor. Counts the new messages and
+    /// each message in its own transaction instead, with each detail on its own,
+    /// set aside only the refused row, and move the cursor past it. Any other
+    /// error ends the batch before the cursor. Counts the new messages and
     /// the refused ones.
     async fn store(
         &self,
@@ -974,8 +1005,9 @@ impl Archive {
         recovery: bool,
         cursor: Option<(i64, i32)>,
     ) -> Result<(usize, usize)> {
-        let write = async |batch: &[Prepared], cursor: Option<(i64, i32)>, bare: bool| {
-            let (mut tx, inserted) = self.write_batch(chat, batch, now, recovery, bare).await?;
+        let write = async |batch: &[Prepared], cursor: Option<(i64, i32)>, alone: bool| {
+            let (mut tx, inserted, lost) =
+                self.write_batch(chat, batch, now, recovery, alone).await?;
             let own = |e: &&Extra| batch.iter().any(|m| m.message.id == e.id);
             tx.enrich(self.account, chat, extras.iter().filter(own))
                 .await?;
@@ -983,36 +1015,29 @@ impl Archive {
                 tx.advance(self.account, chat, last, count, now).await?;
             }
             tx.commit().await?;
-            Ok::<_, Error>(inserted)
+            Ok::<_, Error>((inserted, lost))
         };
         match write(batch, cursor, false).await {
             Err(Error::Refused(_)) => {}
-            result => return result.map(|inserted| (inserted, 0)),
+            result => return result.map(|(inserted, _)| (inserted, 0)),
         }
         let (mut inserted, mut refused) = (0, 0_i32);
         for item in batch {
             let id = item.message.id;
             let one = std::slice::from_ref(item);
-            let code = match write(one, None, false).await {
-                Err(Error::Refused(code)) => code,
-                result => {
-                    inserted += result?;
-                    continue;
-                }
-            };
-            match write(one, None, true).await {
+            let lost = match write(one, None, true).await {
                 Err(Error::Refused(code)) => {
                     refused += 1;
-                    set_aside("telegram_archive.telegram_backup", "message", id, &code);
+                    vec![("message", code)]
                 }
                 result => {
-                    inserted += result?;
-                    ta_say::say!(
-                        Warn,
-                        "telegram_backup",
-                        "The database refused a detail ({code}). Retried message {id} without the sender profile, file download details or reaction counts."
-                    );
+                    let (new, lost) = result?;
+                    inserted += new;
+                    lost
                 }
+            };
+            for (what, code) in lost {
+                set_aside("telegram_archive.telegram_backup", what, id, &code);
             }
         }
         if let Some((last, count)) = cursor {
@@ -1021,15 +1046,16 @@ impl Archive {
         Ok((inserted, refused as usize))
     }
 
-    /// `bare`: without the sender's details, the file row and the reactions.
+    /// `alone`: a refused sender, file row or list of reactions costs only itself.
+    /// Returns what was refused, with the codes.
     async fn write_batch(
         &self,
         chat: i64,
         batch: &[Prepared],
         now: NaiveDateTime,
         recovery: bool,
-        bare: bool,
-    ) -> Result<(Tx, usize)> {
+        alone: bool,
+    ) -> Result<(Tx, usize, Vec<(&'static str, String)>)> {
         if batch
             .iter()
             .any(|item| item.account != self.account || item.chat != chat)
@@ -1038,22 +1064,27 @@ impl Archive {
         }
         let mut tx = self.writer().await?;
         tx.lock_chats(self.account, std::iter::once(chat)).await?;
-        let mut count = 0;
+        let (mut count, mut lost) = (0, vec![]);
         for item in batch {
             let profile = item.metadata.as_ref().and_then(|f| f.sender.as_ref());
-            if let Some(profile) = profile.filter(|_| !bare) {
-                tx.profile(item.message.sender.id, profile, now).await?;
-            } else if !bare && recovery && item.metadata.is_none() && item.message.sender.id > 0 {
-                tx.sender(&item.message.sender, now).await?;
-            }
+            tx.mark(alone).await?;
+            let written = if let Some(profile) = profile {
+                tx.profile(item.message.sender.id, profile, now).await
+            } else if recovery && item.metadata.is_none() && item.message.sender.id > 0 {
+                tx.sender(&item.message.sender, now).await
+            } else {
+                Ok(())
+            };
+            let code = tx.settle(alone, written).await?;
+            lost.extend(code.map(|code| ("sender row", code)));
             let inserted = tx
                 .insert(self.account, chat, item, self.owner, now, "backup")
                 .await?;
             count += usize::from(inserted);
-            if bare {
-                continue;
-            }
-            tx.save_media(self.account, chat, item, now).await?;
+            tx.mark(alone).await?;
+            let written = tx.save_media(self.account, chat, item, now).await;
+            let code = tx.settle(alone, written).await?;
+            lost.extend(code.map(|code| ("file row", code)));
             let Some(observed) = &item.message.reactions else {
                 continue;
             };
@@ -1069,17 +1100,21 @@ impl Archive {
             {
                 continue;
             }
-            tx.reconcile(
-                self.account,
-                chat,
-                item.message.id,
-                observed,
-                item.observed_at,
-                "backup",
-            )
-            .await?;
+            tx.mark(alone).await?;
+            let written = tx
+                .reconcile(
+                    self.account,
+                    chat,
+                    item.message.id,
+                    observed,
+                    item.observed_at,
+                    "backup",
+                )
+                .await;
+            let code = tx.settle(alone, written.map(drop)).await?;
+            lost.extend(code.map(|code| ("list of reactions", code)));
         }
-        Ok((tx, count))
+        Ok((tx, count, lost))
     }
 
     pub fn listener(&self) -> Listener<'_> {

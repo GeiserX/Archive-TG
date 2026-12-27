@@ -12,10 +12,12 @@ mod failure;
 mod forwards;
 mod log_lines;
 mod migration;
+mod parts;
 mod receipt;
 #[cfg(unix)]
 mod refused;
 mod staging;
+mod usernames;
 
 const CHAT: i64 = -1_000_000_000_007;
 const OWNER: i64 = 71;
@@ -1387,9 +1389,7 @@ fn an_auth_failure_reads_as_9x_sign_in_message() {
             "{shown}"
         );
         assert!(
-            shown.ends_with(
-                "https://geiserx.github.io/Telegram-Archive/getting-started/telegram-login/"
-            ),
+            shown.ends_with("https://geiserx.github.io/Archive-TG/getting-started/telegram-login/"),
             "{shown}"
         );
     }

@@ -24,12 +24,27 @@ pub(crate) fn marked(peer: &e::Peer) -> Result<i64> {
     .ok_or(Error::Invalid)
 }
 
+/// The public name of a person or a channel. Telegram leaves `username` empty
+/// when there are several names, and lists them in `usernames`. The first one
+/// in use is the one that it shows.
+pub fn handle(username: &Option<String>, usernames: &Option<Vec<e::Username>>) -> Option<String> {
+    if username.as_ref().is_some_and(|name| !name.is_empty()) {
+        return username.clone();
+    }
+    let mut listed = usernames.iter().flatten().map(|e::Username::Username(u)| u);
+    listed
+        .find(|u| u.active && !u.username.is_empty())
+        .map(|u| u.username.clone())
+        .or_else(|| username.clone())
+}
+
 pub fn names(users: &[e::User], chats: &[e::Chat]) -> Names {
     let mut names = Names::new();
     for user in users {
         if let e::User::User(u) = user
             && let Some(name) = ta_messages::sender_display_name(&json!({
-                "first_name":u.first_name,"last_name":u.last_name,"username":u.username
+                "first_name":u.first_name,"last_name":u.last_name,
+                "username":handle(&u.username, &u.usernames)
             }))
         {
             names.insert(u.id, name);
@@ -58,7 +73,7 @@ pub fn profiles(users: &[e::User]) -> HashMap<i64, SenderProfile> {
             let profile = SenderProfile {
                 first: u.first_name.clone(),
                 last: u.last_name.clone(),
-                username: u.username.clone(),
+                username: handle(&u.username, &u.usernames),
                 phone: u.phone.clone(),
                 bot: u.bot,
                 deleted: u.deleted,

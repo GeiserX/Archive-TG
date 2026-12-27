@@ -745,8 +745,9 @@ async fn concurrent_recount(pool: &sqlx::PgPool) {
     assert_eq!(status, (6, 6));
 }
 
-/// The archive can store one version per account here, so the second never is.
-async fn a_version_that_fails_costs_only_itself(db: Database) {
+/// The archive can store one version per account here. The other two messages
+/// keep their old text and edit date until a later import can store theirs.
+async fn a_version_that_fails_keeps_the_old_text(db: Database) {
     db.migrate().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let opts = Options {
@@ -779,21 +780,36 @@ async fn a_version_that_fails_costs_only_itself(db: Database) {
         "SELECT (SELECT COUNT(*) FROM messages WHERE text='new'),
             (SELECT COUNT(*) FROM message_versions)"
     );
-    assert_eq!(state, (4, 1));
+    assert_eq!(state, (2, 1));
+    let (old,): (i64,) = one!(
+        db,
+        "SELECT COUNT(*) FROM messages WHERE text='old' AND edit_date IS NULL"
+    );
+    assert_eq!(old, 2);
+    run!(db, "DROP INDEX one_version");
+    import(&db, dir.path(), &dir.path().join("media"), &opts)
+        .await
+        .unwrap();
+    let state: (i64, i64) = one!(
+        db,
+        "SELECT (SELECT COUNT(*) FROM messages WHERE text='new'),
+            (SELECT COUNT(*) FROM message_versions WHERE text='old')"
+    );
+    assert_eq!(state, (4, 3));
 }
 
 #[tokio::test]
-async fn a_failed_message_version_costs_only_itself() {
+async fn a_failed_message_version_keeps_the_old_text() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
-    a_version_that_fails_costs_only_itself(db).await;
+    a_version_that_fails_keeps_the_old_text(db).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
-async fn a_failed_message_version_costs_only_itself_on_postgres() {
+async fn a_failed_message_version_keeps_the_old_text_on_postgres() {
     let (_cluster, db) = people::postgres().await;
-    a_version_that_fails_costs_only_itself(db).await;
+    a_version_that_fails_keeps_the_old_text(db).await;
 }
 
 #[tokio::test]

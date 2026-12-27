@@ -103,7 +103,7 @@ pub(super) async fn upsert(tx: &mut Tx, account: i32, chat: i64, mut m: Message)
     // JSON blob. Apply the database-specific cases outside merge_into.
     incoming.raw_data.clear();
     incoming.merge_into(&mut merged);
-    let changed = merged.text != text.as_deref().unwrap_or_default();
+    let mut changed = merged.text != text.as_deref().unwrap_or_default();
     let new_edit = merged.edit_date.map(from_civil).transpose()?;
     let new_outgoing = i32::from(merged.is_outgoing.unwrap_or(false));
     let old = match raw.as_deref() {
@@ -129,7 +129,7 @@ pub(super) async fn upsert(tx: &mut Tx, account: i32, chat: i64, mut m: Message)
             .iter()
             .any(|(s,)| serde_json::from_str::<Object>(s).is_ok());
     }
-    let replacement = extras(old.as_ref(), &m.raw_data, changed, fill_poll);
+    let mut replacement = extras(old.as_ref(), &m.raw_data, changed, fill_poll);
     if !changed
         && sent.0 == date
         && new_edit.map(|t| t.0) == edit
@@ -155,8 +155,15 @@ pub(super) async fn upsert(tx: &mut Tx, account: i32, chat: i64, mut m: Message)
             since,
             raw: old.as_ref(),
         };
-        version.record(tx).await?;
+        if !version.record(tx).await? {
+            // Without a version of it, the old text stays with its format and
+            // its edit date. The next import of this export tries again.
+            changed = false;
+            merged.edit_date = edit.map(civil).transpose()?;
+            replacement = extras(old.as_ref(), &unformatted(&m.raw_data), false, fill_poll);
+        }
     }
+    let new_edit = merged.edit_date.map(from_civil).transpose()?;
     let new_hide = if new_edit.map(|t| t.0) == edit {
         hide
     } else {
@@ -172,6 +179,14 @@ pub(super) async fn upsert(tx: &mut Tx, account: i32, chat: i64, mut m: Message)
         account, chat, m.id, sent, merged.sender_id, &merged.sender_name, new_text, merged.reply_to_msg_id,
         new_edit, new_hide, replacement.as_ref().or(raw.as_ref()), new_outgoing);
     Ok(())
+}
+
+/// The fields that do not belong to the text.
+fn unformatted(raw: &Object) -> Object {
+    let mut raw = raw.clone();
+    raw.remove("entities");
+    raw.remove("rich_message");
+    raw
 }
 
 // Desktop observes only a few fields. Keep unrelated archive metadata,
@@ -229,20 +244,21 @@ struct Version<'a> {
 }
 
 impl Version<'_> {
-    /// As in 9.x, a version that cannot be stored costs only itself.
-    async fn record(&self, tx: &mut Tx) -> Sql<()> {
+    /// False when the version cannot be stored.
+    async fn record(&self, tx: &mut Tx) -> Sql<bool> {
         execute!(tx, "SAVEPOINT message_version");
-        if self.write(tx).await.is_err() {
+        let written = self.write(tx).await.is_ok();
+        if !written {
             execute!(tx, "ROLLBACK TO SAVEPOINT message_version");
             // Driver errors can contain private archive values.
             ta_say::say!(
                 Warn,
                 "db.adapter",
-                "Could not record a message version; message update continues"
+                "Could not record a message version; the message keeps its old text"
             );
         }
         execute!(tx, "RELEASE SAVEPOINT message_version");
-        Ok(())
+        Ok(written)
     }
 
     async fn write(&self, tx: &mut Tx) -> Sql<()> {

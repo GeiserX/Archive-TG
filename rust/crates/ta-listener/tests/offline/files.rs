@@ -133,15 +133,36 @@ fn plain(id: i32, text: &str) -> t::Message {
     msg(7, id, text)
 }
 
-/// Waits until the query gives this number, at most a minute: a busy CI box is slow.
+/// Waits until the query gives this number. It gives up after a minute without
+/// any change: a busy CI box is slow, and so is a disk that syncs each file.
 async fn reaches(pool: &SqlitePool, query: &'static str, wanted: i64) -> bool {
-    for _ in 0..3000 {
-        if scalar(pool, query).await == wanted {
+    let (mut last, mut same) = (None, 0);
+    while same < 3000 {
+        let now = scalar(pool, query).await;
+        if now == wanted {
             return true;
         }
+        same = if last == Some(now) { same + 1 } else { 0 };
+        last = Some(now);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     false
+}
+
+/// The warnings and errors, once this many are there, at most after a minute.
+/// Then it waits a little longer for one too many.
+async fn problems(log: &ta_say::Captured, wanted: usize) -> Vec<String> {
+    let mut said = log::problems(log);
+    for _ in 0..3000 {
+        if said.len() >= wanted {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        said.extend(log::problems(log));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    said.extend(log::problems(log));
+    said
 }
 
 /// Telegram's side of the queue. A download ends only with a permit.
@@ -240,7 +261,8 @@ pub(super) async fn beside<T>(
 ) -> T {
     let downloads = l.file_downloads().unwrap();
     let (mut feed, mut client) = (Open::new(feed), Offline);
-    let checks = tokio::time::timeout(std::time::Duration::from_secs(120), checks);
+    // `reaches` gives up earlier when nothing moves.
+    let checks = tokio::time::timeout(std::time::Duration::from_secs(900), checks);
     tokio::select! {
         r = l.drive(&mut feed, &mut client, pending()) => panic!("the listener ended: {r:?}"),
         () = downloads.run(files) => unreachable!(),
@@ -346,8 +368,7 @@ async fn a_file_that_the_queue_cannot_save_is_one_line_with_its_cause() {
         let feed = [vec![new(doc(12345))]];
         let said = beside(&mut l, &files, feed, async {
             files.starts(1).await;
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            log::problems(&log)
+            problems(&log, usize::from(start.is_some())).await
         })
         .await;
         assert_eq!(said.len(), usize::from(start.is_some()), "{said:?}");
@@ -374,8 +395,7 @@ async fn a_map_picture_that_the_archive_refuses_is_one_line() {
     let log = ta_say::capture();
     let said = beside(&mut l, &files, [vec![place(2, 1.0)]], async {
         files.starts(1).await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        log::problems(&log)
+        problems(&log, 1).await
     })
     .await;
     assert_eq!(said.len(), 1, "{said:?}");

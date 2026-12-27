@@ -258,20 +258,57 @@ async fn cleanup_youtube(db: &Database, cfg: &ta_config::Config, user: i64) {
 
 /// As 9.x (db/adapter.py:5638): an old release stored some voice notes a second
 /// time as audio. Only rows go, and only when the downloaded voice row of the
-/// same message names the same file, so the file stays in use.
+/// same message names the same file, so the file stays in use. Unlike 9.x, the
+/// transcripts move to that voice row when it has none of its own.
 async fn remove_voice_twins(db: &Database, user: i64) {
+    /// The voice row `v` that stays, for the audio row `a`.
+    macro_rules! twins {
+        () => {
+            "media a JOIN media v ON v.account_id=a.account_id AND v.chat_id=a.chat_id
+             AND v.message_id=a.message_id AND v.type='voice' AND v.downloaded=1
+             AND v.file_path=a.file_path AND a.type='audio' AND a.downloaded=1"
+        };
+    }
+    // Of two audio rows of one voice note, only the rows of the first move:
+    // a media row can have one open request at most.
+    const MOVE: &str = concat!(
+        "UPDATE media_transcripts SET media_id=(SELECT MIN(v.id) FROM ",
+        twins!(),
+        " WHERE a.account_id=media_transcripts.account_id AND a.id=media_transcripts.media_id)
+         WHERE account_id=$1 AND media_id IN (SELECT MIN(a.id) FROM ",
+        twins!(),
+        " WHERE a.account_id=$1
+             AND EXISTS (SELECT 1 FROM media_transcripts t
+                 WHERE t.account_id=a.account_id AND t.media_id=a.id)
+             AND NOT EXISTS (SELECT 1 FROM media o JOIN media_transcripts own
+                 ON own.account_id=o.account_id AND own.media_id=o.id
+                 WHERE o.account_id=a.account_id AND o.chat_id=a.chat_id
+                 AND o.message_id=a.message_id AND o.type='voice' AND o.downloaded=1
+                 AND o.file_path=a.file_path)
+             GROUP BY a.chat_id,a.message_id,a.file_path)"
+    );
+    const REMOVE: &str = concat!(
+        "DELETE FROM media WHERE account_id=$1 AND id IN (SELECT a.id FROM ",
+        twins!(),
+        " WHERE a.account_id=$1)"
+    );
     let done = async {
         let Some(account) = owner(db, user).await? else {
-            return Ok(0);
+            return Ok::<_, sqlx::Error>(0);
         };
-        execute!(
-            db,
-            "DELETE FROM media WHERE account_id=$1 AND type='audio' AND downloaded=1
-             AND EXISTS (SELECT 1 FROM media twin WHERE twin.account_id=media.account_id
-                 AND twin.chat_id=media.chat_id AND twin.message_id=media.message_id
-                 AND twin.type='voice' AND twin.downloaded=1 AND twin.file_path=media.file_path)",
-            account
-        )
+        macro_rules! both {
+            ($tx:expr) => {{
+                let mut tx = $tx.await?;
+                sqlx::query(MOVE).bind(account).execute(&mut *tx).await?;
+                let gone = sqlx::query(REMOVE).bind(account).execute(&mut *tx).await?;
+                tx.commit().await?;
+                gone.rows_affected()
+            }};
+        }
+        Ok(match db {
+            Database::Sqlite(pool) => both!(ta_db::begin_write(pool)),
+            Database::Postgres(pool) => both!(pool.begin()),
+        })
     };
     match done.await {
         Ok(0) => {}
@@ -370,7 +407,7 @@ async fn follow_up(
     let source = pending::reader(client.backup(), cfg);
     let reader = Reader::new(source, cfg.whitelist_resolve_dialog_limit);
     let emoji = match &skip {
-        Some(skip) => retry_pending(db, &reader, cfg, index, report, skip).await?,
+        Some(skip) => retry_mounted(db, &reader, cfg, index, report, skip).await?,
         None => report.dialogs > 0,
     };
     if emoji {
@@ -492,6 +529,22 @@ async fn retry_pending(
     }
     report.downloads += pending::run(db, source, cfg, index, report.account_id, skip).await?;
     Ok(true)
+}
+
+/// [retry_pending], unless the volume of the media folder is not mounted. The
+/// backup has said so, and each file waits for the folder.
+async fn retry_mounted(
+    db: &Database,
+    source: &impl pending::Transfer,
+    cfg: &ta_config::Config,
+    index: usize,
+    report: &mut ta_capture::Report,
+    skip: &Ids,
+) -> Result<bool, ta_capture::CaptureError> {
+    if report.dialogs > 0 && ta_backup::media_offline(db, &cfg.media_path).await? {
+        return Ok(true);
+    }
+    retry_pending(db, source, cfg, index, report, skip).await
 }
 
 async fn owner(db: &Database, user: i64) -> Result<Option<i32>, sqlx::Error> {

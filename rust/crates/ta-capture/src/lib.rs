@@ -19,7 +19,8 @@ use chrono::Utc;
 use dialogs::{Catalog, Dialog};
 pub use forwards::{name_forwards, session_names, unnamed_forwards};
 pub use mapping::{
-    Attachment, Extra, Mapped, Names, convert, map_content, names, preview_file, profiles, topic,
+    Attachment, Extra, Mapped, Names, convert, handle, map_content, names, preview_file, profiles,
+    topic,
 };
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
@@ -510,6 +511,12 @@ impl<'a, S: Source> TelegramClient<'a, S> {
     async fn finish_maps(&mut self) -> Result<()> {
         let h = self.history.as_mut().ok_or(Error::Invalid)?;
         h.batch_len = 0;
+        // Their rows wait for `backfill-details`, as after a FloodWait.
+        if !h.maps.is_empty()
+            && ta_backup::media_offline(&self.store.db, &self.config.base.media_path).await?
+        {
+            h.maps.clear();
+        }
         // A preview leaves the list only when it is done.
         while let Some(location) = h.maps.first().cloned() {
             if self
@@ -899,7 +906,10 @@ impl<S: Source> Client for TelegramClient<'_, S> {
         };
         let d = self.dialog(chat)?;
         ta_backup::details_stored(self.store.describe(chat, d, details).await)?;
-        if let Some(avatar) = d.avatar {
+        let root = &self.config.base.media_path;
+        if let Some(avatar) = d.avatar
+            && !ta_backup::media_offline(&self.store.db, root).await?
+        {
             let capture = ta_assets::avatar::Capture {
                 db: &self.store.db,
                 account: self.store.account,

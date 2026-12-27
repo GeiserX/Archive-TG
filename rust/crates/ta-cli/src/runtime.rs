@@ -514,18 +514,36 @@ pub async fn schedule(ctx: Context<'_>) -> HandlerResult {
         ),
     };
     #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let shutdown = async {
+    let signals = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let interrupt = signal(SignalKind::interrupt())?;
+        AsyncMutex::new((interrupt, signal(SignalKind::terminate())?))
+    };
+    let signal = async || {
         #[cfg(unix)]
-        tokio::select! {
-            _=tokio::signal::ctrl_c()=>signalled(2),
-            _=terminate.recv()=>signalled(15),
+        {
+            let (interrupt, terminate) = &mut *signals.lock().await;
+            tokio::select! {
+                _=interrupt.recv()=>2,
+                _=terminate.recv()=>15,
+            }
         }
         #[cfg(not(unix))]
         {
             let _ = tokio::signal::ctrl_c().await;
-            signalled(2);
+            2
         }
+    };
+    let again = async {
+        let signal = signal().await;
+        ta_say::say!(
+            Info,
+            "scheduler",
+            "Received signal {signal} during the shutdown, ending it now"
+        );
+    };
+    let shutdown = async {
+        signalled(signal().await);
         ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
     };
     with_db(ctx.env, async |db| {
@@ -566,13 +584,23 @@ pub async fn schedule(ctx: Context<'_>) -> HandlerResult {
             starting: cfg.accounts.iter().map(|_| Default::default()).collect(),
             retiring: cfg.accounts.iter().map(|_| Default::default()).collect(),
         };
-        runtime::run_forever(&jobs, &settings, Utc::now, shutdown)
-            .await
-            .map_err(|_| {
-                Failure::failed(
-                    "Scheduler startup failed. Check the authorized account and archive.",
-                )
-            })
+        let (result, unfinished) =
+            runtime::run_forever_until(&jobs, &settings, Utc::now, shutdown, again).await;
+        if !unfinished.is_empty() {
+            let names: Vec<_> = unfinished
+                .iter()
+                .map(|step| match step {
+                    Event::CloseListenerFailed(i) => format!("listener of account {i}"),
+                    Event::DisconnectFailed(i) => format!("connection of account {i}"),
+                    _ => "transcription drain".into(),
+                })
+                .collect();
+            let names = names.join(", ");
+            ta_say::say!(Warn, "scheduler", "Shutdown did not finish: {names}");
+        }
+        result.map_err(|_| {
+            Failure::failed("Scheduler startup failed. Check the authorized account and archive.")
+        })
     })
     .await
 }
@@ -802,6 +830,7 @@ impl BackupJobs for Jobs<'_> {
     }
 
     async fn attach(&self, account: Account) -> JobResult {
+        let attached = Utc::now().naive_utc();
         let i = account.index;
         let slot = self.slot(i);
         let mut guard = slot.client.lock().await;
@@ -841,6 +870,7 @@ impl BackupJobs for Jobs<'_> {
             self.cfg.clone(),
             client,
             account,
+            attached,
             viewer,
             tx,
             rx,
