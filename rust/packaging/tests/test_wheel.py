@@ -251,6 +251,43 @@ class BuildAndCheck(Fixture):
             for name, data in assets.items():
                 self.assertEqual(z.read(f"telegram_archive/web/static/{name}"), data)
 
+    def _rewrite_record(self, wheel: Path, info: str, transform) -> Path:
+        out = self.tmp / "bad-record" / wheel.name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        record_name = f"{info}/RECORD"
+        with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+            for item in src.infolist():
+                data = src.read(item.filename)
+                if item.filename == record_name:
+                    data = transform(data.decode("utf-8")).encode("utf-8")
+                dst.writestr(item, data)
+        return out
+
+    def test_check_rejects_record_self_entry_with_hash_or_size(self):
+        wheel = self.build()
+        info = f"telegram_archive-{VERSION}.dist-info"
+        record_name = f"{info}/RECORD"
+        mutated = self._rewrite_record(
+            wheel,
+            info,
+            lambda text: text.replace(f"{record_name},,", f"{record_name},bad,5"),
+        )
+        with self.assertRaises(W.PackagingError):
+            W.check(mutated, self.repo, unchecked=True)
+
+    def test_check_rejects_malformed_record_rows_as_packaging_error(self):
+        wheel = self.build()
+        info = f"telegram_archive-{VERSION}.dist-info"
+        for label, transform in (
+            ("blank row", lambda text: text + "\n"),
+            ("two fields", lambda text: text.replace(f"{info}/RECORD,,", f"{info}/RECORD,")),
+            ("four fields", lambda text: text.replace(f"{info}/RECORD,,", f"{info}/RECORD,,,extra")),
+        ):
+            with self.subTest(label=label):
+                mutated = self._rewrite_record(wheel, info, transform)
+                with self.assertRaises(W.PackagingError):
+                    W.check(mutated, self.repo, unchecked=True)
+
     def test_a_wheel_with_crlf_text_is_refused(self):
         version, info, files = W.entries(self.repo, self.program, "x86_64-unknown-linux-musl", unchecked=True)
         for name in (

@@ -403,8 +403,17 @@ def test_publish_workflow_shape(publish):
         "type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}"
         in rules
     )
+    header, jobs_body = workflow.split("jobs:\n", 1)
     build_job, promote = workflow.split("  promote:\n", 1)
-    assert "concurrency:" not in build_job
+    build_jobs_only = jobs_body.split("  promote:\n", 1)[0]
+    # Pushes to main share one non-cancelling group so :edge cannot move backwards;
+    # tags and manual dispatches use github.run_id so builds stay independent.
+    assert (
+        "concurrency:\n"
+        "  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.run_id }}\n"
+        "  cancel-in-progress: false"
+    ) in header
+    assert "concurrency:" not in build_jobs_only
     assert "digest: ${{ steps.build.outputs.digest }}" in build_job
     assert build_job.index("ref: ${{ needs.resolve.outputs.resolved_sha }}") < build_job.index("id: meta")
     assert "needs: build-and-push" in promote

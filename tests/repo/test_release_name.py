@@ -60,3 +60,8 @@ def test_pypi_release_ships_the_program_and_the_archive_tg_wrapper():
         dist = name.replace("-", "_")
         assert f"mv dist/{dist}-*.whl dist/{name}/" in release
     assert "startsWith(github.ref_name" not in release
+
+
+def test_readme_and_upgrading_use_current_repository_links():
+    for path in ("README.md", "docs/operations/upgrading.md"):
+        assert "GeiserX/Telegram-Archive" not in read(path), f"{path} still links to GeiserX/Telegram-Archive"
