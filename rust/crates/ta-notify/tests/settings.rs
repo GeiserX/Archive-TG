@@ -9,7 +9,7 @@ use ta_notify::event_webhook::RetryPolicy;
 fn the_retry_settings_reach_the_sender_through_the_startup_snapshot() {
     let vars = [
         ("EVENT_WEBHOOK_RETRY_HOURS", "72"),
-        ("EVENT_WEBHOOK_RETRY_MAX_SECONDS", "3600"),
+        ("EVENT_WEBHOOK_RETRY_MAX_SECONDS", "3_600"),
     ]
     .map(|(key, value)| (key.to_owned(), value.to_owned()));
     Loaded::from_values(Role::Backup, vars.into(), false)

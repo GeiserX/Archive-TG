@@ -66,7 +66,8 @@ impl RetryPolicy {
             if value.is_empty() {
                 return None;
             }
-            let number = value.parse::<u32>().ok();
+            let number = ta_config::integer(key, value).ok();
+            let number = number.and_then(|n| u32::try_from(n).ok());
             if number.is_none() {
                 log::warn!(target: LOG, "{key} needs a whole number from 0 up, using the default");
             }
