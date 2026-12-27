@@ -159,19 +159,24 @@ impl Auth {
     }
 }
 
-fn matches_secret(input: &str, salt: &[u8], expected: &str) -> bool {
-    let mut hash = [0u8; 32];
-    if hex::decode_to_slice(expected, &mut hash).is_err() {
-        return false;
-    }
-    pbkdf2::verify(
+fn decode_hash(expected: &str) -> Option<[u8; 32]> {
+    let mut hash = [0; 32];
+    hex::decode_to_slice(expected, &mut hash).ok()?;
+    Some(hash)
+}
+
+fn matches_secret(input: &str, salt: &[u8], hash: &[u8; 32]) -> bool {
+    let equal = pbkdf2::verify(
         pbkdf2::PBKDF2_HMAC_SHA256,
         NonZeroU32::new(600_000).unwrap(),
         salt,
         input.as_bytes(),
-        &hash,
+        hash,
     )
-    .is_ok()
+    .is_ok();
+    #[cfg(test)]
+    super::tests::record_hash();
+    equal
 }
 
 pub(super) fn same(a: &str, b: &str) -> bool {
@@ -232,11 +237,22 @@ pub(super) async fn login(State(auth): State<Access>, req: Request) -> Result<Re
             "Database unavailable during login, falling back to env credentials: {cause}"
         ));
     }
+    let master = same(username, &auth.cfg.master) & same(password, &auth.cfg.password);
     let mut verified = None;
-    if let Ok(Some((hash, salt, 1, ..))) = row {
+    if let Ok(Some((hash, salt, 1, ..))) = row
+        && let Some(expected) = decode_hash(&hash)
+    {
         let input = password.to_owned();
         verified = auth
-            .verify(move || matches_secret(&input, salt.as_bytes(), &hash).then_some((hash, salt)))
+            .verify(move || {
+                matches_secret(&input, salt.as_bytes(), &expected).then_some((hash, salt))
+            })
+            .await?;
+    } else if (master && meta.viewer_only) || (!master && db_cause.is_none()) {
+        // A refusal without a usable viewer hash must cost one check too.
+        // Discard the result so the dummy hash can never grant access.
+        let input = password.to_owned();
+        auth.verify(move || matches_secret(&input, b"", &[0; 32]))
             .await?;
     }
     let key = session_key()?;
@@ -251,7 +267,7 @@ pub(super) async fn login(State(auth): State<Access>, req: Request) -> Result<Re
             &mut waits,
         )
         .await?
-    } else if same(username, &auth.cfg.master) & same(password, &auth.cfg.password) {
+    } else if master {
         if meta.viewer_only {
             return Err(Failure::INVALID);
         }
@@ -311,7 +327,10 @@ pub(super) async fn share(State(auth): State<Access>, req: Request) -> Result<Re
     let matched = auth
         .verify(move || {
             candidates.into_iter().find(|(_, salt, hash)| {
-                hex::decode(salt).is_ok_and(|salt| matches_secret(&input, &salt, hash))
+                hex::decode(salt).is_ok_and(|salt| {
+                    decode_hash(hash)
+                        .is_some_and(|expected| matches_secret(&input, &salt, &expected))
+                })
             })
         })
         .await?;
