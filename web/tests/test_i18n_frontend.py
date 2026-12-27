@@ -711,6 +711,7 @@ def _element_at(html: str, start: int, tag: str) -> str:
 
 
 FIRST_BACKUP_HINT = "Sign in to Telegram on the backup service to start the first backup."
+NO_CHATS_FOR_LOGIN = "This login has no chats. Ask the person who runs this archive for access."
 FIRST_BACKUP_URL = "https://geiserx.github.io/Archive-TG/getting-started/first-backup/"
 
 
@@ -726,9 +727,9 @@ def test_an_empty_install_says_how_to_start_the_first_backup() -> None:
         _VUE_RUNTIME
         + """
 const t = (key) => key;
-const texts = (kind, filter) => {
+const texts = (kind, filter, userRole = 'master', authRequired = true) => {
     const root = mount(TEMPLATE, () => ({
-        t, filteredChats: [], chatsError: '', searchActive: false, showArchivedEntry: false,
+        t, userRole, authRequired, filteredChats: [], chatsError: '', searchActive: false, showArchivedEntry: false,
         currentNav: { filter }, sidebarStatus: { kind }, FIRST_BACKUP_DOCS_URL: URL,
     }));
     const nodes = walk(root);
@@ -737,15 +738,25 @@ const texts = (kind, filter) => {
         links: nodes.filter((n) => n.tag === 'a').map((n) => n.props.href),
     };
 };
-console.log(JSON.stringify([texts('never', 'all'), texts('idle', 'all'), texts('never', 'archived')]));
+console.log(JSON.stringify([texts('never', 'all'), texts('idle', 'all'), texts('never', 'archived'),
+    ...['viewer', 'token'].flatMap((role) => ['never', 'idle'].map((kind) => texts(kind, 'all', role))),
+    texts('never', 'all', 'viewer', false), texts('never', 'archived', 'viewer')]));
 """
     ).replace("TEMPLATE", json.dumps(block))
     script = script.replace("FIRST_BACKUP_DOCS_URL: URL", f"FIRST_BACKUP_DOCS_URL: {json.dumps(FIRST_BACKUP_URL)}")
-    empty, backed_up, archived = json.loads(_run_node_output(script))
+    empty, backed_up, archived, *others, open_mode, others_archived = json.loads(_run_node_output(script))
     assert FIRST_BACKUP_HINT in empty["text"], "an empty install does not say how to start the first backup"
     assert empty["links"] == [FIRST_BACKUP_URL]
     assert backed_up == {"text": ["No chats yet"], "links": []}
     assert archived == {"text": ["No archived chats"], "links": []}
+    # A login the owner gave no chats to cannot sign in to Telegram: it reads
+    # whom to ask, with or without a recorded backup.
+    assert len(others) == 4
+    for other in others:
+        assert other == {"text": [NO_CHATS_FOR_LOGIN], "links": []}
+    # Without a login, whoever opens the page may be the owner.
+    assert open_mode == empty
+    assert others_archived == archived
     assert f"const FIRST_BACKUP_DOCS_URL = '{FIRST_BACKUP_URL}'" in html
     for path in sorted(I18N_ROOT.glob("*.json")):
         if path.stem != "languages":

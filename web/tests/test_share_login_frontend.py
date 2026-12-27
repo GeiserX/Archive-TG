@@ -32,12 +32,12 @@ console.error = () => {}
 """
 
 
-def _login_error(mode: str) -> str:
+def _login_error(mode: str, status: int = 403) -> str:
     html = INDEX_HTML.read_text(encoding="utf-8")
     return _run_setup_program(
         html,
         ("const performLogin = async () =>",),
-        f"const MODE = {json.dumps(mode)}\n" + _LOGIN_PRELUDE,
+        f"const MODE = {json.dumps(mode)}\n" + _LOGIN_PRELUDE.replace("status: 403", f"status: {status}"),
         "performLogin().then(() => console.log(JSON.stringify(loginError.value)))",
     )
 
@@ -48,6 +48,11 @@ def test_token_form_explains_a_refused_share_login() -> None:
 
 def test_password_form_keeps_its_generic_error_on_403() -> None:
     assert _login_error("password") == "Unexpected error, please try again"
+
+
+def test_an_empty_form_says_what_to_fill_in() -> None:
+    assert _login_error("password", 400) == "Enter your username and password."
+    assert _login_error("token", 400) == "Enter the share token."
 
 
 def test_token_link_explains_a_refused_share_login() -> None:

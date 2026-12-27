@@ -7645,10 +7645,13 @@
                              empty main list, so the Archived Chats row below must still
                              be reachable; the empty note yields to it. -->
                         <div v-else-if="filteredChats.length === 0 && !chatsError && !searchActive && !showArchivedEntry" class="flex flex-col items-center gap-2 px-6 py-10 text-center" role="status">
-                            <span class="pane-note-plain">{{ currentNav.filter === 'archived' ? t('No archived chats') : t('No chats yet') }}</span>
+                            <!-- A login that may see no chat cannot start a backup: it reads
+                                 whom to ask. With no login at all, the reader may be the owner. -->
+                            <span v-if="currentNav.filter === 'all' && authRequired && userRole !== 'master'" class="pane-note-plain">{{ t('This login has no chats. Ask the person who runs this archive for access.') }}</span>
+                            <span v-else class="pane-note-plain">{{ currentNav.filter === 'archived' ? t('No archived chats') : t('No chats yet') }}</span>
                             <!-- An archive with no backup yet: the first chat appears only
                                  after the backup service signs in to Telegram (#1009). -->
-                            <template v-if="currentNav.filter !== 'archived' && sidebarStatus.kind === 'never'">
+                            <template v-if="currentNav.filter !== 'archived' && sidebarStatus.kind === 'never' && (!authRequired || userRole === 'master')">
                                 <span class="pane-note-plain">{{ t('Sign in to Telegram on the backup service to start the first backup.') }}</span>
                                 <a :href="FIRST_BACKUP_DOCS_URL" target="_blank" rel="noopener noreferrer" class="text-tg-accent-soft underline">{{ t('First backup guide') }}</a>
                             </template>
@@ -15992,7 +15995,9 @@
                         return
                     }
                     if (!transcriptionState.value.configured) {
-                        transcriptNudgeForced.value = true
+                        // Only the owner can set a server.
+                        if (userRole.value === 'master') transcriptNudgeForced.value = true
+                        else showToast(t('Transcription is not set up on this archive.'))
                         return
                     }
                     const chatRef = selectedChat.value?.ref
@@ -16042,7 +16047,7 @@
                 }
                 const transcriptNudgeVisible = computed(() => {
                     const state = transcriptionState.value
-                    if (!state.enabled || state.configured) return false
+                    if (!state.enabled || state.configured || userRole.value !== 'master') return false
                     if (transcriptNudgeForced.value) return true
                     if (transcriptNudgeDismissed.value) return false
                     return messages.value.some(m => m.media?.type === 'voice')
@@ -16835,6 +16840,11 @@
                         if (!res.ok) {
                             if (res.status === 401) {
                                 loginError.value = t(loginMode.value === 'token' ? 'Invalid or expired token' : 'Invalid username or password')
+                                return
+                            }
+                            // The server answers 400 to an empty field.
+                            if (res.status === 400) {
+                                loginError.value = t(loginMode.value === 'token' ? 'Enter the share token.' : 'Enter your username and password.')
                                 return
                             }
                             if (res.status === 429) {
