@@ -1575,7 +1575,9 @@ for (const [name, start] of Object.entries(JUMPS)) {
                         for name, done in control.items():
                             chat = "forum" if "forum" in name else "target"
                             self.assertEqual([done["chat"], done["outlined"], done["toasts"]], [chat, True, []], name)
-                            self.assertEqual(done["held"], "link" in name and "t.me" not in name, name)
+                            # A shared link and a search hit hold their target while pictures load.
+                            holds = name == "sidebar search step" or ("link" in name and "t.me" not in name)
+                            self.assertEqual(done["held"], holds, name)
                     elif mode == "window fails":
                         # Left alone, a failed window says so: the guard saw a toast it could stop.
                         for name, done in control.items():

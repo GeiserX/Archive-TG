@@ -12922,7 +12922,7 @@
                     const jump = ticket || startViewJump()
                     const current = () => jump.current() && searchQuery.value.trim() === query &&
                         (!externalGuard || externalGuard())
-                    const opened = await openNotificationTarget(row.chat.ref, row.id, { jump, guard: current })
+                    const opened = await openNotificationTarget(row.chat.ref, row.id, { jump, guard: current, hold: true })
                     if (!opened || !query || !current()) return
                     if (selectedChat.value?.ref !== row.chat.ref) return
                     // A hit found only in a voice transcript opens that bubble so its
@@ -22333,9 +22333,9 @@
                             el = findMessageElement(msgId) || el
                         }
                         markJumpTarget(msgId)
-                        // A shared link (hold) lands at once, with no smooth scroll, and
-                        // holds its target centered while the page settles. Other jumps
-                        // keep their smooth scroll.
+                        // A shared link or a sidebar search hit (hold) lands at once, with
+                        // no smooth scroll, and holds its target centered while the page
+                        // settles. Other jumps keep their smooth scroll.
                         if (hold) {
                             holdJumpTarget(msgId)
                             return true
