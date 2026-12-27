@@ -80,7 +80,7 @@ async fn global_wire_format_prefixes_folding_and_stable_paging() {
             "has_more":true,"results":[{
                 "id":7,"date":"2026-01-02T12:00:00.123000","text":"Red Lantern #news",
                 "sender_name":"Example","sender_account_id":2,"is_deleted":true,
-                "topic_title":"General","matched_in":"message",
+                "topic_id":1,"topic_title":"General","matched_in":"message",
                 "chat":{"ref":"first","title":"Room","first_name":null,"last_name":null,
                 "username":null,"type":"group","is_forum":true,"account_deleted_at":null,"avatar_url":null,
                 "account_id":1}
@@ -134,6 +134,51 @@ async fn every_hit_names_the_account_of_its_chat() {
         seen.dedup();
         assert_eq!(seen, expected);
     }
+}
+
+// #1117: a hit names its topic by id, because two topics can share a title.
+// The id is the one `topic_id` of the message list filters by.
+#[tokio::test]
+async fn hits_carry_the_topic_id_that_lists_them() {
+    let db = archive().await;
+    sqlx::raw_sql(
+        "INSERT INTO forum_topics (account_id,chat_id,id,title) VALUES (1,-5,3,'Same'),(1,-5,6,'Same');
+        INSERT INTO messages (account_id,chat_id,id,date,text,reply_to_top_id,is_outgoing,is_pinned) VALUES
+        (1,-5,20,'2026-02-01 12:00:00','compass',NULL,0,0),
+        (1,-5,21,'2026-02-02 12:00:00','compass',3,0,0),
+        (1,-5,22,'2026-02-03 12:00:00','compass',6,0,0),
+        (1,-5,23,'2026-02-04 12:00:00','compass',9,0,0),
+        (1,8,24,'2026-02-05 12:00:00','compass',NULL,0,0);",
+    )
+    .execute(pool(&db))
+    .await
+    .unwrap();
+    let app = viewer(&db, all(), false);
+    let page = request(&app, "/api/search/messages?q=compass", 200).await;
+    let topics: Vec<_> = page["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| {
+            json!([
+                hit["id"],
+                hit.get("topic_id").expect("topic_id"),
+                hit["topic_title"]
+            ])
+        })
+        .collect();
+    // A private chat, a topic the archive has no row for, two topics with one
+    // title, and General for a message without a topic.
+    assert_eq!(
+        json!(topics),
+        json!([
+            [24, null, null],
+            [23, null, null],
+            [22, 6, "Same"],
+            [21, 3, "Same"],
+            [20, 1, "General"]
+        ])
+    );
 }
 
 #[tokio::test]

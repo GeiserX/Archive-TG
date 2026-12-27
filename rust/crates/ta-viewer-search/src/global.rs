@@ -316,7 +316,7 @@ impl Search {
             LIMIT $5 OFFSET $6
         )
         SELECT m.id, m.date, m.text, m.sender_name, s.id AS sender_account_id,
-               m.is_deleted, f.title AS topic_title, p.via, m.chat_id,
+               m.is_deleted, f.id AS topic_id, f.title AS topic_title, p.via, m.chat_id,
                c.ref AS chat_ref, c.title, c.first_name, c.last_name, c.username, c.type AS kind,
                c.is_forum, c.account_deleted_at, ({removed}) AS removed,
                c.account_id AS chat_account_id
@@ -383,6 +383,7 @@ struct Hit {
     sender_name: Option<String>,
     sender_account_id: Option<i32>,
     is_deleted: i32,
+    topic_id: Option<i64>,
     topic_title: Option<String>,
     via: i32,
     chat_id: i64,
@@ -410,7 +411,9 @@ impl Hit {
         json!({
             "id": self.id, "date": date(self.date), "text": self.text, "sender_name": self.sender_name,
             "sender_account_id": self.sender_account_id, "is_deleted": self.is_deleted != 0,
-            "topic_title": self.topic_title, "matched_in": if self.via == 0 { "message" } else { "transcript" },
+            // Both come from the same topic row, so they are null together.
+            "topic_id": self.topic_id, "topic_title": self.topic_title,
+            "matched_in": if self.via == 0 { "message" } else { "transcript" },
             "chat": {
                 "ref": self.chat_ref, "title": self.title, "first_name": self.first_name,
                 "last_name": self.last_name, "username": self.username, "type": self.kind,
@@ -641,7 +644,72 @@ mod tests {
                 assert!(keys.iter().all(|k| k.0 == -5));
             }
         }
+        hits_name_their_topic(&db, pool).await;
         chat_grants_keep_every_answer(&url, &db, pool).await;
+    }
+
+    // #1117: the id that opens the topic, on PostgreSQL. The SQLite test is
+    // `hits_carry_the_topic_id_that_lists_them`.
+    async fn hits_name_their_topic(db: &Database, pool: &sqlx::PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO chats (account_id,id,ref,type,title,last_synced_message_id,is_forum) VALUES
+            (1,-70,'forum','supergroup','Forum',0,1),(1,-71,'plain','group','Plain',0,0);
+            INSERT INTO forum_topics (account_id,chat_id,id,title) VALUES
+            (1,-70,1,'General'),(1,-70,5000000000,'Same'),(1,-70,6,'Same');
+            INSERT INTO messages (account_id,chat_id,id,date,text,reply_to_top_id,is_outgoing,is_pinned,is_deleted) VALUES
+            (1,-70,1,'2026-01-01','compass',NULL,0,0,0),
+            (1,-70,2,'2026-01-02','compass',5000000000,0,0,0),
+            (1,-70,3,'2026-01-03','compass',6,0,0,0),
+            (1,-70,4,'2026-01-04','compass',9,0,0,0),
+            (1,-71,1,'2026-01-05','compass',NULL,0,0,0);",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        for scope in [
+            ChatScope::from_columns([], None, None, false),
+            ChatScope::from_columns([], None, Some(r#"["forum","plain"]"#), false),
+        ] {
+            let query = Search {
+                pg: true,
+                term: "compass".into(),
+                grants: Grants::from(&scope),
+                chats: Chats::granted(db, &scope, "compass", true).await.unwrap(),
+                transcripts: true,
+                history: true,
+            };
+            let page = Page {
+                limit: 20,
+                offset: 0,
+            };
+            for dense in [true, false] {
+                let hits = query.rows(db, &page, dense).await.unwrap();
+                let topics: Vec<_> = hits
+                    .into_iter()
+                    .map(|hit| hit.json(&HashSet::new()))
+                    .map(|hit| json!([hit["id"], hit["topic_id"], hit["topic_title"]]))
+                    .collect();
+                assert_eq!(
+                    json!(topics),
+                    json!([
+                        [1, null, null],
+                        [4, null, null],
+                        [3, 6, "Same"],
+                        [2, 5_000_000_000_i64, "Same"],
+                        [1, 1, "General"]
+                    ])
+                );
+            }
+        }
+        // The rest of the test counts the archive without these chats.
+        sqlx::raw_sql(
+            "DELETE FROM messages WHERE chat_id IN (-70,-71);
+            DELETE FROM forum_topics WHERE chat_id=-70;
+            DELETE FROM chats WHERE id IN (-70,-71);",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     // Starting from the granted chats must not change a hit, a total or the
