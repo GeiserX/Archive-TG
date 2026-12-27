@@ -182,7 +182,9 @@ expect_exit 2 run "$BACKUP" telegram-archive viewer config check
 notice=$(expect_exit 2 run "$BACKUP" --env-file absent viewer 2>&1)
 [[ $notice == 'This image runs the backup.'* ]]
 for command in schedule "telegram-archive schedule" "backup --help" "telegram-archive sh" \
-        telegram-archive-viewer "telegram-archive uvicorn src.web.main:app"; do
+        telegram-archive-viewer "telegram-archive uvicorn src.web.main:app" \
+        "--env-file /data/absent.env backup" "archive-tg --env-file=/data/absent.env backup --help" \
+        "--env-file /data/absent.env uvicorn src.web.main:app" "--env-file /data/absent.env sh"; do
     # shellcheck disable=SC2086 # Split each command into its arguments.
     notice=$(expect_exit 2 run "$VIEWER" $command 2>&1)
     [[ $notice == 'Unsupported viewer command.'* ]]
@@ -359,6 +361,40 @@ for prefix in "" archive-tg telegram-archive; do
         done
     }
 done
+# The option for a settings file can stand before every viewer command.
+run --entrypoint sh "$BACKUP" -ec 'printf "ALLOW_ANONYMOUS_VIEWER=true\nVIEWER_TIMEZONE=Asia/Tokyo\n" > /data/viewer.env'
+for prefix in "" archive-tg; do
+    for option in "--env-file /data/viewer.env" "--env-file=/data/viewer.env"; do
+        for command in "viewer config" config; do
+            # shellcheck disable=SC2086 # Split each command into its arguments.
+            {
+                run "$VIEWER" $prefix $option $command check
+                report=$(run "$VIEWER" $prefix $option $command show)
+                grep -Eq '^VIEWER_TIMEZONE[[:space:]]+Asia/Tokyo[[:space:]]+--env-file$' <<<"$report"
+            }
+        done
+        # shellcheck disable=SC2086
+        for command in "" viewer; do
+            # Its database goes away with it: a check below wants none on the volume.
+            started=$(docker run -d --network none -v "$data:/data" --tmpfs /data/backups:mode=1777 \
+                "$VIEWER" $prefix $option $command)
+            state=$(wait_health "$started")
+            docker rm -fv "$started" >/dev/null
+            [[ $state == healthy ]]
+        done
+    done
+    for command in --help -h "--env-file /data/viewer.env --help" "viewer --help"; do
+        # shellcheck disable=SC2086
+        [[ $(run "$VIEWER" $prefix $command) == 'Usage: archive-tg viewer '* ]]
+    done
+    for option in --env-file "--env-file= viewer" "--env-file= --version" "--env-file /data/viewer.env --env-file /data/viewer.env viewer"; do
+        # shellcheck disable=SC2086
+        notice=$(expect_exit 2 run "$VIEWER" $prefix $option 2>&1)
+        [[ $notice == 'Use --env-file PATH once before the command.' ]]
+    done
+    # shellcheck disable=SC2086
+    [[ $(run "$VIEWER" $prefix --env-file /data/viewer.env --version) == 'Archive-TG '* ]]
+done
 # The module self-check reads the environment and reports only phone presence.
 report=$(run "${telegram[@]}" "$BACKUP" python -m telegram_archive.config 2>&1)
 [[ $report == *'Configuration test successful'* && $report == *'Phone configured: True'* ]]
@@ -513,7 +549,9 @@ else:
         WHERE v.text IS NOT NULL ORDER BY v.id LIMIT 1""")[0]
     assert any(v["text"] == text for v in api(f"chats/{key}/messages/{ident}/versions"))
     assert get(f"/media/{ref}/{mid}_photo") == path.read_bytes()
-    assert b"<title>Archive-TG</title>" in get("/")
+    # 9.x has the old name, so this also proves which image answered.
+    title = b"<title>Telegram Archive</title>" if mode == "rollback" else b"<title>Archive-TG</title>"
+    assert title in get("/")
     assert get("/sw.js") and json.loads(get("/static/manifest.json"))["name"]
     assert json.loads(get("/static/i18n/en.json"))
 PY
@@ -735,7 +773,7 @@ if [[ ${1:-} == --rollback ]]; then
         compare_inventory "$2"
         run "$BACKUP-rollback" python -m telegram_archive stats | grep -E '^Total messages: +409$'
         compare_inventory "$2"
-        check_viewer "$VIEWER-rollback" normal
+        check_viewer "$VIEWER-rollback" rollback
         compare_inventory "$2"
     }
 

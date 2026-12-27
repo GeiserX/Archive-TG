@@ -16,12 +16,13 @@ function destination(path) {
 
 for (const [from, to] of [
   ["/Telegram-Archive/", "/Archive-TG/"],
-  ["/telegram-archive-mcp/", "/archive-tg-mcp/"],
+  ["/telegram-archive-mcp/", "/Archive-TG-MCP/"],
+  ["/archive-tg-mcp/", "/Archive-TG-MCP/"],
 ]) {
   for (const suffix of ["", "guide/a%20page/?q=a%2Fb#part-2"]) {
     assert.equal(destination(from + suffix), origin + to + suffix);
   }
 }
-for (const path of ["/", "/Personal-Genome-Pipeline/docs/", "/Telegram-Archive-other/", "/missing"]) {
+for (const path of ["/", "/Personal-Genome-Pipeline/docs/", "/Telegram-Archive-other/", "/Archive-TG-MCP/usage/", "/missing"]) {
   assert.equal(destination(path), undefined);
 }

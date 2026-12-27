@@ -1,7 +1,7 @@
 # Docker images
 
 One Dockerfile builds `drumsergio/telegram-archive` and
-`drumsergio/telegram-archive-viewer`. Releases publish both as `10.0.0`.
+`drumsergio/telegram-archive-viewer`. Releases publish both as `10.0.1`.
 To move a 9.x archive, follow [Upgrading to 10.0](../../docs/operations/upgrading.md#upgrading-to-100).
 [REHEARSAL.md](REHEARSAL.md) is the synthetic test recipe for that move.
 
@@ -114,7 +114,7 @@ Use **Rust candidate images** in GitHub Actions with a version such as
 number and no leading zeroes. Choose a fresh number for each publication.
 The workflow sets the version in its temporary checkout. For example,
 both images tagged `v10.0.0-rc.1` must print `Archive-TG 10.0.0-rc.1`
-when started with `--version`. The shipped Python version stays unchanged.
+when started with `--version`. The version in the repository stays unchanged.
 Do not create a Git tag. Version tags trigger the release workflows.
 
 Leave **publish** unchecked for validation. The workflow runs locked workspace

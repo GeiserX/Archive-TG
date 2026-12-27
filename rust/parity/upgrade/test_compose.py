@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-VERSION = "10.0.0"
+VERSION = "10.0.1"
 
 # Names that belong to the Telegram login: credentials, sessions, proxy and
 # every per-account setting. They live in telegram.env and never reach the viewer.
@@ -412,7 +412,7 @@ class IgnoreFilesTest(unittest.TestCase):
         for path in (
             "rust/Cargo.toml",
             "rust/crates/ta-config/src/lib.rs",
-            "telegram_archive/web/static/app.js",
+            "web/static/app.js",
         ):
             self.assertFalse(ignored(root, path), path)
 

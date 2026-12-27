@@ -1,1 +1,1 @@
-- **The login time no longer tells which viewer names exist.** A wrong password for an unknown or disabled viewer name was refused in about 2 ms, but one for a real name took about 90 ms, so anyone who could reach the login page could tell which names exist. The viewer now does the same work before it refuses any name. (#918)
+- **Failed viewer logins now run the same password check for every name.** Unknown, disabled and single sign-on accounts used to get a faster refusal, which could reveal which names had passwords. (#918)

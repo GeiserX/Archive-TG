@@ -16,8 +16,8 @@ docker run --rm --network none ta-backup:local --help
 
 | Service | Image | Default command |
 | --- | --- | --- |
-| `telegram-backup` | `drumsergio/telegram-archive:10.0.0` | `archive-tg schedule` |
-| `telegram-viewer` | `drumsergio/telegram-archive-viewer:10.0.0` | `archive-tg viewer` |
+| `telegram-backup` | `drumsergio/telegram-archive:10.0.1` | `archive-tg schedule` |
+| `telegram-viewer` | `drumsergio/telegram-archive-viewer:10.0.1` | `archive-tg viewer` |
 
 The images run as UID 1000. The backup checks its heartbeat, and the viewer checks the response from `/api/health`. A healthy process can still be pointed at the wrong archive, so check the accounts and chat counts after setup.
 
@@ -51,7 +51,7 @@ Download the Compose file and examples from the matching release into an empty d
 
 ```bash
 umask 077
-release=https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.0
+release=https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.1
 curl -fsSLO "$release/docker-compose.yml"
 curl -fsSL "$release/.env.example" -o .env
 curl -fsSL "$release/telegram.env.example" -o telegram.env
@@ -77,7 +77,7 @@ docker compose run --rm --no-deps telegram-backup config check
 docker compose run --rm --no-deps telegram-viewer config check
 ```
 
-Resolve errors before continuing. The viewer cannot check the database location against the backup until the first run.
+Resolve errors before continuing. The viewer check compares its database settings with those of the last backup, so it cannot confirm them before the first backup. With PostgreSQL it does not connect to the server, and it shows a notice when the settings match.
 
 ### 4. Log in to Telegram
 
@@ -162,7 +162,7 @@ The three commented-out services are:
 - An akou server for voice transcription. See [Voice transcription](../configuration/transcription.md).
 - A second viewer limited to a few chats with `DISPLAY_CHAT_IDS`. See [Logins, viewer accounts and share links](../viewer/access.md).
 
-Enabling PostgreSQL also means uncommenting the `volumes: postgres_data:` block at the end of the file.
+Enabling PostgreSQL also means uncommenting the `volumes: postgres_data:` block at the end of the file. Leave the `secrets:` lines in both services commented, unless you also uncomment the `secrets:` block at the end. Without that block, Compose refuses the file.
 
 ??? example "The stock docker-compose.yml"
 
@@ -188,13 +188,13 @@ Create private, role-specific environment files using the examples. Include the 
 ```bash
 docker network create telegram-archive
 docker run --rm --env-file .env --env-file telegram.env -v "$PWD/data:/data" \
-  drumsergio/telegram-archive:10.0.0 migrate
+  drumsergio/telegram-archive:10.0.1 migrate
 docker run -d --name telegram-viewer --network telegram-archive \
   --env-file viewer.env -v "$PWD/data/backups:/data/backups" -p 127.0.0.1:8000:8000 \
-  drumsergio/telegram-archive-viewer:10.0.0
+  drumsergio/telegram-archive-viewer:10.0.1
 docker run -d --name telegram-backup --network telegram-archive \
   --env-file .env --env-file telegram.env -v "$PWD/data:/data" \
-  -e VIEWER_HOST=telegram-viewer -e VIEWER_PORT=8000 drumsergio/telegram-archive:10.0.0
+  -e VIEWER_HOST=telegram-viewer -e VIEWER_PORT=8000 drumsergio/telegram-archive:10.0.1
 ```
 
 For a new installation, complete [Telegram login](telegram-login.md) before starting the scheduler. Docker’s `--env-file` passes quote marks through literally. Use plain values without inline comments.
@@ -214,7 +214,7 @@ To remove the archive data, configuration files and downloaded images as well:
 ```bash
 sudo rm -rf data
 rm -f .env telegram.env
-docker image rm drumsergio/telegram-archive:10.0.0 drumsergio/telegram-archive-viewer:10.0.0
+docker image rm drumsergio/telegram-archive:10.0.1 drumsergio/telegram-archive-viewer:10.0.1
 ```
 
 `sudo` is needed on Linux because `./data` is owned by UID 1000 (the Colima setup in step 3 does not need `sudo`). `.env` and `telegram.env` hold the viewer password and Telegram API settings, so remove them if you are retiring the host.
