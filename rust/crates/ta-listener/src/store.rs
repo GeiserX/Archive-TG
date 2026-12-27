@@ -37,6 +37,9 @@ pub(super) enum Outcome {
     Held,
 }
 
+/// A listener writes a sign of life every 30 seconds.
+const AWAY: chrono::TimeDelta = chrono::TimeDelta::minutes(2);
+
 /// What the database refused, and its code.
 pub(super) type Lost = (&'static str, String);
 
@@ -1511,6 +1514,44 @@ impl Place<'_> {
 impl Listener<'_> {
     fn reaction_prefix(&self) -> String {
         ta_backup::listener_reaction_prefix(self.account_id())
+    }
+
+    /// Telegram does not repeat the reactions that came while this listener was
+    /// away. Leave the time of its last sign of life for the next backup, which
+    /// reads the reactions of the recent messages once. An earlier absence that
+    /// no backup has seen yet stays. The first start of all misses nothing.
+    pub(super) async fn note_away(&self, now: DateTime<Utc>) -> Result<()> {
+        if !self.config.base.listener.listen_reactions {
+            return Ok(());
+        }
+        let account = self.account_id();
+        let beat: Option<(Option<String>,)> = read!(
+            self.db,
+            fetch_optional,
+            "SELECT value FROM metadata WHERE key=$1",
+            key("listener_heartbeat", account)
+        );
+        let Some(beat) = beat.and_then(|(value,)| value) else {
+            return Ok(());
+        };
+        let since = match DateTime::parse_from_rfc3339(&beat) {
+            // One beat is late, or this process opens its listener again.
+            Ok(at) if now.signed_duration_since(at) < AWAY => return Ok(()),
+            Ok(at) => at.with_timezone(&Utc),
+            // 9.x wrote its local time without a zone. This is another process.
+            Err(_) => match Time::parse_from_str(&beat, "%FT%T%.f") {
+                Ok(at) => at.and_utc().min(now),
+                Err(_) => return Ok(()),
+            },
+        };
+        let mut tx = self.writer().await?;
+        write!(
+            &mut tx,
+            "INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING",
+            ta_backup::listener_away_key(account),
+            since.to_rfc3339()
+        );
+        Ok(tx.commit().await?)
     }
 
     pub(super) async fn journal_reactions(&self, incoming: &crate::Pending) -> Result<()> {

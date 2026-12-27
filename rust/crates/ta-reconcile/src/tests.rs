@@ -12,6 +12,7 @@ use ta_telegram::{
 };
 
 mod access;
+mod away;
 mod edits;
 mod parts;
 #[cfg(unix)]

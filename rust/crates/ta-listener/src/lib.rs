@@ -248,6 +248,7 @@ impl<'a> Listener<'a> {
             blocked: IndexMap::new(),
         };
         this.reload_scope().await?;
+        this.note_away(ta_clock::now()).await?;
         Ok(this)
     }
     pub fn account_id(&self) -> i32 {

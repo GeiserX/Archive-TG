@@ -62,6 +62,7 @@ fn new(message: t::Message) -> e::Update {
     .into()
 }
 
+mod away;
 mod parts;
 mod reactions;
 mod usernames;

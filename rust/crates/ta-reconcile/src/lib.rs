@@ -55,9 +55,6 @@ pub async fn sweep(
             "Error completing texts that arrived in part: {e}."
         );
     }
-    if !cfg.sync_deletions_edits && cfg.listener.reaction_resweep_days <= 0. {
-        return Ok(report);
-    }
     // As in 9.x, a check that cannot run costs the backup none of its later
     // steps. A lost database ends it at the statistics.
     if let Err(e) = check(&db, client, cfg, &report).await {
@@ -91,6 +88,12 @@ async fn finish_parts(
 
 async fn check(db: &Database, client: &Account, cfg: &Config, report: &Report) -> Result<()> {
     let store = Store::new(db, report.account_id, client.me().id()).await?;
+    if !cfg.sync_deletions_edits
+        && cfg.listener.reaction_resweep_days <= 0.
+        && cycle::away(&store, &cfg.listener).await?.is_none()
+    {
+        return Ok(());
+    }
     let source = client.backup();
     let eligible = report.completed.clone();
     let skipped = report.dialogs.saturating_sub(eligible.len());
@@ -222,7 +225,7 @@ async fn run(
                     None => changes.failed_batches += 1,
                 }
             }
-            if cfg.listener.reaction_resweep_days > 0. {
+            if cycle.active() {
                 cycle.refresh(store, source, peer, &mut changes).await?;
             }
             if cfg.sync_deletions_edits_older_budget() > 0 {

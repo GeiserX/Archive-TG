@@ -117,6 +117,18 @@ impl<'a> Store<'a> {
         tx.commit().await
     }
 
+    /// Remove `key` if it still holds `value`.
+    pub async fn forget(&self, key: &str, value: &str) -> Result<()> {
+        let mut tx = self.writer().await?;
+        run!(
+            &mut tx,
+            "DELETE FROM metadata WHERE key=$1 AND value=$2",
+            key,
+            value
+        );
+        tx.commit().await
+    }
+
     pub async fn ids(
         &self,
         chat: i64,

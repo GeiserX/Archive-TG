@@ -49,8 +49,40 @@ fn unread(reason: impl std::fmt::Display) {
     );
 }
 
+/// The most days that one check after an absence looks back.
+const LONGEST: i64 = 7;
+
+fn time(away: &str) -> Option<Time> {
+    let at = chrono::DateTime::parse_from_rfc3339(away).ok()?;
+    Some(at.naive_utc())
+}
+
+/// Since when the listener was away, if no run has checked that yet.
+pub(crate) async fn away(store: &Store<'_>, cfg: &ListenerConfig) -> Result<Option<String>> {
+    if !cfg.listen_reactions {
+        return Ok(None);
+    }
+    store
+        .meta(&ta_backup::listener_away_key(store.account))
+        .await
+}
+
+/// From one day before the absence, in whole days: a run that a FloodWait cut
+/// short must find its own cycle again.
+fn days(cfg: &ListenerConfig, away: Option<&str>) -> f64 {
+    let once = away.and_then(time).map_or(0, |since| {
+        ((now() - since).num_days() + 2).clamp(1, LONGEST)
+    });
+    cfg.reaction_resweep_days.max(once as f64)
+}
+
 pub(crate) struct Cycle<'a> {
     cfg: &'a ListenerConfig,
+    /// The days to look back in this run.
+    days: f64,
+    /// The mark of an absence of the listener, while it still waits.
+    away: Option<String>,
+    failed: bool,
     key: String,
     progress: Progress,
     next: Option<Instant>,
@@ -64,10 +96,20 @@ impl<'a> Cycle<'a> {
         if store.account != 1 {
             key.push_str(&format!("_account_{}", store.account));
         }
+        // `check` reads it before this and names a failure.
+        let away = away(store, cfg).await.unwrap_or_default();
+        let days = days(cfg, away.as_deref());
+        if days > cfg.reaction_resweep_days {
+            ta_say::say!(
+                Info,
+                "telegram_backup",
+                "The listener was away: checking once the reactions on messages of the last {days} day(s)"
+            );
+        }
         let mut progress = Progress::default();
-        if cfg.reaction_resweep_days > 0. {
+        if days > 0. {
             match store.meta(&key).await {
-                Ok(Some(s)) => match Progress::parse(&s, cfg.reaction_resweep_days) {
+                Ok(Some(s)) => match Progress::parse(&s, days) {
                     Ok(saved) => progress = saved.unwrap_or_default(),
                     Err(reason) => unread(reason),
                 },
@@ -77,12 +119,25 @@ impl<'a> Cycle<'a> {
         }
         Self {
             cfg,
+            days,
+            away,
+            failed: false,
             key,
             progress,
             next: None,
             until: None,
             floods: 0,
         }
+    }
+
+    pub fn active(&self) -> bool {
+        self.days > 0.
+    }
+
+    /// The absence is older than the window, so more tries find nothing of it.
+    fn expired(&self) -> bool {
+        let since = self.away.as_deref().and_then(time);
+        since.is_none_or(|since| now() - since > TimeDelta::days(LONGEST))
     }
 
     async fn pace(&mut self) {
@@ -112,7 +167,7 @@ impl<'a> Cycle<'a> {
         let ids = store
             .ids(
                 chat,
-                cutoff(self.cfg.reaction_resweep_days),
+                cutoff(self.days),
                 None,
                 None,
                 self.cfg.reaction_resweep_max_per_chat,
@@ -185,6 +240,7 @@ impl<'a> Cycle<'a> {
                 }
             }
         }
+        self.failed |= failed.is_some();
         // As in 9.x (telegram_backup.py:4225-4236), only a chat whose batches all
         // landed counts as covered, so a deferred cycle comes back to the others.
         if failed.is_none() {
@@ -212,13 +268,23 @@ impl<'a> Cycle<'a> {
     }
 
     pub async fn finish(self, store: &Store<'_>, deferred: usize) {
-        if self.cfg.reaction_resweep_days <= 0. {
+        if self.days <= 0. {
             return;
         }
-        let data = if deferred == 0 {
+        // Without the regular re-sweep, no later run would read a failed chat.
+        let again = self.failed && self.cfg.reaction_resweep_days <= 0.;
+        let left = deferred > 0 || (again && !self.expired());
+        if let Some(away) = self.away.as_ref().filter(|_| !left)
+            && let Err(e) = store
+                .forget(&ta_backup::listener_away_key(store.account), away)
+                .await
+        {
+            unread(e);
+        }
+        let data = if !left {
             json!({})
         } else {
-            json!({"days":self.cfg.reaction_resweep_days,"saved_at":now().format("%FT%T%.6f").to_string(),
+            json!({"days":self.days,"saved_at":now().format("%FT%T%.6f").to_string(),
                    "done":self.progress.done,"partial":self.progress.partial})
         };
         if let Err(e) = store.save_meta(&self.key, data.to_string()).await {

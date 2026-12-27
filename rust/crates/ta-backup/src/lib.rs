@@ -32,6 +32,15 @@ pub fn listener_reaction_prefix(account: i32) -> String {
     format!("listener:reaction:{account}:")
 }
 
+/// The metadata key that holds when an account's listener went away, until a
+/// backup has read the reactions of the recent messages.
+pub fn listener_away_key(account: i32) -> String {
+    match account {
+        1 => "listener_away_since".to_owned(),
+        _ => format!("listener_away_since_account_{account}"),
+    }
+}
+
 /// A message whose rich text arrived in part has a row under this prefix,
 /// followed by `{chat}:{message}`. Its value is the time of the last try.
 pub fn rich_part_prefix(account: i32) -> String {

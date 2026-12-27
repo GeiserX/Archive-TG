@@ -19,7 +19,7 @@ fn rich(id: i32, text: &str, part: bool) -> t::Message {
     m
 }
 
-async fn execute(db: &Database, sql: String) {
+pub(super) async fn execute(db: &Database, sql: String) {
     let sql = sqlx::AssertSqlSafe(sql);
     match db {
         Database::Sqlite(p) => sqlx::raw_sql(sql).execute(p).await.map(drop),
@@ -28,7 +28,7 @@ async fn execute(db: &Database, sql: String) {
     .unwrap();
 }
 
-async fn list(db: &Database, sql: &'static str) -> Vec<String> {
+pub(super) async fn list(db: &Database, sql: &'static str) -> Vec<String> {
     match db {
         Database::Sqlite(p) => sqlx::query_scalar(sql).fetch_all(p).await,
         Database::Postgres(p) => sqlx::query_scalar(sql).fetch_all(p).await,
