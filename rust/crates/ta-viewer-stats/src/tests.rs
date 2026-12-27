@@ -626,7 +626,15 @@ async fn storage_counts_the_sqlite_file_as_it_is_when_closed() {
         shown.push(stats["total_size_mb"].as_f64().unwrap());
     }
     db.close().await;
-    assert!(!wal.exists());
+    // SQLite deletes the log when its last connection closes, so a log that
+    // stays means that one is still open. Windows can list a deleted file for a
+    // moment longer, while another program such as a virus scanner reads it.
+    let patience = std::time::Duration::from_secs(if cfg!(windows) { 10 } else { 0 });
+    let since = std::time::Instant::now();
+    while wal.exists() {
+        assert!(since.elapsed() < patience, "a connection is still open");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let closed = file.metadata().unwrap().len() as f64 / 1048576.0;
     // The figure itself is stored after the count.
     assert!(
