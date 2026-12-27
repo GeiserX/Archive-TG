@@ -511,6 +511,83 @@ async fn avatar_fallback_stays_within_the_accounts_own_photos() {
     }
 }
 
+/// The only file work of a media page is the lookup of the media folder. While
+/// that waits for the disk, the one worker goes on with other work.
+#[test]
+fn a_slow_media_folder_does_not_hold_up_other_requests() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = sqlite(SEED).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("media");
+        let router = router_with_options(
+            db,
+            Options {
+                media_root: root.clone(),
+                ..Options::default()
+            },
+        );
+        let app = client(&router, "viewer", false, r#"["room"]"#);
+        let (free, busy) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || busy.recv());
+        let page = get(&app, "/api/chats/room/media");
+        tokio::pin!(page);
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut page).await;
+        assert!(early.is_err(), "the worker read the folder itself");
+        free.send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+        assert!(!page.await.is_empty());
+        // The folder is looked up again on each request, so one that appears
+        // later is found.
+        request(&app, "/media/room/1_photo", &[], 404).await;
+        fixtures(&root);
+        request(&app, "/media/room/1_photo", &[], 200).await;
+    });
+}
+
+#[tokio::test]
+async fn a_recorded_avatar_is_served_without_its_history() {
+    let db = sqlite(
+        "INSERT INTO chats (account_id,id,ref,type,last_synced_message_id,avatar_photo_id)
+         VALUES (1,7,'room','private',0,4);
+        INSERT INTO messages (account_id,chat_id,id,sender_id,date,text,is_outgoing,is_pinned)
+         VALUES (1,7,1,7,'2024-01-02 12:00:00','hi',0,0);
+        ALTER TABLE avatar_history RENAME TO history_away;",
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("media");
+    let avatars = root.join("avatars/users");
+    fs::create_dir_all(&avatars).unwrap();
+    fs::write(avatars.join("7_4.jpg"), "recorded").unwrap();
+    let router = router_with_options(
+        db,
+        Options {
+            media_root: root,
+            ..Options::default()
+        },
+    );
+    let app = client(&router, "viewer", false, r#"["room"]"#);
+    let current = [
+        "/media/avatar/room",
+        "/media/avatar/room/1",
+        "/media/avatar/room?photo_id=4",
+    ];
+    for url in current {
+        assert_eq!(get(&app, url).await, "recorded");
+    }
+    // Another photo and the fallback still ask the history.
+    request(&app, "/media/avatar/room?photo_id=3", &[], 500).await;
+    fs::remove_file(avatars.join("7_4.jpg")).unwrap();
+    for (url, status) in current.into_iter().zip([500, 500, 404]) {
+        request(&app, url, &[], status).await;
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn open_commands_run_in_the_shell_with_quoted_values() {

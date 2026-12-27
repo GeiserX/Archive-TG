@@ -12117,7 +12117,7 @@
                     return (Number(b?.id) || 0) - (Number(a?.id) || 0)
                 }
 
-                const sortedLoadedMessages = () => [...messages.value].sort(compareMessagesDesc)
+                const sortedLoadedMessages = computed(() => [...messages.value].sort(compareMessagesDesc))
                 // Bumped by upsertMessages when an existing row's media changes in
                 // place: sortedMessages never reads media, so that merge is invisible
                 // to it — this counter is what lets the GIF watcher see a video that
@@ -12236,7 +12236,7 @@
                     loadingNewer.value = false
                     newerLoadError.value = ''
                     newestMessageId = null
-                    if (typeof newestMessageCursor !== 'undefined') newestMessageCursor = null
+                    newestMessageCursor = null
                     newerLoadRequestSeq++
                     resetCalendarAvailability()
                     // Every openChat/openTopic/search entry loads a tail-inclusive view through
@@ -17086,8 +17086,8 @@
                 // `land` places the view once the window is drawn. Without it the window is a
                 // jump, which scrolls to its message and outlines it.
                 const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) => {
-                    const messageDate = typeof jumpDateById !== 'undefined' ? (jumpDateById.get(messageId) || null) : null
-                    if (typeof jumpDateById !== 'undefined') jumpDateById.delete(messageId)
+                    const messageDate = jumpDateById.get(messageId) || null
+                    jumpDateById.delete(messageId)
                     if (!selectedChat.value) return false
                     // Same stale-response idiom as selectChat/selectTopic: bump chatVersion so
                     // in-flight polls/loads for the previous view discard themselves, and re-check
@@ -17148,10 +17148,7 @@
                         // resetMessagePagination, which clears the flag by design.
                         messageWindowIsContiguous.value = topicId == null && !searchFilters
                         newestMessageId = newestLoadedMessageId()
-                        if (typeof newestMessageCursor !== 'undefined') {
-                            newestMessageCursor = typeof newestLoadedMessage === 'function'
-                                ? messageCursor(newestLoadedMessage()) : null
-                        }
+                        newestMessageCursor = messageCursor(newestLoadedMessage())
                         hasMoreNewer.value = !afterFetchComplete || afterRows.length === windowLimit
                         // A short after-page proves the window already reaches the newest
                         // message — stay live. Otherwise (full page, or the after-fetch
@@ -17268,7 +17265,7 @@
                     // upsertMessages patch bindings without re-rendering the list.
                     // Contiguity here is whatever the producer that filled messages.value
                     // declared — false until one of them positively says otherwise.
-                    return { rows: sortedLoadedMessages(), contiguous: messageWindowIsContiguous.value }
+                    return { rows: sortedLoadedMessages.value, contiguous: messageWindowIsContiguous.value }
                 })
 
                 const sortedMessages = computed(() => messageView.value.rows)
@@ -17678,8 +17675,19 @@
                     return null
                 })
 
+                // Invalidate both loaders on departure, even if the same chat
+                // reopens before its next request starts.
+                let statsRequestSeq = 0
+                let pinsRequestSeq = 0
+                watch(() => selectedChat.value?.ref, () => {
+                    statsRequestSeq++
+                    pinsRequestSeq++
+                }, { flush: 'sync' })
+
                 // Load all pinned messages for a chat
                 const loadPinnedMessages = async (chatRef) => {
+                    const request = ++pinsRequestSeq
+                    const current = () => request === pinsRequestSeq && selectedChat.value?.ref === chatRef
                     try {
                         const res = await fetch(`/api/chats/${encodeURIComponent(chatRef)}/pinned`, {
                             credentials: 'include'
@@ -17690,16 +17698,16 @@
                             // outlived its chat would pin the previous chat's message
                             // over this one until the next switch — and a stale
                             // failure below would wipe this chat's banner instead.
-                            if (selectedChat.value?.ref !== chatRef) return
+                            if (!current()) return
                             pinnedMessages.value = Array.isArray(data) ? data : []
                             currentPinnedIndex.value = 0  // Start with newest
                         } else {
-                            if (selectedChat.value?.ref !== chatRef) return
+                            if (!current()) return
                             pinnedMessages.value = []
                         }
                     } catch (e) {
                         console.error('Failed to load pinned messages:', e)
-                        if (selectedChat.value?.ref !== chatRef) return
+                        if (!current()) return
                         pinnedMessages.value = []
                     }
                 }
@@ -17734,6 +17742,8 @@
                 }
 
                 const loadChatStats = async (chatRef) => {
+                    const request = ++statsRequestSeq
+                    const current = () => request === statsRequestSeq && selectedChat.value?.ref === chatRef
                     try {
                         const res = await fetch(`/api/chats/${encodeURIComponent(chatRef)}/stats`, {
                             credentials: 'include'
@@ -17743,15 +17753,15 @@
                             // Stats never auto-refresh, so a response that outlived its
                             // chat would show the previous chat's counts in this chat's
                             // header until the next switch.
-                            if (selectedChat.value?.ref !== chatRef) return
+                            if (!current()) return
                             chatStats.value = data
                             chatStatsFailed.value = false
-                        } else if (selectedChat.value?.ref === chatRef) {
+                        } else if (current()) {
                             chatStatsFailed.value = true
                         }
                     } catch (e) {
                         console.error('Failed to load chat stats:', e)
-                        if (selectedChat.value?.ref !== chatRef) return
+                        if (!current()) return
                         chatStats.value = null
                         chatStatsFailed.value = true
                     }
@@ -17804,6 +17814,7 @@
                         myVersion = await restoreChatPosition(view)
                         if (chatVersion !== myVersion) return
                         await loadChatStats(chat.ref)  // Load stats for this chat
+                        if (chatVersion !== myVersion) return
                         await loadPinnedMessages(chat.ref)  // Load pinned messages for this chat
                         await nextTick()
                         if (chatVersion !== myVersion) return
@@ -17910,7 +17921,7 @@
                         // window for all missing jump rows, scoped to the same topic.
                         // Its contents are only evidence of existence, never new arrivals.
                         const latestIds = new Set(latestMessages.map(messageIdKey).filter(Boolean))
-                        const jumped = sortedLoadedMessages().slice(0, 50).filter(m =>
+                        const jumped = sortedLoadedMessages.value.slice(0, 50).filter(m =>
                             explicitJumpRows.has(m) && !latestIds.has(messageIdKey(m)))
                         const vanished = new Set()
                         if (jumped.length) {
@@ -17955,7 +17966,7 @@
                         // Find deleted messages - ONLY check messages that overlap with our fetch
                         // We fetched the latest 50/20 from server. Compare with our newest messages.
                         // Sort our messages by date descending to get the newest ones
-                        const sortedByDate = sortedLoadedMessages()
+                        const sortedByDate = sortedLoadedMessages.value
                         // Get our newest messages (same count as server returned)
                         const ourNewestMessages = sortedByDate.slice(0, latestMessages.length)
 
@@ -18011,17 +18022,21 @@
 
                 // Retry the same page. Only a failed opening needs to restore the saved position.
                 const retryLoadMessages = async () => {
-                    const opening = messages.value.length === 0
+                    const opening = messagesLoadError.value === 'opening'
                     const view = viewTicket()
                     const myVersion = chatVersion
                     await loadMessages()
-                    if (opening && chatVersion === myVersion && chatPositionHeld && !messageFilterOn()) await restoreChatPosition(view)
+                    if (opening && !messagesLoadError.value && chatVersion === myVersion && chatPositionHeld && !messageFilterOn()) await restoreChatPosition(view)
                 }
 
                 const loadMessages = async () => {
                     if (loading.value || !hasMore.value || !selectedChat.value) return
 
                     const myVersion = chatVersion
+                    // A poll or live frame can fill the pane before Retry. Keep the
+                    // failed request's boundary independent of those arrivals.
+                    const opening = !messageFilterOn() &&
+                        (messagesLoadError.value === 'opening' || messages.value.length === 0)
                     // The page's error toast belongs to the view that asked for it.
                     const view = viewTicket()
                     loading.value = true
@@ -18038,7 +18053,7 @@
                         // Use cursor-based pagination (faster) instead of offset
                         // For initial load or search, don't use cursor
                         // For subsequent loads, use the last history-page boundary.
-                        if (messages.value.length > 0 && !messageFilterOn()) {
+                        if (!opening && !messageFilterOn()) {
                             const cursor = oldestMessageCursor || messageCursor(oldestMessageFrom(messages.value))
 
                             if (cursor?.date) {
@@ -18120,7 +18135,7 @@
                         messagesLoadError.value = false
                     } catch (e) {
                         console.error("Failed to load messages", e)
-                        if (chatVersion === myVersion) messagesLoadError.value = true
+                        if (chatVersion === myVersion) messagesLoadError.value = opening ? 'opening' : 'page'
                         // A newer load, a chat switch, a close or any other view change
                         // since the request silences the toast: it would name a view the
                         // reader left. The pane's own error state stays with its load.
@@ -18186,9 +18201,7 @@
                         if (newest) {
                             newestMessageId = newest.id
                             const newestRow = newMessages.find(msg => Number(msg?.id) === newest.id)
-                            if (typeof newestMessageCursor !== 'undefined') {
-                                newestMessageCursor = messageCursor(newestRow) || newestMessageCursor
-                            }
+                            newestMessageCursor = messageCursor(newestRow) || newestMessageCursor
                         }
 
                         if (newMessages.length < limit) {
@@ -18275,6 +18288,24 @@
                     loadNewerMessages()
                 }
 
+                const resetChatSearchResults = (options) => {
+                    chatSearchHits.value = []
+                    chatSearchHitsOffset = 0
+                    chatSearchTagTruncated.value = false
+                    chatSearchHitsError.value = false
+                    // Opening a tag result leaves paging alone until the chat opens.
+                    if (options.hasMore != null) {
+                        chatSearchHitsHasMore.value = options.hasMore
+                        chatSearchHitsLoading.value = false
+                        messageSearchIndex.value = 0
+                    }
+                    messageSearchTotal.value = 0
+                    messageSearchTotalCapped.value = false
+                    messageSearchCountError.value = false
+                    messageSearchTotalFromHits.value = false
+                    messageSearchTotalLoading.value = options.totalLoading
+                }
+
                 // The deleted/edited lists still replace the timeline, exactly as before.
                 // A plain text search does not: that is the Android chat mode, handled by
                 // startChatSearch below.
@@ -18289,25 +18320,12 @@
                     loading.value = false
                     messages.value = []
                     resetMessagePagination()
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = false
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: false, totalLoading: chatSearchPanelOn() })
                     chatSearchHitsSeq++
+                    messageSearchNavSeq++
                     chatSearchTag.value = null
                     chatSearchTagTab.value = 'chat'
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchNavSeq++
                     chatSearchListOpen.value = false
-                    // Only a filtered view has a total to wait for. Set before the
-                    // request so the bar says it is counting, never "No results".
-                    messageSearchTotalLoading.value = chatSearchPanelOn()
                     // Every row the filter shows matched this query: mark the words in each.
                     // Set before the load so the marks land as soon as the rows render, on
                     // this page and every page the scroll loads after it.
@@ -18438,18 +18456,7 @@
                     const seq = ++chatSearchHitsSeq
                     const wasTag = !!chatSearchTag.value
                     messageSearchNavSeq++
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchTotalLoading.value = true
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = true
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: true, totalLoading: true })
                     messageHighlight.value = null
                     const tag = chatSearchTagForQuery(query)
                     chatSearchTag.value = tag
@@ -18501,21 +18508,10 @@
                     chatSearchHitsSeq++
                     messageSearchNavSeq++
                     messageSearchCountSeq++
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = false
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: false, totalLoading: false })
                     chatSearchTag.value = null
                     chatSearchTagTab.value = 'chat'
                     chatSearchListOpen.value = false
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchTotalLoading.value = false
                 }
 
                 // A jump that ends a filter rebuilds the timeline under it, but the
@@ -18714,8 +18710,6 @@
                         // The hit is beyond the pages worth walking in one step: load
                         // its window and land instantly, without a visible sweep.
                         await loadMessagesAroundDate(hit.id, hit.date, current, true)
-                        if (!current()) return
-                        await scrollToMessage(hit.id, true)
                         return
                     }
                     await scrollToMessage(hit.id)
@@ -18780,6 +18774,10 @@
                     if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return
                     if (!chatSearchPanelOn()) chatSearchOpen.value = false
                 }
+                // A failed opening belongs to the view and session that requested it.
+                watch([isAuthenticated, selectedChat, selectedPaneTopic, messageSearchQuery, deletedOnly, editedOnly], () => {
+                    if (messagesLoadError.value === 'opening') messagesLoadError.value = false
+                })
                 // Another chat or another topic opens with its header, not the last
                 // one's search: both reset the query, and this resets the rest (a
                 // hashtag's scope tabs, the hits, the counter).
@@ -18830,18 +18828,7 @@
                     messageHighlight.value = null
                     messageSearchNavSeq++
                     const seq = ++chatSearchHitsSeq
-                    messageSearchIndex.value = 0
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
-                    messageSearchTotalLoading.value = true
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    chatSearchHitsHasMore.value = true
-                    chatSearchHitsLoading.value = false
-                    chatSearchHitsError.value = false
+                    resetChatSearchResults({ hasMore: true, totalLoading: true })
                     await loadChatSearchHitsPage(seq)
                 }
                 const toggleChatSearchList = async () => {
@@ -18882,16 +18869,8 @@
                     messageSearchQuery.value = ''
                     chatSearchTag.value = null
                     chatSearchTagTab.value = 'chat'
-                    chatSearchHits.value = []
-                    chatSearchHitsOffset = 0
-                    chatSearchTagTruncated.value = false
-                    messageSearchTotal.value = 0
-                    messageSearchTotalCapped.value = false
-                    messageSearchTotalLoading.value = false
-                    messageSearchCountError.value = false
-                    messageSearchTotalFromHits.value = false
+                    resetChatSearchResults({ totalLoading: false })
                     messageHighlight.value = null
-                    chatSearchHitsError.value = false
                     const opened = await openNotificationTarget(row.chat_ref, row.id, { jump })
                     if (opened && jump.current() && query && selectedChat.value?.ref === row.chat_ref) {
                         messageHighlight.value = { query, messageId: row.id }
@@ -19057,7 +19036,7 @@
                     await nextTick()
                     if (chatVersion !== version) return null
                     // Nothing loaded: the position waits for a retry or the next opening.
-                    if (!messages.value.length || !view.current()) return version
+                    if (messagesLoadError.value === 'opening' || !messages.value.length || !view.current()) return version
                     const pos = readChatPosition(selectedChat.value.ref, activeTopicId())
                     // Where this code left the pane. Anywhere else, the reader moved it.
                     let top = 0
@@ -21858,7 +21837,7 @@
                 let lightboxTouchX = null
                 let lightboxTouchY = null
                 const lightboxTouchStart = (event) => {
-                    if (lightboxZoom.value > 1 || event.touches.length !== 1) {
+                    if (lightboxZoom.value > 1 || event.touches.length !== 1 || document.fullscreenElement) {
                         lightboxTouchX = null
                         return
                     }
@@ -21870,7 +21849,8 @@
                     const dx = event.changedTouches[0].clientX - lightboxTouchX
                     const dy = event.changedTouches[0].clientY - lightboxTouchY
                     lightboxTouchX = null
-                    if (lightboxVideo.value && !document.fullscreenElement && !event.target.closest('.lightbox-caption') &&
+                    if (document.fullscreenElement) return
+                    if (lightboxVideo.value && !event.target.closest('.lightbox-caption') &&
                         dy > 80 && dy > Math.abs(dx) * 1.5) return closeLightbox()
                     if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy)) return
                     if (dx < 0) lightboxNext()
@@ -21879,6 +21859,7 @@
 
                 const handleLightboxKeydown = (e) => {
                     if (!lightboxOpen.value) return
+                    if (document.fullscreenElement && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return
                     if (e.key === 'Escape') closeLightbox()
                     else if (e.key === 'ArrowLeft') lightboxPrev()
                     else if (e.key === 'ArrowRight') lightboxNext()

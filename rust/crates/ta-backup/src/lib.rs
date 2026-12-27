@@ -58,6 +58,18 @@ pub fn held_edit_prefix(account: i32) -> String {
     format!("held_edit:{account}:")
 }
 
+/// The metadata key that holds the last message of a chat's cleared history.
+/// Every later check of that chat must decide as the first one did.
+pub fn history_cleared_key(account: i32, chat: i64) -> String {
+    format!("history_cleared:{account}:{chat}")
+}
+
+/// The metadata key that says an account's older messages were searched for
+/// texts that arrived in part. Without it, the next check searches again.
+pub fn rich_part_scanned_key(account: i32) -> String {
+    format!("rich_part_scanned:{account}")
+}
+
 /// Execute inside the chat purge transaction, after deleting its messages.
 /// Bind [reaction_prefix], or [listener_reaction_prefix] or [held_edit_prefix]
 /// followed by `{chat}:`, as the sole parameter. Literal comparison avoids

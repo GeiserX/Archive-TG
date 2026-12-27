@@ -31,7 +31,7 @@ impl Store<'_> {
     /// archive recorded them.
     pub async fn parts(&self) -> Result<Vec<(i64, i64, String)>> {
         let prefix = ta_backup::rich_part_prefix(self.account);
-        let scanned = format!("rich_part_scanned:{}", self.account);
+        let scanned = ta_backup::rich_part_scanned_key(self.account);
         if self.meta(&scanned).await?.is_none() {
             // Read first: a scan inside a write would lock a SQLite archive.
             let found: Vec<(i64, i64)> = read!(

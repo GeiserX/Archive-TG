@@ -233,7 +233,11 @@ pub(super) async fn page(
     } else {
         None
     };
-    let root = (!user.no_download).then(|| app.resolved_root()).flatten();
+    let root = if user.no_download {
+        None
+    } else {
+        app.resolved_root().await
+    };
     let items: Vec<_> = rows
         .into_iter()
         .map(|row| {

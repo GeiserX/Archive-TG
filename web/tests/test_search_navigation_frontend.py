@@ -7,6 +7,7 @@ navigation functions under node with stubbed pages and check both the counter
 and the single scroll/open that belongs to the latest click.
 """
 
+import json
 import re
 
 import pytest
@@ -16,6 +17,7 @@ from test_frontend_audit_fixes import (
     _extract_const_arrow_function,
     _run_node,
     _search_predicates,
+    _window_cursors,
 )
 
 # The reader changes no view in these programs: every ticket stays current.
@@ -431,7 +433,7 @@ const waitForNewerIdle = async () => {};
 const contexts = [];
 const scrolls = [];
 const loadMessagesAroundDate = (id, date, ...rest) => loadMessagesAroundId(id, ...rest);
-const loadMessagesAroundId = async id => { contexts.push(id); };
+const loadMessagesAroundId = async (id, current, instant) => { contexts.push(id); await scrollToMessage(id, instant); };
 const scrollToMessage = async (id, instant) => { scrolls.push([id, instant]); };
 """
         + _nav_functions(html)
@@ -556,6 +558,8 @@ const chatSearchHitsError = ref(false);
 const loads = [];
 const loadChatSearchHitsPage = async seq => { loads.push(seq); };
 """
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "setChatSearchTagTab", asynchronous=True)
         + """
 (async () => {
@@ -709,6 +713,7 @@ const hasMoreNewer = ref(true);
 const loadingNewer = ref(false);
 const newerLoadError = ref('');
 let newestMessageId = 5;
+let newestMessageCursor = {id: 5};
 let newerLoadRequestSeq = 0;
 const resetCalendarAvailability = () => {};
 const viewingPinnedWindow = ref(true);
@@ -742,6 +747,7 @@ def test_scroll_to_latest_keeps_the_search_counter_and_its_marks() -> None:
 (async () => {
     await scrollToLatest();
     assert.equal(viewingPinnedWindow.value, false, 'the live tail was reloaded');
+    assert.equal(newestMessageCursor, null);
     assert.equal(messageSearchTotal.value, 160);
     assert.equal(messageSearchIndex.value, 155);
     assert.deepEqual(messageHighlight.value, { query: 'lantern', messageId: null });
@@ -787,6 +793,8 @@ const messageSearchTotalFromHits = ref(true);
 const messageSearchCountError = ref(true);
 const messageSearchTotalLoading = ref(true);
 """
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "resetChatSearchState", asynchronous=False)
         + """
 resetChatSearchState();
@@ -856,6 +864,8 @@ const goToSearchResult = async index => { jumps.push([index, messageSearchTotal.
         + _search_predicates(html)
         + "\nconst noteViewPick = () => {};\n"
         + _STILL_TICKET
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "startChatSearch", asynchronous=True)
         + """
 (async () => {
@@ -1242,6 +1252,8 @@ const goToSearchResult = async index => { jumps.push(index); };
         + _search_predicates(html)
         + "\nconst noteViewPick = () => {};\n"
         + _STILL_TICKET
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "startChatSearch", asynchronous=True)
         + """
 (async () => {
@@ -1723,6 +1735,8 @@ process.on('beforeExit', () => assert.ok(completed, 'assertions did not complete
         + _search_predicates(html)
         + "\nconst noteViewPick = () => {};\n"
         + _STILL_TICKET
+        + _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False)
+        + "\n"
         + _extract_const_arrow_function(html, "startChatSearch", asynchronous=True)
         + """
 (async () => {
@@ -1910,7 +1924,10 @@ def test_selected_chat_hit_reveals_its_transcript(already_loaded: bool) -> None:
             )
             + f"\nconst alreadyLoaded = {str(already_loaded).lower()};\n"
             + """
-const jumpDateById = new Map();
+"""
+            + _window_cursors(html)
+            + """
+const compareMessagesDesc = (a,b) => b.id - a.id;
 let chatVersion = 0;
 let viewEpoch = 0;
 const page = ref(0);
@@ -1939,7 +1956,7 @@ const fetch = async url => ({
 (async () => {
     if (alreadyLoaded) messages.value = [{ id: 15 }];
     await goToSearchResult(0);
-    assert.deepEqual(opened, alreadyLoaded ? [15] : [15, 15]);
+    assert.deepEqual(opened, [15]);
     assert.equal(messageHighlight.value.messageId, null, 'text marks still cover the timeline');
     assert.equal(transcriptSearchHit(messages.value[0]), true);
     assert.equal(transcriptSearchHit({ id: 27 }), false);
@@ -2102,6 +2119,7 @@ const goToSearchResult = async index => { searchJumps.push(index); };
             html,
             (
                 ("openNotificationTarget", True),
+                ("resetChatSearchResults", False),
                 ("openTagResultInChat", True),
                 ("startChatSearch", True),
                 ("searchMessages", True),
@@ -2264,7 +2282,7 @@ const change = {change!r};
     if (change === 'none') assert.deepEqual(TOASTS, ['Failed to load messages']);
     else assert.deepEqual(TOASTS, [], 'the toast named a view the reader left');
     // The pane's own error stays with the pane that failed.
-    assert.equal(messagesLoadError.value, change !== 'chat switch');
+    assert.equal(messagesLoadError.value, change === 'chat switch' ? false : 'opening');
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
     )
@@ -2345,3 +2363,55 @@ const toggleMessageVersions = async (msg) => {
 """
     )
     _run_node(script)
+
+
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        ("searchFilteredMessages()", [False, False, 0, True, None, "chat", 1, 1, 0]),
+        ("startChatSearch()", [True, False, 0, True, "#new", "chat", 1, 1, 0]),
+        ("resetChatSearchState()", [False, False, 0, False, None, "chat", 1, 1, 1]),
+        ("setChatSearchTagTab('all')", [True, False, 0, True, "#old", "all", 1, 1, 0]),
+        ("openTagResultInChat({chat_ref:'b', id:2})", [True, True, 3, False, None, "chat", 0, 0, 0]),
+    ],
+)
+def test_search_reset_before_the_next_response(action: str, expected: list) -> None:
+    """Capture each entry's state while its next request is still outstanding."""
+    html = INDEX_HTML.read_text()
+    _run_node(
+        """
+const assert = require('node:assert/strict')
+const ref = value => ({value})
+const selectedChat = ref({ref:'a'}), messageSearchQuery = ref('#new'), chatSearchTag = ref('#old')
+const chatSearchTagTab = ref('chat'), chatSearchListOpen = ref(true), chatSearchOpen = ref(true)
+const messageHighlight = ref(null), messages = ref([]), loading = ref(false)
+const chatSearchHits = ref([1]), chatSearchHitsHasMore = ref(true), chatSearchHitsLoading = ref(true)
+const chatSearchTagTruncated = ref(true), chatSearchHitsError = ref(true), messageSearchIndex = ref(3)
+const messageSearchTotal = ref(42), messageSearchTotalCapped = ref(true), messageSearchCountError = ref(true)
+const messageSearchTotalFromHits = ref(true), messageSearchTotalLoading = ref(false)
+let chatVersion = 0, chatSearchHitsOffset = 42, chatSearchHitsSeq = 0, messageSearchNavSeq = 0, messageSearchCountSeq = 0
+const chatSearchTagForQuery = q => q, chatSearchPanelOn = () => true, resetMessagePagination = () => {}
+const pending = () => new Promise(() => {})
+const loadChatSearchHitsPage = pending, loadMessageSearchTotal = pending, openNotificationTarget = pending, loadMessages = pending
+"""
+        + _functions(
+            html,
+            (
+                ("resetChatSearchResults", False),
+                ("searchFilteredMessages", True),
+                ("startChatSearch", True),
+                ("resetChatSearchState", False),
+                ("setChatSearchTagTab", True),
+                ("openTagResultInChat", True),
+            ),
+        )
+        + f"""
+{action}
+assert.deepEqual([chatSearchHits.value, chatSearchHitsOffset, chatSearchTagTruncated.value, chatSearchHitsError.value,
+    messageSearchTotal.value, messageSearchTotalCapped.value, messageSearchCountError.value, messageSearchTotalFromHits.value],
+    [[], 0, false, false, 0, false, false, false])
+assert.deepEqual([chatSearchHitsHasMore.value, chatSearchHitsLoading.value, messageSearchIndex.value,
+    messageSearchTotalLoading.value, chatSearchTag.value, chatSearchTagTab.value,
+    chatSearchHitsSeq, messageSearchNavSeq, messageSearchCountSeq], {json.dumps(expected)})
+"""
+    )

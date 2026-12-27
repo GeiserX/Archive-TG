@@ -305,10 +305,13 @@ fn secret(name: &std::ffi::OsStr) -> bool {
         "SECRET",
         "TOKEN",
         "API_HASH",
+        "API_ID",
+        "API_KEY",
         "PRIVATE_KEY",
         "DATABASE_URL",
         "WEBHOOK",
         "TELEGRAM_PHONE",
+        "PHONE_NUMBER",
     ]
     .iter()
     .any(|word| name.contains(word))
@@ -393,7 +396,7 @@ async fn launch(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| missing("Not configured"))?;
-    let root = app.download_root(user)?;
+    let root = app.download_root(user).await?;
     let row = app.row(&chat, key).await?;
     let path = files::resolve(
         &root,
@@ -1232,6 +1235,11 @@ mod tests {
             "bot_token",
             "DATABASE_URL",
             "TELEGRAM_PHONE",
+            "TELEGRAM_API_ID",
+            "TG_ACCOUNT_1_API_ID",
+            "TG_ACCOUNT_1_API_HASH",
+            "TG_ACCOUNT_1_PHONE_NUMBER",
+            "TRANSCRIPTION_API_KEY",
         ] {
             assert!(secret(name.as_ref()), "{name}");
         }

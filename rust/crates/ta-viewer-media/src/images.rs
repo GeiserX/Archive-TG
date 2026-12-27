@@ -28,7 +28,7 @@ pub(super) async fn history(
     Params(reference): Params<String>,
 ) -> Result<Json<Value>> {
     let chat = app.chat(&user, &reference).await?;
-    let root = app.resolved_root();
+    let root = app.resolved_root().await;
     let mut entries = Vec::new();
     for (photo, seen) in sightings(&app, &chat).await? {
         let url = photo.map(|p| format!("/media/avatar/{reference}?photo_id={p}"));
@@ -97,7 +97,7 @@ async fn avatar_file(
     head: bool,
     headers: &HeaderMap,
 ) -> Result<Response> {
-    let root = app.root()?;
+    let root = app.root().await?;
     let dir = avatar_dir(&root, &chat.kind);
     let dir = fs::canonicalize(dir).await.map_err(|_| no_file())?;
     if !dir.starts_with(&root) {
@@ -111,10 +111,10 @@ async fn avatar_file(
     .fetch_optional(pool)
     .await)?
     .flatten();
-    let seen = sightings(app, &chat).await?;
+    // The recorded photo needs no history.
     if let Some(wanted) = explicit
         && explicit != recorded
-        && !seen.iter().any(|(photo, _)| *photo == Some(wanted))
+        && !(sightings(app, &chat).await?.iter()).any(|(photo, _)| *photo == Some(wanted))
     {
         return Err(no_file());
     }
@@ -131,6 +131,7 @@ async fn avatar_file(
     // The avatar folder is shared by every account. Once this account has
     // recorded a photo for the id, fall back only to photos this account saw,
     // newest sighting first, so another account's photo is never served.
+    let seen = sightings(app, &chat).await?;
     let path = match AvatarPhotos::of(source, recorded, seen.iter().map(|(p, _)| *p)) {
         AvatarPhotos::Any => newest(&root, &dir, chat.id).await,
         AvatarPhotos::Only(allowed) => {
@@ -182,7 +183,7 @@ pub(super) async fn sender(
 ) -> Result<Response> {
     let chat = app.chat(&user, &reference).await?;
     let message = integer("path", "message_id", &message)?;
-    app.root()?;
+    app.root().await?;
     let id = app
         .senders
         .lookup(&app.db, &chat, message)
@@ -296,7 +297,7 @@ pub(super) async fn emoji_info(
                 json!("ids must be 1 to 100 document ids"),
             )
         })?;
-    let root = app.resolved_root();
+    let root = app.resolved_root().await;
     let mut answer = json!({});
     for row in read_emoji(&app, &ids).await? {
         let kind = match (row.ready(), root.as_deref()) {
@@ -320,7 +321,7 @@ pub(super) async fn emoji(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let root = app.root()?;
+    let root = app.root().await?;
     some_chat(&app, &user).await?;
     let id = document(&raw).ok_or_else(no_file)?;
     let row = read_emoji(&app, &[id]).await?.pop().ok_or_else(no_file)?;

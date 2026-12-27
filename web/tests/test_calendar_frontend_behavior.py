@@ -1,70 +1,9 @@
 """Executable regressions for calendar and detached-window frontend behavior."""
 
-import re
 import subprocess
 
 from page import INDEX_HTML, NODE
-from test_frontend_audit_fixes import with_i18n_stubs
-
-
-def _matching_closing_brace(source: str, opening_brace: int) -> int:
-    """Find a JavaScript block's closing brace while ignoring strings and comments."""
-    depth = 0
-    state = "code"
-    index = opening_brace
-
-    while index < len(source):
-        char = source[index]
-        following = source[index + 1] if index + 1 < len(source) else ""
-
-        if state == "code":
-            if char == "/" and following == "/":
-                state = "line_comment"
-                index += 2
-                continue
-            if char == "/" and following == "*":
-                state = "block_comment"
-                index += 2
-                continue
-            if char in {"'", '"', "`"}:
-                state = char
-            elif char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    return index
-        elif state == "line_comment":
-            if char == "\n":
-                state = "code"
-        elif state == "block_comment":
-            if char == "*" and following == "/":
-                state = "code"
-                index += 2
-                continue
-        elif char == "\\":
-            index += 2
-            continue
-        elif char == state:
-            state = "code"
-
-        index += 1
-
-    raise ValueError("JavaScript function has no balanced closing brace")
-
-
-def _extract_const_arrow_function(html: str, name: str, *, asynchronous: bool) -> str:
-    """Extract a named block-bodied const arrow function from the shipped template."""
-    async_prefix = r"async\s+" if asynchronous else ""
-    declaration = re.compile(rf"\bconst\s+{re.escape(name)}\s*=\s*{async_prefix}\([^)]*\)\s*=>\s*\{{")
-    match = declaration.search(html)
-    if match is None:
-        function_kind = "async " if asynchronous else ""
-        raise ValueError(f"Could not find const {name} = {function_kind}(...) => {{...}}")
-
-    opening_brace = match.end() - 1
-    closing_brace = _matching_closing_brace(html, opening_brace)
-    return html[match.start() : closing_brace + 1]
+from test_frontend_audit_fixes import _extract_const_arrow_function, with_i18n_stubs
 
 
 def _run_node(script: str) -> None:

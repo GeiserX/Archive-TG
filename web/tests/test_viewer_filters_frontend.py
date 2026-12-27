@@ -17,6 +17,7 @@ from test_frontend_audit_fixes import (
     INDEX_HTML,
     _extract_const_arrow_function,
     _run_node,
+    _window_cursors,
     _without_comments,
 )
 
@@ -332,7 +333,7 @@ const viewerFilterParams = () => '&hide_pending_media=1&hide_service=1'
 const messageBelongsToCurrentTopic = () => true, activeTopicId = () => 4
 const messageIdKey = m => String(m.id), syncPendingMediaNotice = () => {}
 const newestLoadedMessageId = () => messages.value.length ? Math.max(...messages.value.map(m => m.id)) : null
-const sortedLoadedMessages = () => [...messages.value].sort((a,b) => b.id - a.id)
+const sortedLoadedMessages = { get value() { return [...messages.value].sort((a,b) => b.id - a.id) } }
 const oldestMessageFrom = rows => rows.at(-1) ?? null, compareMessagesDesc = (a,b) => b.id - a.id
 const nextTick = async () => {}, isNearMessageBottom = () => false
 const upsertMessages = rows => {
@@ -438,7 +439,7 @@ const activeTopicId = () => null, viewerFilterParams = () => '&hide_pending_medi
 const clearMessageVersionsCache = () => {}, isVersionsPanelOpenFor = () => false, isEditPeekFor = () => false
 const messageFilterOn = () => false, messageSearchActive = () => false, isNearMessageBottom = () => false
 const newestLoadedMessageId = () => messages.value[0]?.id, messageIdKey = row => String(row.id)
-const sortedLoadedMessages = () => messages.value, oldestMessageFrom = rows => rows.at(-1)
+const sortedLoadedMessages = messages, oldestMessageFrom = rows => rows.at(-1)
 const applied = []
 const compareMessagesDesc = (a,b) => b.id-a.id, syncPendingMediaNotice = () => {}
 const upsertMessages = rows => applied.push(...rows.map(m => m.id))
@@ -473,6 +474,7 @@ const fetch = async url => {
 """
         + "\n".join(
             (
+                _window_cursors(HTML),
                 _lift("loadMessagesAroundId", asynchronous=True),
                 _lift("recheckEditedMedia", asynchronous=True),
                 _lift("handleWebSocketMessage"),

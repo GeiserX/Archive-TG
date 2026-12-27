@@ -15,6 +15,7 @@ import re
 import unittest
 
 from page import STATIC, reading_position_js
+from test_frontend_audit_fixes import _window_cursors
 from test_frontend_bootstrap import (
     INDEX_HTML,
     _producer_prelude,
@@ -1034,6 +1035,7 @@ const explicitJumpRows = new WeakSet()
 const viewerFilterParams = () => '&hide_pending_media=1&hide_service=1'
 const messageWindowIsContiguous = ref(false)
 let newestMessageId = null
+const messagesLoadError = ref(false)
 const newestLoadedMessageId = () => null
 const hasMoreNewer = ref(false)
 const viewingPinnedWindow = ref(false)
@@ -1142,7 +1144,8 @@ const calendarAvailableDates = ref(new Set(['2026-01-02']))
 let dateJumpRequestSeq = 0
 const viewerTimezone = ref('UTC')
 const closeDatePicker = () => {}
-const moment = { utc: (date) => ({ tz: () => ({ locale: () => ({ format: () => String(date).slice(0, 10) }) }) }) }
+const compareMessagesDesc = (a, b) => Date.parse(b.date) - Date.parse(a.date)
+const moment = { utc: (date) => ({ isValid: () => true, valueOf: () => Date.parse(date), tz: () => ({ locale: () => ({ format: () => String(date).slice(0, 10) }) }) }) }
 // The playbar.
 const audioTrack = ref(null)
 const audioError = ref('')
@@ -1203,7 +1206,7 @@ class TestTheReaderLeavingAbandonsTheLink(unittest.TestCase):
                 _optional(html, "const JUMP_HOLD_MS = ", "let stopHoldingJumpTarget = () => {}"),
                 _optional(html, "const holdJumpTarget = (msgId) =>", "const holdJumpTarget = () => {}"),
                 _setup_slice(html, _first(html, *_SCROLL_DECLARATION)),
-                _optional(html, "const jumpDateById = new Map()", ""),
+                _window_cursors(html),
                 _optional(html, "const loadMessagesAroundDate = (", ""),
                 _setup_function(html, _first(html, *_WINDOW_DECLARATION)),
                 _optional(html, "const asLinkPick = (open) =>", ""),
@@ -1222,6 +1225,7 @@ const selectedMessage = ref(null)
                 # The real chat search, and every other entry that jumps.
                 _setup_function(html, "const closeChatSearch = async () =>"),
                 _optional(html, "const dropChatSearch = () =>", ""),
+                _setup_function(html, "const resetChatSearchResults = (options) =>"),
                 _setup_function(html, "const resetChatSearchState = () =>"),
                 _setup_function(html, "const clearChatSearchView = async ("),
                 _setup_function(html, "const searchMessages = async () =>"),

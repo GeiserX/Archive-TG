@@ -9,6 +9,7 @@ a race, a failure, or a hostile CDN.
 import re
 import subprocess
 
+import pytest
 from page import INDEX_HTML, NODE, STATIC
 
 SERVICE_WORKER = STATIC / "sw.js"
@@ -128,6 +129,18 @@ def with_i18n_stubs(script: str) -> str:
     if head:
         return script[: head.end()] + stubs + script[head.end() :]
     return stubs + script
+
+
+def _window_cursors(html: str) -> str:
+    """The date map and forward cursor used by the page's jump window."""
+    return "\n".join(
+        [
+            _const_line(html, "jumpDateById"),
+            "let newestMessageCursor = null",
+            _extract_const_arrow_function(html, "messageCursor", asynchronous=False),
+            _extract_const_arrow_function(html, "newestLoadedMessage", asynchronous=False),
+        ]
+    )
 
 
 def _run_node(script: str) -> None:
@@ -577,6 +590,7 @@ const loadingNewer = ref(true);
 const newerLoadError = ref('e');
 const messagesLoadError = ref(false);
 let newestMessageId = 5;
+let newestMessageCursor = null;
 let newerLoadRequestSeq = 0;
 const resetCalendarAvailability = () => {};
 const viewingPinnedWindow = ref(true);
@@ -585,6 +599,7 @@ const unseenMessageCount = ref(2);
 const loadMessages = async () => { order.push(['load', JSON.stringify(messageHighlight.value)]); };
 """,
             _extract_const_arrow_function(html, "resetMessagePagination", asynchronous=False),
+            _extract_const_arrow_function(html, "resetChatSearchResults", asynchronous=False),
             _extract_const_arrow_function(html, "searchFilteredMessages", asynchronous=True),
             """
 (async () => {
@@ -1400,6 +1415,7 @@ def _external_subresources(html: str) -> dict[str, str]:
 
 
 _STALE_PANEL_FETCH_STUB = """
+let statsRequestSeq = 0, pinsRequestSeq = 0;
 const requests = [];
 const fetch = url => new Promise((resolve, reject) => { requests.push({ url, resolve, reject }); });
 const respond = (index, payload) => requests[index].resolve({ ok: true, json: async () => payload });
@@ -1844,3 +1860,51 @@ def test_i18n_stubs_keep_strict_mode() -> None:
         assert "const t = " in out
     assert with_i18n_stubs("x = t('a')").startswith("const t = ")
     assert with_i18n_stubs("const t = (k) => k; t('a')") == "const t = (k) => k; t('a')"
+
+
+@pytest.mark.parametrize(
+    ("loader", "field"), [("loadChatStats", "chatStats"), ("loadPinnedMessages", "pinnedMessages")]
+)
+def test_newer_panel_request_wins_even_after_reopening_the_same_chat(loader: str, field: str) -> None:
+    html = INDEX_HTML.read_text()
+    _run_node(
+        _STALE_PANEL_FETCH_STUB
+        + """
+const assert = require('node:assert/strict');
+const selectedChat = {value: {ref: 'a'}};
+const chatStats = {}, chatStatsFailed = {}, pinnedMessages = {}, currentPinnedIndex = {};
+const console = {error() {}};
+"""
+        + _extract_const_arrow_function(html, loader, asynchronous=True)
+        + f"""
+(async () => {{
+    for (const stale of [i => respond(i, ['old']), i => respondError(i, 503), fail]) {{
+        const i = requests.length;
+        const first = {loader}('a');
+        selectedChat.value = {{ref: 'b'}};
+        selectedChat.value = {{ref: 'a'}};
+        const latest = {loader}('a');
+        respond(i + 1, ['new']);
+        await latest;
+        stale(i);
+        await first;
+        assert.deepEqual({field}.value, ['new']);
+        assert.ok(!chatStatsFailed.value);
+    }}
+}})().catch(e => {{ process.stderr.write(e.stack); process.exit(1); }});
+"""
+    )
+
+
+def test_fullscreen_video_keeps_arrow_keys_and_swipes() -> None:
+    from test_lightbox_video_frontend import _run
+
+    _run("""
+        press('f');
+        for (const key of ['ArrowLeft', 'ArrowRight']) assert.equal(press(key, video).prevented, false);
+        swipe(-150, 0, video); swipe(150, 0, video);
+        assert.deepEqual(steps, []);
+        press('f');
+        press('ArrowLeft'); swipe(-150, 0);
+        assert.deepEqual(steps, ['prev', 'next']);
+    """)

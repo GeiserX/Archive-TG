@@ -982,6 +982,114 @@ fn paths_and_metadata_follow_the_allowlist() {
     }
 }
 
+/// One key of every per-account kind, under account 2. A kind that a merge
+/// copies has the key it gets under account 4.
+fn per_account_keys() -> Vec<(String, Option<String>)> {
+    let moved = |key: fn(i32) -> String| (key(2), Some(key(4)));
+    let left = |key: &str| (key.to_owned(), None);
+    vec![
+        moved(|a| ta_backup::history_cleared_key(a, -1009)),
+        moved(|a| format!("{}-1009:7", ta_backup::held_edit_prefix(a))),
+        moved(|a| format!("{}-1009:7", ta_backup::rich_part_prefix(a))),
+        moved(|a| format!("{}7", ta_backup::reaction_prefix(a, -1009))),
+        moved(|a| format!("{}-1009:7", ta_backup::listener_reaction_prefix(a))),
+        moved(ta_backup::listener_away_key),
+        moved(|a| format!("listener_rich_account_{a}:-1009:7:1700000000")),
+        moved(|a| format!("followed_migrations_account_{a}")),
+        moved(|a| format!("whitelist_unresolved_ids_account_{a}")),
+        moved(|a| format!("reaction_resweep_cycle_done_account_{a}")),
+        moved(|a| format!("import_progress_account_{a}")),
+        moved(|a| format!("import_progress_v10_account_{a}")),
+        moved(|a| format!("message_failures_-1009_account_{a}")),
+        // The next check only searches the messages again.
+        (ta_backup::rich_part_scanned_key(2), None),
+        // It counts the deletions of one short window.
+        left("listener:deletion:2:-1009"),
+        // They describe the listener of the source.
+        left("listener_active_since_account_2"),
+        left("listener_heartbeat_account_2"),
+        left("listener_last_update_account_2"),
+        left("listener_deletions_blocked_account_2"),
+        left("listener_last_rate_limit_account_2"),
+    ]
+}
+
+#[test]
+fn every_per_account_record_is_copied_or_left_out_by_name() {
+    let map = [(1, 3), (2, 4)].into();
+    let wrong: Vec<_> = per_account_keys()
+        .into_iter()
+        .filter(|(key, expected)| remap_metadata_key(key, &map) != *expected)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Account 1 has no suffix. Only its own number changes, never the chat's.
+    for (key, expected) in [
+        ("listener_rich:1:7:0", "listener_rich_account_3:1:7:0"),
+        ("listener_away_since", "listener_away_since_account_3"),
+        ("held_edit:1:1:1", "held_edit:3:1:1"),
+    ] {
+        assert_eq!(remap_metadata_key(key, &map).as_deref(), Some(expected));
+    }
+    let first = [(2, 1)].into();
+    assert_eq!(
+        remap_metadata_key("listener_rich_account_2:1:7:0", &first).as_deref(),
+        Some("listener_rich:1:7:0")
+    );
+    for key in ["held_edit::1:1", "held_edit:x:1:1", "listener_rich"] {
+        assert_eq!(remap_metadata_key(key, &map), None);
+    }
+}
+
+#[tokio::test]
+async fn every_per_account_record_reserves_its_account_id() {
+    let mut wrong = Vec::new();
+    for (key, _) in per_account_keys() {
+        let mut f = Fixture::new().await;
+        let mut target = connect(&f.dst).await;
+        sqlx::query("INSERT INTO metadata VALUES($1,'left')")
+            .bind(&key)
+            .execute(&mut target)
+            .await
+            .unwrap();
+        target.close().await.unwrap();
+        f.options.dry_run = true;
+        if f.run().await.account_ids != [(1, 3), (2, 4)].into() {
+            wrong.push(key);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn waiting_work_and_cleared_history_follow_their_account() {
+    let mut f = Fixture::new().await;
+    exec(
+        &f.src,
+        "INSERT INTO metadata VALUES('history_cleared:1:-7','40'),('held_edit:2:14:3','tried'),
+        ('listener:reaction:2:14:3','{}'),('listener:deletion:1:-7','{}')",
+    )
+    .await;
+    let report = f.dry_then_real().await;
+    assert_eq!(report.account_ids, [(1, 2), (2, 3)].into());
+    for (key, value) in [
+        ("history_cleared:2:-7", "40"),
+        ("held_edit:3:14:3", "tried"),
+        ("listener:reaction:3:14:3", "{}"),
+    ] {
+        let stored: Option<String> = sqlx::query_scalar("SELECT value FROM metadata WHERE key=$1")
+            .bind(key)
+            .fetch_optional(&mut connect(&f.dst).await)
+            .await
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some(value), "{key}");
+    }
+    assert_eq!(
+        f.number("SELECT count(*) FROM metadata WHERE key LIKE 'listener:deletion:%'")
+            .await,
+        0
+    );
+}
+
 #[tokio::test]
 async fn file_copy_failure_rolls_back_rows_and_retry_reuses_new_files() {
     let f = Fixture::new().await;

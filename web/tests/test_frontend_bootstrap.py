@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from page import CRATES, INDEX_HTML, NODE
-from test_frontend_audit_fixes import _search_predicates, with_i18n_stubs
+from test_frontend_audit_fixes import _search_predicates, _window_cursors, with_i18n_stubs
 
 
 def _setup_slice(html: str, declaration: str) -> str:
@@ -465,7 +465,7 @@ def test_realtime_display_uses_api_message_order():
     assert "sortTimeCache" in helper_body
     assert "messageSortTime(b) - messageSortTime(a)" in helper_body
     assert "(Number(b?.id) || 0) - (Number(a?.id) || 0)" in helper_body
-    assert "rows: sortedLoadedMessages()" in sorted_body
+    assert "rows: sortedLoadedMessages.value" in sorted_body
     assert "const sortedMessages = computed(() => messageView.value.rows)" in sorted_body
 
 
@@ -2754,7 +2754,8 @@ const activeTopicId = () => TOPIC
 const resetCalendarAvailability = () => {}
 const updateOldestMessageCursor = () => {}
 const oldestMessageFrom = () => null
-const messageCursor = () => null
+const moment = { utc: date => ({ isValid: () => true, valueOf: () => Date.parse(date) }) }
+const compareMessagesDesc = (a, b) => Date.parse(b.date) - Date.parse(a.date)
 const showToast = () => {}
 const nextTick = async () => {}
 const stamp = (n) => `2026-07-01T00:00:${String(n).padStart(2, '0')}`
@@ -2774,7 +2775,7 @@ const fetch = async (url) => {
 
 
 def _producer_prelude(html: str) -> str:
-    return _PRODUCER_PRELUDE + _search_predicates(html) + "\n"
+    return _PRODUCER_PRELUDE + _window_cursors(html) + "\n" + _search_predicates(html) + "\n"
 
 
 class TestMessageWindowContiguityIsDeclaredByProducers(unittest.TestCase):
@@ -2988,7 +2989,7 @@ const computed = (fn) => ({ get value() { return fn() } })
 const pinnedMessages = { value: [] }
 const showPinnedOnly = { value: false }
 // Stand-in for the date sort: in this fixture message ids ascend with time.
-const sortedLoadedMessages = () => [...messages.value].sort((a, b) => Number(b.id) - Number(a.id))
+const sortedLoadedMessages = computed(() => [...messages.value].sort((a, b) => Number(b.id) - Number(a.id)))
 
 const noDownload = { value: false }
 const audioError = { value: '' }
@@ -3540,6 +3541,7 @@ const messagesContainer = ref({ scrollTop: 0 })
 const notificationPermission = ref('denied')
 const document = { hidden: false }
 let newestMessageId = null
+let newestMessageCursor = null
 let newerLoadRequestSeq = 0
 let chatVersion = 0
 let isRefreshing = false
@@ -3663,7 +3665,7 @@ _APPEND_DECLARATIONS = (
     "const messageSortTime = (msg) =>",
     "const compareMessagesDesc = (a, b) =>",
     # Includes the real pagination boundary, `let oldestMessageCursor`.
-    "const sortedLoadedMessages = () =>",
+    "const sortedLoadedMessages = computed(",
     "const messageWindowIsContiguous = ref(false)",
     "const messageIdKey = (msg) =>",
     "const messageCursor = (msg) =>",
@@ -5472,7 +5474,7 @@ def test_the_tail_takes_the_bubble_bottom_colour():
 def test_a_failed_load_is_neither_an_empty_chat_nor_the_end_of_history():
     """Retry replaces the scroll trigger and both empty and exhausted states."""
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert "if (chatVersion === myVersion) messagesLoadError.value = true" in html
+    assert "if (chatVersion === myVersion) messagesLoadError.value = opening ? 'opening' : 'page'" in html
     edge = html[html.index('v-else-if="!loading && messagesLoadError"') : html.index('ref="scrollAnchor"')]
     assert edge.index('@click="retryLoadMessages"') < edge.index("No messages to show in this chat")
     assert 'v-else-if="hasMore && !loading && messages.length > 0" ref="loadMoreSentinel"' in edge

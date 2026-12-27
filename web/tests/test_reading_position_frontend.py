@@ -26,6 +26,19 @@ const requestAnimationFrame = (fn) => setTimeout(fn, 1)
 const GONE = new Set()
 const SERVICE = new Set()
 let ON_REQUEST = async () => {}
+// Block exactly the next matching request, letting competing requests finish.
+const holdRequest = (part) => {
+    let arrive, release
+    const started = new Promise(resolve => { arrive = resolve })
+    const response = new Promise(resolve => { release = resolve })
+    ON_REQUEST = url => {
+        if (!url.includes(part)) return
+        ON_REQUEST = async () => {}
+        arrive()
+        return response
+    }
+    return { started, release }
+}
 let FAIL = () => false
 let LOGOUT_URL = null
 const URLS = []
@@ -120,6 +133,7 @@ let messageSearchDebounceTimer = null
 let galleryReturnState = null
 let oldestMessageCursor = null
 let newestMessageId = null
+let newestMessageCursor = null
 let chatVersion = 0
 let viewEpoch = 0
 let heldLink = null
@@ -156,7 +170,8 @@ const t = (text) => text
 // The stats answer after the rows are on screen.
 let ON_STATS = async () => {}
 const loadChatStats = async () => { await ON_STATS() }
-const loadPinnedMessages = async () => {}
+const PIN_REQUESTS = []
+const loadPinnedMessages = async ref => PIN_REQUESTS.push(ref)
 const A = { ref: 'a' }
 const B = { ref: 'b' }
 const FORUM = { ref: 'f' }
@@ -189,6 +204,7 @@ _FUNCTIONS = (
     "const messageSortTime = (msg) =>",
     "const compareMessagesDesc = (a, b) =>",
     "const messageCursor = (msg) =>",
+    "const newestLoadedMessage = () =>",
     "const oldestMessageFrom = (messageList) =>",
     "const updateOldestMessageCursor = (loadedMessages) =>",
     "const isNearMessageBottom = (container) =>",
@@ -309,10 +325,11 @@ class TestTheReadingPosition(unittest.TestCase):
                 out = self._run(
                     f"""
                     await readTo100()
-                    ON_REQUEST = () => sleep(20)
+                    const request = holdRequest('/api/chats/a/messages?limit=50')
                     const opening = selectChat(A)
-                    await sleep(5)
+                    await request.started
                     {leave}
+                    request.release()
                     await opening
                     OUT.push(saved()['a#'])
                     """
@@ -326,12 +343,13 @@ class TestTheReadingPosition(unittest.TestCase):
                 out = self._run(
                     f"""
                     await readTo100()
-                    ON_REQUEST = (url) => sleep(url.includes('_id=') ? 40 : 0)
+                    const request = holdRequest('before_id=102')
                     const opening = {opening}
-                    await sleep(15)
+                    await request.started
                     OUT.push(messages.value.length)
                     saveCurrentChatPosition()
                     closeChat()
+                    request.release()
                     await opening
                     OUT.push(saved())
                     """
@@ -351,7 +369,54 @@ class TestTheReadingPosition(unittest.TestCase):
             OUT.push(lowest(), saved())
             """
         )
-        self.assertEqual(out, [0, True, {"a#": 101}, 100, {"a#": 101}])
+        self.assertEqual(out, [0, "opening", {"a#": 101}, 100, {"a#": 101}])
+
+    def test_switch_during_stats_skips_the_old_pin_request(self) -> None:
+        out = self._run("""
+            ON_STATS = async () => {
+                ON_STATS = async () => {}
+                await selectChat(B)
+            }
+            await selectChat(A)
+            OUT.push(PIN_REQUESTS)
+        """)
+        self.assertEqual(out, [["b"]])
+
+    def _retry_after_arrival(self, arrival: str) -> None:
+        out = self._run(
+            """
+            await readTo100()
+            FAIL = () => true
+            await selectChat(A)
+            FAIL = () => false
+            const hidePendingMedia = ref(false), hideServiceMessages = ref(false)
+            const notificationPermission = ref('denied')
+            const messageBelongsToCurrentTopic = () => true
+            const messageIdKey = m => String(m.id)
+            const sortedLoadedMessages = messages
+            let isRefreshing = false
+            """
+            + _setup_function(INDEX_HTML.read_text(), "const checkForNewMessages = async () =>")
+            + "\n"
+            + _setup_function(INDEX_HTML.read_text(), "const handleWebSocketMessage = (data) =>")
+            + "\n"
+            + arrival
+            + """
+            OUT.push(messages.value.length > 0)
+            const retry = URLS.length
+            await retryLoadMessages()
+            OUT.push(URLS[retry] === URLS[0], lowest(), saved())
+            """
+        )
+        self.assertEqual(out, [True, True, 100, {"a#": 101}])
+
+    def test_retry_after_poll_restores_position(self) -> None:
+        self._retry_after_arrival("await checkForNewMessages()")
+
+    def test_retry_after_live_message_restores_position(self) -> None:
+        self._retry_after_arrival(
+            "handleWebSocketMessage({type: 'new_message', chat_ref: A.ref, message: {id: 400, date: '2026-01-01'}})"
+        )
 
     def test_failed_older_page_waits_for_retry_at_the_same_cursor(self) -> None:
         observer = _setup_function(INDEX_HTML.read_text(encoding="utf-8"), "const setupMessagesScrollObserver = () =>")
@@ -383,7 +448,7 @@ class TestTheReadingPosition(unittest.TestCase):
             """
         )
         failed, retried, cursor, urls = out
-        self.assertEqual(failed, {"requests": 1, "oldest": 351, "page": 1, "more": True, "error": True})
+        self.assertEqual(failed, {"requests": 1, "oldest": 351, "page": 1, "more": True, "error": "page"})
         self.assertEqual(retried, {"requests": 2, "oldest": 301, "page": 2, "more": True, "error": False})
         self.assertIn("before_id=351", urls[0])
         self.assertEqual(urls[1], urls[0])
@@ -458,14 +523,12 @@ class TestTheReadingPosition(unittest.TestCase):
                 out = self._run(
                     f"""
                     await readTo100()
-                    let jump = null
-                    ON_REQUEST = async (url) => {{
-                        if (!jump && url.includes('before_id=102')) jump = jumpToReply({jump_target})
-                        await sleep(url.includes('before_id=102') ? 30 : 5)
-                    }}
-                    await selectChat(A)
-                    await jump
-                    await sleep(20)
+                    const request = holdRequest('before_id=102')
+                    const opening = selectChat(A)
+                    await request.started
+                    await jumpToReply({jump_target})
+                    request.release()
+                    await opening
                     OUT.push(jumpTarget.value.id, lowest() - {jump_target})
                     """
                 )
