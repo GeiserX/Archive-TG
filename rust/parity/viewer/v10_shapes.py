@@ -442,6 +442,15 @@ def expect_v10_added(url: str, expected: dict, candidate: dict, accounts: set[in
     if not isinstance(rows, list) or not isinstance(their_rows, list) or len(rows) != len(their_rows):
         return expected
     for row, their_row in zip(rows, their_rows, strict=True):
+        # Search adds topic_id on the hit itself and account_id inside its chat.
+        # The 9.x join returns a non-null title exactly when a topic exists.
+        if url.partition("?")[0] == "/api/search/messages" and isinstance(row, dict) and isinstance(their_row, dict):
+            if "topic_title" in row and "topic_id" not in row:
+                topic = their_row.get("topic_id")
+                if row["topic_title"] is None:
+                    row["topic_id"] = None
+                elif type(topic) is int and topic > 0:
+                    row["topic_id"] = topic
         if inner is not None:
             row = row.get(inner) if isinstance(row, dict) else None
             their_row = their_row.get(inner) if isinstance(their_row, dict) else None
