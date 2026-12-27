@@ -19,6 +19,9 @@
 //! - Other live updates pass between two channel differences.
 //! - The edits and deletions in a channel's difference go out with its new
 //!   messages. The library moves the position first and then drops them as old.
+//! - The account's difference can bring a newer message of a channel that has no
+//!   position yet, while an earlier one still waits behind it. The channel then
+//!   starts at the newer one, and each earlier update still goes out once.
 //! - An error answer ends only the difference that it belongs to. Its position
 //!   stays, and the next gap or deadline asks again.
 use crate::{
@@ -43,7 +46,12 @@ use grammers_session::{
     types::{ChannelState, PeerId, PeerInfo, UpdateState, UpdatesState},
     updates::{MessageBoxes, PrematureEndReason, State, UpdateAndPeers, UpdatesLike},
 };
-use std::{collections::VecDeque, mem, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    mem,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep_until, timeout, timeout_at},
@@ -75,6 +83,20 @@ const ANSWER: Duration = Duration::from_secs(30);
 const NO_ANSWER: &str = "NO_ANSWER";
 /// Channel requests that fail on the server share one warning in this time.
 const WARN_EVERY: Duration = Duration::from_secs(60);
+
+/// This long without an update means that none waits behind an answer any more.
+const QUEUE_READ: Duration = Duration::from_secs(1);
+
+/// A channel that got its first position from the account's difference. The
+/// updates that came before that answer can still wait to be read.
+struct Start {
+    /// The position before the first update that the answer held.
+    pts: i32,
+    /// The newest earlier update that went out.
+    earlier: i32,
+    /// An earlier update can still come, so no position is saved yet.
+    open: bool,
+}
 
 /// The end of the last flood wait of one kind of request. As in 9.x, no such
 /// request goes out before it, except in the last 3 seconds.
@@ -133,6 +155,7 @@ pub(crate) struct UpdatesReceiver {
     /// Live updates of channels that wait for their difference. They run
     /// through the normal check of positions after it.
     held: VecDeque<(i64, UpdatesLike)>,
+    starts: BTreeMap<i64, Start>,
     /// The channel whose difference ended last.
     ended: Option<i64>,
     live: u32,
@@ -166,17 +189,30 @@ pub(crate) fn channel(update: &Update) -> Option<i64> {
     }
 }
 
+/// The position after a channel's update, and the number of its events. None
+/// for an update that a later position makes useless.
+fn place(update: &Update) -> Option<(i32, i32)> {
+    match update {
+        Update::NewChannelMessage(u) => Some((u.pts, u.pts_count)),
+        Update::EditChannelMessage(u) => Some((u.pts, u.pts_count)),
+        Update::DeleteChannelMessages(u) => Some((u.pts, u.pts_count)),
+        Update::PinnedChannelMessages(u) => Some((u.pts, u.pts_count)),
+        Update::ChannelWebPage(u) => Some((u.pts, u.pts_count)),
+        _ => None,
+    }
+}
+
 /// The edits and deletions of this channel after `from`, in their order.
 fn take_changes(updates: &mut Vec<Update>, id: i64, from: i32) -> Vec<Update> {
-    let place = |update: &Update| match update {
-        Update::EditChannelMessage(u) => Some(u.pts),
-        Update::DeleteChannelMessages(u) => Some(u.pts),
-        _ => None,
+    let change = |update: &mut Update| {
+        matches!(
+            update,
+            Update::EditChannelMessage(_) | Update::DeleteChannelMessages(_)
+        ) && channel(update) == Some(id)
     };
-    let of_channel = |update: &mut Update| place(update).is_some() && channel(update) == Some(id);
-    let mut changes: Vec<_> = updates.extract_if(.., of_channel).collect();
+    let mut changes: Vec<_> = updates.extract_if(.., change).collect();
     // The position covers an older one, which Telegram also pushed.
-    changes.retain(|update| place(update) > Some(from));
+    changes.retain(|update| place(update).is_some_and(|(pts, _)| pts > from));
     changes.sort_by_key(place);
     changes
 }
@@ -224,6 +260,7 @@ impl UpdatesReceiver {
             boxes,
             updates,
             held: VecDeque::new(),
+            starts: BTreeMap::new(),
             ended: None,
             live: 0,
             account_flood: Flood::default(),
@@ -323,13 +360,25 @@ impl UpdatesReceiver {
                 self.ended = Some(*id);
                 continue;
             }
-            match timeout_at(deadline.into(), self.updates.recv()).await {
+            let open = self.starts.values().any(|start| start.open);
+            let mut end = Instant::from(deadline);
+            if open {
+                end = end.min(Instant::now() + QUEUE_READ);
+            }
+            match timeout_at(end, self.updates.recv()).await {
                 Ok(Some(updates)) => {
                     if let Some(batch) = self.process(updates) {
                         return Ok(batch);
                     }
                 }
                 Ok(None) => return Err(CLOSED),
+                Err(_) if open => {
+                    self.starts
+                        .values_mut()
+                        .for_each(|start| start.open = false);
+                    // An empty batch makes the caller save these positions.
+                    return Ok(UpdateAndPeers::default());
+                }
                 Err(_) => {}
             }
         }
@@ -340,9 +389,11 @@ impl UpdatesReceiver {
         if self.boxes.is_empty() {
             return Ok(());
         }
-        self.session
-            .set_update_state(UpdateState::All(self.boxes.session_state()))
-            .await
+        let mut state = self.boxes.session_state();
+        // A saved position would cover the updates that can still come.
+        let open = |id: &i64| self.starts.get(id).is_some_and(|start| start.open);
+        state.channels.retain(|channel| !open(&channel.id));
+        self.session.set_update_state(UpdateState::All(state)).await
     }
 
     /// A request without an answer in time fails like one that the server
@@ -446,18 +497,22 @@ impl UpdatesReceiver {
 
     /// Process an envelope of the connection.
     fn process(&mut self, updates: UpdatesLike) -> Option<UpdateAndPeers> {
+        let mut earlier = UpdateAndPeers::default();
         let updates = match updates {
             UpdatesLike::Updates(Updates::Updates(mut u)) => {
+                earlier = self.take_earlier(&mut u.updates, &u.users, &u.chats);
                 self.set_aside(&mut u.updates, &u.users, &u.chats);
                 UpdatesLike::Updates(u.into())
             }
             UpdatesLike::Updates(Updates::Combined(mut u)) => {
+                earlier = self.take_earlier(&mut u.updates, &u.users, &u.chats);
                 self.set_aside(&mut u.updates, &u.users, &u.chats);
                 UpdatesLike::Updates(u.into())
             }
             // The library reads a short update as this envelope too.
             UpdatesLike::Updates(Updates::UpdateShort(u)) => {
                 let mut updates = vec![u.update];
+                earlier = self.take_earlier(&mut updates, &[], &[]);
                 self.set_aside(&mut updates, &[], &[]);
                 UpdatesLike::Updates(Updates::Updates(types::Updates {
                     updates,
@@ -469,7 +524,54 @@ impl UpdatesReceiver {
             }
             other => other,
         };
-        self.boxes.process_updates(updates).ok()
+        let batch = self.boxes.process_updates(updates).ok();
+        if earlier.0.is_empty() {
+            return batch;
+        }
+        if let Some((updates, users, chats)) = batch {
+            earlier.0.extend(updates);
+            earlier.1 = users;
+            earlier.2 = chats;
+        }
+        Some(earlier)
+    }
+
+    /// Take the updates that came before the first position of their channel.
+    /// The boxes would drop them as old, but none of them went out yet. They
+    /// come in order, so one that is not newer than the last is a repeat.
+    fn take_earlier(
+        &mut self,
+        updates: &mut Vec<Update>,
+        users: &[User],
+        chats: &[Chat],
+    ) -> UpdateAndPeers {
+        if self.starts.is_empty() {
+            return UpdateAndPeers::default();
+        }
+        updates.sort_by_key(|update| place(update).map(|(pts, count)| pts - count));
+        let mut earlier = Vec::new();
+        for update in mem::take(updates) {
+            let start = channel(&update).and_then(|id| self.starts.get_mut(&id));
+            match (start, place(&update)) {
+                (Some(start), Some((pts, _))) if pts <= start.pts => {
+                    if pts > start.earlier {
+                        start.earlier = pts;
+                        earlier.push(update);
+                    }
+                }
+                (Some(start), Some(_)) => {
+                    // The queue is past the answer.
+                    start.open = false;
+                    updates.push(update);
+                }
+                _ => updates.push(update),
+            }
+        }
+        if earlier.is_empty() {
+            return UpdateAndPeers::default();
+        }
+        let earlier = self.outside(earlier).collect();
+        (earlier, users.to_vec(), chats.to_vec())
     }
 
     /// Hold back the updates of channels that wait for their difference. The
@@ -547,13 +649,36 @@ impl UpdatesReceiver {
             updates.retain(|u| channel(u).is_none_or(|id| !channels.contains(&id)));
             // A new channel starts at its first update. That one can still wait
             // behind this answer, and the newest position would skip it.
-            for update in updates {
+            for update in &mut *updates {
                 if let Update::ChannelTooLong(u) = update {
                     u.pts = None;
                 }
             }
+            self.note_starts(updates);
         }
         self.boxes.apply_difference(answer)
+    }
+
+    /// The first update of a channel in this answer gives its first position.
+    fn note_starts(&mut self, updates: &[Update]) {
+        let known = self.known();
+        let mut first = BTreeMap::new();
+        for update in updates {
+            if let Some((id, (pts, count))) = channel(update).zip(place(update))
+                && known.iter().all(|c| c.id != id)
+            {
+                let start = first.entry(id).or_insert(pts - count);
+                *start = (*start).min(pts - count);
+            }
+        }
+        for (id, pts) in first {
+            let start = Start {
+                pts,
+                earlier: 0,
+                open: true,
+            };
+            self.starts.insert(id, start);
+        }
     }
 
     async fn channel_difference(
@@ -649,6 +774,7 @@ impl UpdatesReceiver {
 #[cfg(test)]
 mod tests;
 
+/// Answers that a test writes out in full.
 #[cfg(test)]
 mod answer_tests {
     use super::*;
@@ -867,6 +993,66 @@ mod answer_tests {
     }
 
     const QUIET: Duration = Duration::from_secs(3);
+
+    /// The answer names a new channel with its newest message. The one before
+    /// it still waits: read before the answer, behind it, or behind a crowd.
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_message_of_a_new_channel_outlives_a_newer_one_in_the_answer() {
+        for run in 0..20 {
+            for crowd in [0, 4000] {
+                for (pushed, newest) in [(vec![71, 72], 72), (vec![70, 71, 72, 73], 72)] {
+                    let mut setup = Setup::new(&[], move |asked| {
+                        assert_eq!(asked, Asked::Account(5));
+                        let notice = types::UpdateChannelTooLong {
+                            channel_id: 3,
+                            pts: Some(newest),
+                        };
+                        account(5, vec![notice.into(), post(3, newest)])
+                    })
+                    .await;
+                    for pts in 6..6 + crowd {
+                        setup.push(vec![private(pts)]);
+                    }
+                    for &pts in &pushed {
+                        setup.push(vec![post(3, pts)]);
+                    }
+                    let mut got = setup.drain(QUIET).await;
+                    got.retain(|update| update.1 == 3);
+                    got.sort();
+                    let all: Vec<_> = pushed.iter().map(|&pts| ("new", 3, pts)).collect();
+                    assert_eq!(got, all, "run {run}, {crowd} updates in front");
+                    assert_eq!(setup.asked(), [Asked::Account(5)]);
+                    assert_eq!(setup.saved(3).await, pushed.last().copied());
+                }
+            }
+        }
+    }
+
+    /// While an earlier message can still come, no saved position covers it. A
+    /// repeat of it, or of the newer one, does not go out again.
+    #[tokio::test(start_paused = true)]
+    async fn no_position_is_saved_before_the_earlier_message_came() {
+        let mut setup = Setup::new(&[], |_| account(5, vec![post(3, 72)])).await;
+        let first = setup.receiver.next().await.unwrap();
+        assert_eq!(name(&first.0[0].0), ("new", 3, 72));
+        setup.receiver.sync_update_state().await.unwrap();
+        assert_eq!(setup.saved(3).await, None);
+        // Another envelope passes in front of it.
+        setup.push(vec![private(6)]);
+        let second = setup.receiver.next().await.unwrap();
+        assert_eq!(name(&second.0[0].0), ("new", 0, 6));
+        setup.receiver.sync_update_state().await.unwrap();
+        assert_eq!(setup.saved(3).await, None);
+        for pts in [71, 71, 72] {
+            setup.push(vec![post(3, pts)]);
+        }
+        assert_eq!(setup.drain(QUIET).await, [("new", 3, 71)]);
+        assert_eq!(setup.saved(3).await, Some(72));
+        // A channel without any earlier message is saved once it is quiet.
+        let mut setup = Setup::new(&[], |_| account(5, vec![post(3, 72)])).await;
+        assert_eq!(setup.drain(QUIET).await, [("new", 3, 72)]);
+        assert_eq!(setup.saved(3).await, Some(72));
+    }
 
     /// The connection was away while message 1 changed, message 2 went and
     /// message 13 came. Telegram pushes some of it again.
