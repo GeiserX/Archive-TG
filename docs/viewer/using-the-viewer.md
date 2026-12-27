@@ -277,6 +277,10 @@ Joins, title changes and other chat events show as centred pills. Click the name
 
 When a group was converted to a supergroup, a banner says "This group continues as a supergroup" or "Migrated from `<title>`".
 
+### Checklists
+
+A checklist shows as a message with its title and each task on its own line, marked with `☑` when completed and `☐` when open. The archive shows what it captured and cannot tick or untick tasks. When a checklist is edited in Telegram, the archive keeps the updated tasks and ticks as a message edit, with earlier states in the edit history when captured. Tasks added to a checklist also appear as a service message pill naming the added tasks.
+
 ## Moving through time
 
 ### Return to where you left off
@@ -287,7 +291,7 @@ Your browser keeps the last 200 positions for each login. Another browser or ano
 
 ### Pinned messages
 
-A bar under the chat header shows the current pinned message. When more than one message is pinned, it reads "Pinned message #2" and its line splits into one segment per pin, up to four, with the one shown in the accent colour. A pinned photo or file with no text reads "Photo", "Video" and so on. Click the text to scroll to that message and move the bar to the next pin. This only works for a pinned message already loaded in the pane. For older pins, click the list button to open the view of every pinned message, titled for example "3 pinned messages".
+A bar under the chat header shows the current pinned message. When more than one message is pinned, it reads "Pinned message #2" and its line splits into one segment per pin, up to four, with the one shown in the accent colour. A pinned photo or file with no text reads "Photo", "Video" and so on. Click the text to scroll to that message and move the bar to the next pin. This only works for a pinned message already loaded in the pane. For older pins, click the list button to open the view of every pinned message, titled for example "3 pinned messages". Each row in the pinned list has a **Show in chat** button that closes the list and jumps to that message in the chat.
 
 ### Jump to the newest message
 
@@ -454,7 +458,7 @@ Deletions appear here only when the archive learns about them: the listener runs
 
 ## Export a chat
 
-**Export chat**, in the chat header's **More actions** menu, downloads the open chat. On a phone it is in the info panel. Pick the format first: **JSON (data)** for scripts and other tools, or **HTML page (opens offline)** for reading in a browser. **From** reads "First message" and **To** reads "Today" until you click one and pick a day in the calendar; the cross beside a day clears it. Both days are included. The file downloads in place.
+**Export chat**, in the chat header's **More actions** menu, downloads the open chat. On a phone it is in the info panel. Pick the format first: **JSON (data)** for scripts and other tools, or **HTML page (opens offline)** for reading in a browser. **From** reads "First message" and **To** reads "Today" until you click one and pick a day in the calendar; the cross beside a day clears it. Both days are included. Days run in the viewer's time zone. The file downloads in place.
 
 ![The Export chat dialog with HTML chosen: the media types to copy (Files left off), the size limit for skipped files, the switch that plays media inside the page, and the From and To days](../images/screenshots/export-desktop.png)
 
