@@ -53,6 +53,7 @@ The fourth column is the field's kind in v10. The last column is what 9.14.2 sen
 | `GET` | `/api/auth/check` | `setup_required` | boolean | boolean |
 | `GET` | `/api/auth/check` | `oidc_enabled` | boolean | boolean |
 | `POST` | `/api/login` | `success` | boolean | boolean |
+| `POST` | `/api/login` | `no_download` | boolean | not sent |
 | `POST` | `/api/logout` | `success` | boolean | boolean |
 | `POST` | `/auth/token` | `success` | boolean | boolean |
 | `POST` | `/auth/token` | `no_download` | boolean | boolean |

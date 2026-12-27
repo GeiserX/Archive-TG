@@ -737,6 +737,27 @@ def test_v10_search_hit_account_is_expected_only_for_a_listed_account(account, d
     assert "account_id" not in python["body"]["results"][0]["chat"]
 
 
+@pytest.mark.parametrize(
+    ("added", "differs"),
+    [
+        ({"no_download": False}, False),  # #1100: the master account can download
+        ({"no_download": True}, True),
+        ({"no_download": 0}, True),  # v10 sends a boolean
+        ({"role": "master"}, True),  # a key v10 does not add
+    ],
+)
+def test_v10_login_may_say_that_downloads_are_allowed(tmp_path, added, differs):
+    def plant(side, viewer, target, found):
+        if viewer == "native":
+            found[answers.LOGIN] = ok({"success": True, **added})
+        return found
+
+    findings, _ = stage(tmp_path, Stub(plant))
+    urls = {item["url"] for item in findings if item["kind"] == "viewer-differs"}
+    assert urls == ({answers.LOGIN} if differs else set()), findings
+    assert kinds(findings) <= {"viewer-differs"}
+
+
 def test_v10_folder_account_differing_between_copies_is_reported(tmp_path):
     def plant(side, viewer, target, found):
         found["/api/accounts"] = ok({"accounts": [{"id": 1, "label": "account 1"}]})

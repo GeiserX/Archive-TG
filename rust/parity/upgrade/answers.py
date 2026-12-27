@@ -710,7 +710,9 @@ class Viewers:
                     accounts = account_ids(left)
                     for url in [LOGIN, *plan]:
                         expected = left[url] if url == LOGIN else expected_response("GET", url, left[url])
-                        if url != LOGIN:
+                        if url == LOGIN:
+                            expected = expect_v10_added("/api/login", expected, right[url], accounts)
+                        else:
                             expected = expect_v10_added(url, expected, right[url], accounts)
                             if python_folder_ref_missing and side == "python" and url == "/api/folders":
                                 expected = expect_unmigrated_folders(expected, right[url])

@@ -213,7 +213,7 @@ async fn lifecycle(db: &Database) {
     );
     assert_eq!(
         signed.body,
-        json!({"success":true,"username":"operator","role":"master"})
+        json!({"success":true,"username":"operator","role":"master","no_download":false})
     );
     let master = signed.cookie();
     assert_eq!(
@@ -707,6 +707,26 @@ async fn session_cap_expiry_and_configuration_changes() {
             .body["detail"],
         "Session expired"
     );
+}
+
+/// The page hides the export from its first view on, not after a reload.
+#[tokio::test]
+async fn a_login_says_whether_downloads_are_off() {
+    let db = memory().await;
+    logins(&db).await;
+    let a = app(&db, config());
+    for off in [false, true] {
+        if off {
+            execute!(&db, "UPDATE viewer_accounts SET no_download=1");
+        }
+        let login = request(&a, "/api/login", VIEWER, &[], 200).await;
+        assert_eq!(
+            login.body,
+            json!({"success":true,"username":"reader","role":"viewer","no_download":off})
+        );
+        let check = request(&a, CHECK, "", &[("cookie", &login.cookie())], 200).await;
+        assert_eq!(check.body["no_download"], off);
+    }
 }
 
 #[tokio::test]
