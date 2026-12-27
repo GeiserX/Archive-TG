@@ -17,6 +17,7 @@ from test_frontend_audit_fixes import (
     INDEX_HTML,
     _extract_const_arrow_function,
     _run_node,
+    _window_cursors,
     _without_comments,
 )
 
@@ -473,6 +474,7 @@ const fetch = async url => {
 """
         + "\n".join(
             (
+                _window_cursors(HTML),
                 _lift("loadMessagesAroundId", asynchronous=True),
                 _lift("recheckEditedMedia", asynchronous=True),
                 _lift("handleWebSocketMessage"),

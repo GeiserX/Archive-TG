@@ -131,6 +131,18 @@ def with_i18n_stubs(script: str) -> str:
     return stubs + script
 
 
+def _window_cursors(html: str) -> str:
+    """The date map and forward cursor used by the page's jump window."""
+    return "\n".join(
+        [
+            _const_line(html, "jumpDateById"),
+            "let newestMessageCursor = null",
+            _extract_const_arrow_function(html, "messageCursor", asynchronous=False),
+            _extract_const_arrow_function(html, "newestLoadedMessage", asynchronous=False),
+        ]
+    )
+
+
 def _run_node(script: str) -> None:
     script = with_i18n_stubs(script)
 
@@ -578,6 +590,7 @@ const loadingNewer = ref(true);
 const newerLoadError = ref('e');
 const messagesLoadError = ref(false);
 let newestMessageId = 5;
+let newestMessageCursor = null;
 let newerLoadRequestSeq = 0;
 const resetCalendarAvailability = () => {};
 const viewingPinnedWindow = ref(true);

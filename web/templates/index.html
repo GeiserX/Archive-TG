@@ -12236,7 +12236,7 @@
                     loadingNewer.value = false
                     newerLoadError.value = ''
                     newestMessageId = null
-                    if (typeof newestMessageCursor !== 'undefined') newestMessageCursor = null
+                    newestMessageCursor = null
                     newerLoadRequestSeq++
                     resetCalendarAvailability()
                     // Every openChat/openTopic/search entry loads a tail-inclusive view through
@@ -17086,8 +17086,8 @@
                 // `land` places the view once the window is drawn. Without it the window is a
                 // jump, which scrolls to its message and outlines it.
                 const loadMessagesAroundId = async (messageId, externalGuard = null, instant = false, hold = false, land = null) => {
-                    const messageDate = typeof jumpDateById !== 'undefined' ? (jumpDateById.get(messageId) || null) : null
-                    if (typeof jumpDateById !== 'undefined') jumpDateById.delete(messageId)
+                    const messageDate = jumpDateById.get(messageId) || null
+                    jumpDateById.delete(messageId)
                     if (!selectedChat.value) return false
                     // Same stale-response idiom as selectChat/selectTopic: bump chatVersion so
                     // in-flight polls/loads for the previous view discard themselves, and re-check
@@ -17148,10 +17148,7 @@
                         // resetMessagePagination, which clears the flag by design.
                         messageWindowIsContiguous.value = topicId == null && !searchFilters
                         newestMessageId = newestLoadedMessageId()
-                        if (typeof newestMessageCursor !== 'undefined') {
-                            newestMessageCursor = typeof newestLoadedMessage === 'function'
-                                ? messageCursor(newestLoadedMessage()) : null
-                        }
+                        newestMessageCursor = messageCursor(newestLoadedMessage())
                         hasMoreNewer.value = !afterFetchComplete || afterRows.length === windowLimit
                         // A short after-page proves the window already reaches the newest
                         // message — stay live. Otherwise (full page, or the after-fetch
@@ -18204,9 +18201,7 @@
                         if (newest) {
                             newestMessageId = newest.id
                             const newestRow = newMessages.find(msg => Number(msg?.id) === newest.id)
-                            if (typeof newestMessageCursor !== 'undefined') {
-                                newestMessageCursor = messageCursor(newestRow) || newestMessageCursor
-                            }
+                            newestMessageCursor = messageCursor(newestRow) || newestMessageCursor
                         }
 
                         if (newMessages.length < limit) {

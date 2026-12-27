@@ -16,6 +16,7 @@ from test_frontend_audit_fixes import (
     _extract_const_arrow_function,
     _run_node,
     _search_predicates,
+    _window_cursors,
 )
 
 # The reader changes no view in these programs: every ticket stays current.
@@ -709,6 +710,7 @@ const hasMoreNewer = ref(true);
 const loadingNewer = ref(false);
 const newerLoadError = ref('');
 let newestMessageId = 5;
+let newestMessageCursor = {id: 5};
 let newerLoadRequestSeq = 0;
 const resetCalendarAvailability = () => {};
 const viewingPinnedWindow = ref(true);
@@ -742,6 +744,7 @@ def test_scroll_to_latest_keeps_the_search_counter_and_its_marks() -> None:
 (async () => {
     await scrollToLatest();
     assert.equal(viewingPinnedWindow.value, false, 'the live tail was reloaded');
+    assert.equal(newestMessageCursor, null);
     assert.equal(messageSearchTotal.value, 160);
     assert.equal(messageSearchIndex.value, 155);
     assert.deepEqual(messageHighlight.value, { query: 'lantern', messageId: null });
@@ -1910,7 +1913,10 @@ def test_selected_chat_hit_reveals_its_transcript(already_loaded: bool) -> None:
             )
             + f"\nconst alreadyLoaded = {str(already_loaded).lower()};\n"
             + """
-const jumpDateById = new Map();
+"""
+            + _window_cursors(html)
+            + """
+const compareMessagesDesc = (a,b) => b.id - a.id;
 let chatVersion = 0;
 let viewEpoch = 0;
 const page = ref(0);

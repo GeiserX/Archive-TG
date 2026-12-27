@@ -120,6 +120,7 @@ let messageSearchDebounceTimer = null
 let galleryReturnState = null
 let oldestMessageCursor = null
 let newestMessageId = null
+let newestMessageCursor = null
 let chatVersion = 0
 let viewEpoch = 0
 let heldLink = null
@@ -190,6 +191,7 @@ _FUNCTIONS = (
     "const messageSortTime = (msg) =>",
     "const compareMessagesDesc = (a, b) =>",
     "const messageCursor = (msg) =>",
+    "const newestLoadedMessage = () =>",
     "const oldestMessageFrom = (messageList) =>",
     "const updateOldestMessageCursor = (loadedMessages) =>",
     "const isNearMessageBottom = (container) =>",

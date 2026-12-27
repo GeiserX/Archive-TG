@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from page import CRATES, INDEX_HTML, NODE
-from test_frontend_audit_fixes import _search_predicates, with_i18n_stubs
+from test_frontend_audit_fixes import _search_predicates, _window_cursors, with_i18n_stubs
 
 
 def _setup_slice(html: str, declaration: str) -> str:
@@ -2754,7 +2754,8 @@ const activeTopicId = () => TOPIC
 const resetCalendarAvailability = () => {}
 const updateOldestMessageCursor = () => {}
 const oldestMessageFrom = () => null
-const messageCursor = () => null
+const moment = { utc: date => ({ isValid: () => true, valueOf: () => Date.parse(date) }) }
+const compareMessagesDesc = (a, b) => Date.parse(b.date) - Date.parse(a.date)
 const showToast = () => {}
 const nextTick = async () => {}
 const stamp = (n) => `2026-07-01T00:00:${String(n).padStart(2, '0')}`
@@ -2774,7 +2775,7 @@ const fetch = async (url) => {
 
 
 def _producer_prelude(html: str) -> str:
-    return _PRODUCER_PRELUDE + _search_predicates(html) + "\n"
+    return _PRODUCER_PRELUDE + _window_cursors(html) + "\n" + _search_predicates(html) + "\n"
 
 
 class TestMessageWindowContiguityIsDeclaredByProducers(unittest.TestCase):
@@ -3540,6 +3541,7 @@ const messagesContainer = ref({ scrollTop: 0 })
 const notificationPermission = ref('denied')
 const document = { hidden: false }
 let newestMessageId = null
+let newestMessageCursor = null
 let newerLoadRequestSeq = 0
 let chatVersion = 0
 let isRefreshing = false
