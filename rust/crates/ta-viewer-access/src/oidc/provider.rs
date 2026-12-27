@@ -201,7 +201,17 @@ impl Oidc {
             ));
         }
         let metadata: Document = serde_json::from_slice(response.body()).map_err(|_| {
-            "Single sign-on provider returned an incomplete configuration".to_owned()
+            // Name only a field we know. The error text can hold provider values.
+            let fields = serde_json::from_slice::<HashMap<String, Value>>(response.body());
+            let missing = fields.ok().and_then(|fields| {
+                ["issuer", "authorization_endpoint", "token_endpoint"]
+                    .into_iter()
+                    .find(|name| !fields.contains_key(*name))
+            });
+            match missing {
+                Some(name) => format!("The provider's discovery document has no {name}"),
+                None => "The provider's discovery document cannot be read".to_owned(),
+            }
         })?;
         // Python strips the configured trailing slash. Preserve the provider's
         // exact spelling for the subsequent signed ID token issuer check.
@@ -221,6 +231,12 @@ impl Oidc {
                 if uri.url().scheme() != "https" {
                     return Err("Single sign-on endpoints must use https".to_owned());
                 }
+                let algs = metadata
+                    .id_token_signing_alg_values_supported
+                    .ok_or_else(|| {
+                        "The provider has a jwks_uri but no id_token_signing_alg_values_supported"
+                            .to_owned()
+                    })?;
                 let keys = CoreJsonWebKeySet::fetch_async(&uri, &self.discovery)
                     .await
                     .map_err(|e| match e {
@@ -231,23 +247,25 @@ impl Oidc {
                         ),
                         _ => "Single sign-on signing key fetch failed".to_owned(),
                     })?;
-                let algs = metadata
-                    .id_token_signing_alg_values_supported
-                    .ok_or_else(|| {
-                        "Single sign-on provider returned an incomplete configuration".to_owned()
-                    })?;
                 (keys, algs)
             }
             None => {
                 let hs = CoreJwsSigningAlgorithm::HmacSha256;
-                if self.secret.len() < 32
-                    || metadata
-                        .id_token_signing_alg_values_supported
-                        .as_ref()
-                        .is_some_and(|v| !v.contains(&hs))
+                // First: without HS256 a longer secret does not help.
+                if metadata
+                    .id_token_signing_alg_values_supported
+                    .as_ref()
+                    .is_some_and(|v| !v.contains(&hs))
                 {
                     return Err(
-                        "Single sign-on provider returned an incomplete configuration".to_owned(),
+                        "The provider has no jwks_uri and does not list HS256 as a signing method"
+                            .to_owned(),
+                    );
+                }
+                if self.secret.len() < 32 {
+                    return Err(
+                        "The provider has no jwks_uri, so OIDC_CLIENT_SECRET needs at least 32 bytes"
+                            .to_owned(),
                     );
                 }
                 (CoreJsonWebKeySet::default(), vec![hs])

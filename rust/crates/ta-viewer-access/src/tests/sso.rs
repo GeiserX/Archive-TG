@@ -826,6 +826,77 @@ async fn a_failed_signing_key_fetch_names_the_http_status() {
 }
 
 #[tokio::test]
+async fn each_unusable_provider_configuration_names_its_cause() {
+    // `None` removes the field.
+    let edited = |edits: &[(&str, Option<Value>)]| {
+        let mut metadata = document();
+        for (name, value) in edits {
+            let fields = metadata.as_object_mut().unwrap();
+            fields.remove(*name);
+            fields.extend(value.clone().map(|value| ((*name).to_owned(), value)));
+        }
+        metadata
+    };
+    const ALGORITHMS: &str = "id_token_signing_alg_values_supported";
+    const SHORT: &str = "short-test-secret";
+    for (secret, metadata, cause) in [
+        (
+            SHORT,
+            edited(&[("token_endpoint", None)]),
+            "The provider's discovery document has no token_endpoint",
+        ),
+        (
+            SHORT,
+            edited(&[("token_endpoint", Some(json!("SYNTHETIC_PROVIDER_VALUE")))]),
+            "The provider's discovery document cannot be read",
+        ),
+        (
+            SHORT,
+            json!("SYNTHETIC_PROVIDER_VALUE"),
+            "The provider's discovery document cannot be read",
+        ),
+        (
+            SHORT,
+            edited(&[(ALGORITHMS, None)]),
+            "The provider has a jwks_uri but no id_token_signing_alg_values_supported",
+        ),
+        (
+            SHORT,
+            edited(&[("jwks_uri", None), (ALGORITHMS, None)]),
+            "The provider has no jwks_uri, so OIDC_CLIENT_SECRET needs at least 32 bytes",
+        ),
+        (
+            CLIENT_SECRET,
+            edited(&[("jwks_uri", None), (ALGORITHMS, Some(json!(["RS256"])))]),
+            "The provider has no jwks_uri and does not list HS256 as a signing method",
+        ),
+        // A longer secret would not help here.
+        (
+            SHORT,
+            edited(&[("jwks_uri", None), (ALGORITHMS, Some(json!(["RS256"])))]),
+            "The provider has no jwks_uri and does not list HS256 as a signing method",
+        ),
+    ] {
+        // The whole line: no secret, no length of it, no value of the provider.
+        assert_eq!(
+            refused_discovery(secret, metadata, response(json!({"keys":[]}))).await,
+            [format!("WARNING - OIDC discovery failed: {cause}")]
+        );
+    }
+    // The last two causes, both corrected: the login starts.
+    let db = memory().await;
+    let mut cfg = settings(&[("OIDC_CLIENT_SECRET", CLIENT_SECRET)]);
+    let usable = edited(&[("jwks_uri", None), (ALGORITHMS, Some(json!(["HS256"])))]);
+    cfg.oidc
+        .as_mut()
+        .unwrap()
+        .mock(move |_| response(usable.clone()));
+    let reply = request(&app(&db, cfg), START, "", &[], 302).await;
+    let location = reply.headers[header::LOCATION].to_str().unwrap();
+    assert!(location.starts_with("https://issuer.example/auth?"));
+}
+
+#[tokio::test]
 async fn oidc_logs_redact_provider_body_credentials_and_untrusted_forwarded_header() {
     let db = memory().await;
     // 1. Provider URL with embedded credentials and query secret must be stripped in startup log.
