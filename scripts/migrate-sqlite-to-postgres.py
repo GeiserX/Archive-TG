@@ -41,6 +41,10 @@ Options:
     --batch-size N   : Records per batch (default: 1000)
     --verify-only    : Only verify migration, don't migrate
     --dry-run        : Show what would be migrated without doing it
+    --only-avatar-history : Add the earlier profile photos that a move made
+                       before 9.16.3 left out, to a PostgreSQL archive in use.
+                       Touches no other table and can run again. With
+                       --dry-run or --verify-only it only counts missing rows.
 """
 
 import argparse
@@ -55,6 +59,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from telegram_archive.db.migrate import (
     MIGRATION_MODELS,
     _count_model_records,
+    backfill_avatar_history,
     migrate_sqlite_to_postgres,
     verify_migration,
 )
@@ -187,6 +192,25 @@ async def run_migration(sqlite_path: str, postgres_url: str, batch_size: int, dr
         return False
 
 
+async def run_avatar_history_backfill(sqlite_path: str, postgres_url: str, dry_run: bool, verify_only: bool) -> bool:
+    """Add only the missing avatar_history rows, or count them. Verifying fails while rows are missing."""
+    logger.info(f"Source: {sqlite_path}")
+    try:
+        counts = await backfill_avatar_history(sqlite_path, postgres_url, dry_run=dry_run or verify_only)
+        logger.info(f"avatar_history: {counts['source']:,} rows in SQLite, {counts['present']:,} already in PostgreSQL")
+        if dry_run or verify_only:
+            logger.info(f"avatar_history: {counts['missing']:,} rows missing, nothing written")
+            return dry_run or not counts["missing"]
+        logger.info(f"avatar_history: {counts['missing']:,} rows added")
+        left = (await backfill_avatar_history(sqlite_path, postgres_url, dry_run=True))["missing"]
+        if left:
+            logger.error(f"avatar_history: {left:,} rows are still missing. Please investigate.")
+        return not left
+    except Exception as e:
+        logger.error(f"avatar_history backfill failed: {e}")
+        return False
+
+
 async def run_verification(sqlite_path: str, postgres_url: str) -> bool:
     """Verify migration by comparing counts."""
     logger.info("=" * 60)
@@ -233,6 +257,11 @@ def main():
     parser.add_argument("--batch-size", "-b", type=int, default=1000, help="Records per batch (default: 1000)")
     parser.add_argument("--verify-only", "-v", action="store_true", help="Only verify migration, do not migrate")
     parser.add_argument("--dry-run", "-n", action="store_true", help="Show what would be migrated without doing it")
+    parser.add_argument(
+        "--only-avatar-history",
+        action="store_true",
+        help="Only add avatar_history rows missing from an archive that was moved before 9.16.3",
+    )
 
     args = parser.parse_args()
 
@@ -243,7 +272,11 @@ def main():
         logger.error(str(e))
         sys.exit(1)
 
-    if args.verify_only:
+    if args.only_avatar_history:
+        success = asyncio.run(
+            run_avatar_history_backfill(sqlite_path, postgres_url, dry_run=args.dry_run, verify_only=args.verify_only)
+        )
+    elif args.verify_only:
         success = asyncio.run(run_verification(sqlite_path, postgres_url))
     else:
         success = asyncio.run(

@@ -6,17 +6,19 @@ Provides tools to migrate data between SQLite and PostgreSQL.
 
 import logging
 import os
+from collections import Counter
 from urllib.parse import quote_plus
 
-from sqlalchemy import func, select, text, tuple_
+from sqlalchemy import func, insert, select, text, tuple_
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from .base import DatabaseManager
 from .cleaning import storable_rows
 from .models import (
     Account,
     AppSettings,
+    AvatarHistory,
     Base,
     Chat,
     ChatFolder,
@@ -50,6 +52,7 @@ MIGRATION_MODELS = [
     Account,
     User,
     Chat,
+    AvatarHistory,
     Message,
     MessageVersion,
     MessageSnapshot,
@@ -76,26 +79,22 @@ MIGRATION_MODELS = [
 # ORM tables the copy leaves behind, each with the reason. A new table lands in
 # MIGRATION_MODELS or here (tests/test_db_migrate.py checks), so a move to
 # PostgreSQL never drops one silently.
-MIGRATION_EXCLUDED = {
-    # Known gap from migration 031, outside the transcription work.
-    "avatar_history": "not copied yet",
-}
+MIGRATION_EXCLUDED: dict[str, str] = {}
 
 # Tables whose integer ``id`` is a serial. Rows are copied with their ids, so
 # the sequence has to move past them or the next insert collides with a copied row.
-SERIAL_ID_MODELS = [MediaTranscript, MediaVersion, ReactionHistory, MessageSnapshot]
+SERIAL_ID_MODELS = [MediaTranscript, MediaVersion, ReactionHistory, MessageSnapshot, AvatarHistory]
 
 
-async def _reset_id_sequence(target: DatabaseManager, model) -> None:
+async def _reset_id_sequence(conn: AsyncConnection, model) -> None:
     """Move a serial ``id`` sequence past the copied rows. The table name is a module constant."""
     table = model.__tablename__
-    async with target.engine.begin() as conn:
-        await conn.execute(
-            text(
-                f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
-                f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"
-            )
+    await conn.execute(
+        text(
+            f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+            f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"
         )
+    )
 
 
 def _is_missing_table_error(exc: Exception, table_name: str) -> bool:
@@ -198,8 +197,9 @@ async def migrate_sqlite_to_postgres(
         # Migration order matters due to foreign key relationships.
         for model in MIGRATION_MODELS:
             counts[model.__tablename__] = await _migrate_table(source, target, model, batch_size)
-        for model in SERIAL_ID_MODELS:
-            await _reset_id_sequence(target, model)
+        async with target.engine.begin() as conn:
+            for model in SERIAL_ID_MODELS:
+                await _reset_id_sequence(conn, model)
 
         logger.info(f"Migration complete: {counts}")
 
@@ -273,6 +273,55 @@ async def _migrate_table(source: DatabaseManager, target: DatabaseManager, model
 
     logger.info(f"  {table_name}: {total} records migrated")
     return total
+
+
+async def backfill_avatar_history(sqlite_path: str, postgres_url: str, *, dry_run: bool = False) -> dict[str, int]:
+    """Add the ``avatar_history`` rows an earlier move left behind, and touch nothing else.
+
+    Releases before 9.16.3 did not copy the table. The target has been in use
+    since, so its own rows may hold the same ids as the old ones: rows are
+    compared by content, and the missing ones take new ids. Readers order by
+    ``seen_at``, not by id. A second run finds every row present and adds none.
+
+    Returns:
+        ``source`` (rows in SQLite), ``present`` (already in PostgreSQL) and
+        ``missing`` (added, or with ``dry_run`` only counted).
+    """
+    # Connecting to a path that does not exist would create an empty archive there.
+    if not os.path.exists(sqlite_path):
+        raise FileNotFoundError(f"SQLite database not found: {sqlite_path}")
+
+    columns = [column for column in AvatarHistory.__table__.c if column.key != "id"]
+    source = DatabaseManager(f"sqlite+aiosqlite:///{sqlite_path}")
+    target = DatabaseManager(postgres_url)
+    try:
+        await source.init()
+        await target.init()
+
+        rows = []
+        async with source.get_session() as session:
+            if await _count_model_records(session, AvatarHistory, missing_table_is_zero=True):
+                rows = (await session.execute(select(*columns).order_by(AvatarHistory.id))).all()
+
+        async with target.engine.begin() as conn:
+            if not dry_run:
+                # Two runs at once would each add the same rows.
+                await conn.execute(text("LOCK TABLE avatar_history IN SHARE ROW EXCLUSIVE MODE"))
+            unmatched = Counter(tuple(row) for row in await conn.execute(select(*columns)))
+            missing = []
+            for row in map(tuple, rows):
+                if unmatched[row]:
+                    unmatched[row] -= 1
+                else:
+                    missing.append(dict(zip((column.key for column in columns), row, strict=True)))
+            if missing and not dry_run:
+                await _reset_id_sequence(conn, AvatarHistory)
+                await conn.execute(insert(AvatarHistory.__table__), missing)
+    finally:
+        await source.close()
+        await target.close()
+
+    return {"source": len(rows), "present": len(rows) - len(missing), "missing": len(missing)}
 
 
 async def verify_migration(sqlite_path: str = None, postgres_url: str = None) -> dict[str, dict[str, int]]:

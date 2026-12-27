@@ -160,7 +160,7 @@ If the SQLite build has no FTS5, the migration skips the index. Message search t
 
 ## Move an existing SQLite archive to PostgreSQL
 
-The backup image ships a mover script. The image entrypoint migrates the empty PostgreSQL database to the newest revision first. The script then copies every table except `avatar_history` and checks the counts.
+The backup image ships a mover script. The image entrypoint migrates the empty PostgreSQL database to the newest revision first. The script then copies every table and checks the counts.
 
 1. Stop both containers:
 
@@ -212,6 +212,7 @@ Mover options:
 | `--batch-size N` | `1000` | Rows per batch. |
 | `--dry-run` | off | Show what would be copied, write nothing. |
 | `--verify-only` | off | Only compare row counts between the two databases. |
+| `--only-avatar-history` | off | Only add the earlier profile photos that a move before 9.16.3 left out. See [Archives moved before 9.16.3](#archives-moved-before-9163). |
 
 Without `--sqlite`, the mover takes the first existing file from `SQLITE_PATH`, `DATABASE_PATH`, `DATABASE_DIR/telegram_backup.db` and `DB_PATH`. Then it tries `/data/db/telegram_backup.db`, `/data/backups/telegram_backup.db` and `./telegram_backup.db`. Without `--postgres`, it uses `DATABASE_URL` when that contains `postgresql`, otherwise the `POSTGRES_*` variables, where `POSTGRES_HOST` is required.
 
@@ -220,8 +221,24 @@ It copies each table in primary-key order and merges rows, so a row that already
 !!! warning "Before you run the mover"
     - Point it only at an empty database.
     - Keep the backup container stopped for the whole copy. Rows written or deleted during the copy can be missed.
-    - The mover does not copy avatar history. The avatar files stay on disk and the current avatar carries over, but the viewer no longer lists earlier profile photos.
     - There is no way back from PostgreSQL to SQLite. Keep the SQLite file.
+
+### Archives moved before 9.16.3
+
+Before 9.16.3 the mover did not copy the list of earlier profile photos, the table `avatar_history`. The photo files stayed on disk, but the viewer does not list them. If you still have the old SQLite file, you can add the list to the PostgreSQL archive you use now:
+
+1. Stop both containers and back up the PostgreSQL database.
+2. Run the command from step 6 above with a 9.16.3 or newer image, and add `--only-avatar-history` at the end:
+
+    ```bash
+    python scripts/migrate-sqlite-to-postgres.py --sqlite /sqlite.db --only-avatar-history
+    ```
+
+3. Start the containers again.
+
+The mover adds only the rows that are missing and writes to no other table. Photos recorded since the move stay. You can run it again: rows that are already there are not added twice. With `--dry-run` it only counts the missing rows. With `--verify-only` it also exits with an error while rows are missing.
+
+Do not run the mover without `--only-avatar-history` on an archive in use. It would overwrite newer rows with the old ones.
 
 To combine two archives, SQLite or PostgreSQL in any mix, use `telegram-archive merge`. See [Merge two archives](../operations/maintenance.md#merge-two-archives).
 
