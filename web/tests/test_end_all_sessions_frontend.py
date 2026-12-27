@@ -24,6 +24,8 @@ let unsubscribes = 0;
 const unsubscribeFromPush = async () => { unsubscribes += 1; };
 const removedKeys = [];
 const forgetChatPositions = () => removedKeys.push('positions');
+const addresses = [];
+const writeChatAddress = ref => addresses.push(ref);
 let signingOut = false;
 const localStorage = { removeItem: key => removedKeys.push(key) };
 """
@@ -53,6 +55,7 @@ nextResponse = reply(200, { success: true, ended: 3, current_session_ended: true
 await endAllSessions(false);
 assert.equal(unsubscribes, 1);
 assert.deepEqual(removedKeys, ['positions', 'push_enabled']);
+assert.deepEqual(addresses, [null], 'the last chat stayed in the address');
 assert.equal(calls.length, 1);
 assert.equal(calls[0].url, '/api/admin/sessions/end-all?keep_current=false');
 assert.equal(calls[0].options.method, 'POST');

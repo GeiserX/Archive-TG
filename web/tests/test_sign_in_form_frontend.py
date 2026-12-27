@@ -31,7 +31,7 @@ const loginForm = ref({ username: '', password: '' });
 const showAdminPanel = ref(false), adminSessionsError = ref(''), adminSessionsMessage = ref('');
 const selectedChat = ref(null);
 const askConfirm = async () => true, unsubscribeFromPush = async () => {};
-const forgetChatPositions = () => {};
+const forgetChatPositions = () => {}, writeChatAddress = () => {};
 const loadAdminAudit = async () => {}, openInitialView = async () => {}, initNotifications = async () => {};
 const startSession = () => { isAuthenticated.value = true; };
 let answer = { ok: true, status: 200, json: async () => ({ success: true, current_session_ended: true, ended: 1 }) };

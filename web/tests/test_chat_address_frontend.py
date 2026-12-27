@@ -87,6 +87,56 @@ def test_selecting_a_chat_writes_its_address_and_closing_clears_it() -> None:
     )
 
 
+def test_signing_out_clears_the_address_and_an_ended_session_keeps_it() -> None:
+    """The next person on this browser does not land on the last chat. A
+    session that ended by itself opens the same chat after the sign-in."""
+    logout = _extract_const_arrow_function(HTML, "performLogout", asynchronous=True)
+    if "const logOut = " in HTML:
+        logout += ";\n" + _extract_const_arrow_function(HTML, "logOut", asynchronous=False)
+    else:
+        logout += ";\nconst logOut = performLogout"
+    end_all = _extract_const_arrow_function(HTML, "endAllSessions", asynchronous=True)
+    stubs = """
+    let signingOut = false, providerUrl = null;
+    const isAuthenticated = ref(true), userRole = ref('viewer'), currentUsername = ref('demo'), showAdminPanel = ref(false);
+    const adminSessionsError = ref(''), adminSessionsMessage = ref('');
+    const forgetChatPositions = () => {}, noteViewPick = () => {}, unsubscribeFromPush = async () => {};
+    const askConfirm = async () => true, adminSessionEnded = () => false, loadAdminAudit = async () => {};
+    const t = (key) => key, plural = (count, one, many) => many;
+    const localStorage = { removeItem() {} };
+    window.location.assign = () => {};
+    let ended = true;
+    const fetch = async () => ({ ok: true, json: async () => ({ logout_url: providerUrl, current_session_ended: ended, ended: 1 }) });
+    const open = () => { selectedChat.value = null; selectedChat.value = { ref: 'r1' }; assert.match(location.search, /chat=r1/); };
+    """
+    _run_node(
+        _program(
+            stubs
+            + logout
+            + ";\n"
+            + end_all
+            + """;
+            for (const url of [null, 'https://sso.example/logout']) {
+                providerUrl = url;
+                open();
+                await logOut();
+                assert.equal(location.search, '?theme=night', 'signing out left the chat in the address');
+            }
+            open();
+            await endAllSessions(false);
+            assert.equal(location.search, '?theme=night', 'ending every session left the chat in the address');
+            // Sessions elsewhere ended, or this one ended by itself: the chat stays.
+            ended = false;
+            open();
+            await endAllSessions(true);
+            assert.match(location.search, /chat=r1/);
+            isAuthenticated.value = false;
+            assert.match(location.search, /chat=r1/);
+            """
+        )
+    )
+
+
 def test_a_message_link_keeps_its_message_while_that_chat_is_open() -> None:
     _run_node(
         _program(

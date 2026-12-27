@@ -63,7 +63,7 @@ const onLinkTokenHashChange = async () => {};
 const openInitialView = async () => {}, initNotifications = async () => {};
 const flushPendingNotificationClick = async () => {}, finishInitialization = () => {};
 const forgetChatPositions = () => {};
-const noteViewPick = () => {}, unsubscribeFromPush = async () => {}, loadAdminAudit = async () => {};
+const noteViewPick = () => {}, writeChatAddress = () => {}, unsubscribeFromPush = async () => {}, loadAdminAudit = async () => {};
 const askConfirm = async () => true;
 const fetch = async (url) => {
     if (url === '/api/auth/check') return AUTH();
