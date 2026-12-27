@@ -125,8 +125,6 @@ fn entity(e: &e::MessageEntity) -> Value {
     v
 }
 
-use ta_capture::rich_message as rich;
-
 fn label(e::TextWithEntities::Entities(t): &e::TextWithEntities) -> &str {
     &t.text
 }
@@ -299,7 +297,7 @@ impl Message<'_> {
                 input["entities"] = m.entities.iter().flatten().map(entity).collect();
                 input["grouped_id"] = m.grouped_id.into();
                 input["media"] = m.media.as_ref().map(media).into();
-                input["rich_message"] = m.rich_message.as_ref().map(rich).into();
+                input["rich_message"] = ta_capture::message_tree(m).into();
                 if let Some(e::MessageFwdHeader::Header(f)) = &m.fwd_from {
                     input["fwd_from"] = json!({"from_id":f.from_id.as_ref().map(marked),"channel_post":f.channel_post,
                         "saved_from_peer":f.saved_from_peer.as_ref().map(marked),"saved_from_msg_id":f.saved_from_msg_id});

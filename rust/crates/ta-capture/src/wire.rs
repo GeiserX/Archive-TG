@@ -371,6 +371,49 @@ pub fn rich(e::RichMessage::Message(r): &e::RichMessage) -> Value {
     value
 }
 
+fn styled(e::TextWithEntities::Entities(t): &e::TextWithEntities) -> Value {
+    let entities: Value = t.entities.iter().map(entity).collect();
+    json!({"_":"TextWithEntities","text":t.text,"entities":entities})
+}
+
+/// A checklist as the tree that the Rich Text Editor gives for the same title
+/// and list, so its text, its formatting and its edits need no other path.
+fn checklist(v: &t::MessageMediaToDo) -> Value {
+    let e::TodoList::List(todo) = &v.todo;
+    let tasks: Value = todo
+        .list
+        .iter()
+        .map(|e::TodoItem::Item(task)| {
+            let done = v
+                .completions
+                .iter()
+                .flatten()
+                .map(|e::TodoCompletion::Completion(c)| c)
+                .find(|c| c.id == task.id);
+            let mut item = json!({"_":"PageListItemText","id":task.id,"checkbox":true,
+                "checked":done.is_some(),"text":styled(&task.title)});
+            if let Some(done) = done {
+                item["completed_by"] = marked(&done.completed_by).ok().into();
+                item["completed_at"] = rich_date(done.date).into();
+            }
+            item
+        })
+        .collect();
+    json!({"_":"RichMessage","blocks":[
+        {"_":"PageBlockTitle","text":styled(&todo.title)},
+        {"_":"PageBlockList","items":tasks}]})
+}
+
+/// The block tree of a message that Telegram sends with an empty text: one
+/// from the Rich Text Editor, or a checklist.
+pub fn message_tree(m: &t::Message) -> Option<Value> {
+    match (&m.rich_message, &m.media) {
+        (Some(tree), _) => Some(rich(tree)),
+        (None, Some(e::MessageMedia::ToDo(list))) => Some(checklist(list)),
+        _ => None,
+    }
+}
+
 fn label(e::TextWithEntities::Entities(t): &e::TextWithEntities) -> &str {
     &t.text
 }
@@ -447,7 +490,7 @@ pub fn regular(m: &t::Message, names: &Names) -> Result<Value> {
     let mut input = json!({"message":m.message,"edit_hide":m.edit_hide,"pinned":m.pinned,
         "post_author":m.post_author,"grouped_id":m.grouped_id,
         "media":m.media.as_ref().map(media)});
-    input["rich_message"] = m.rich_message.as_ref().map(rich).into();
+    input["rich_message"] = message_tree(m).into();
     input["entities"] = m.entities.iter().flatten().map(entity).collect();
     if let Some(e::MessageFwdHeader::Header(f)) = &m.fwd_from {
         let from = f.from_id.as_ref().map(marked).transpose()?;
@@ -480,6 +523,13 @@ pub fn service_action(action: &e::MessageAction) -> Value {
         }
         ChatAddUser(v) => a["users"] = json!(v.users),
         ChatDeleteUser(v) => a["user_id"] = v.user_id.into(),
+        TodoAppendTasks(v) => {
+            a["tasks"] = v
+                .list
+                .iter()
+                .map(|e::TodoItem::Item(task)| label(&task.title))
+                .collect()
+        }
         _ => {}
     }
     a

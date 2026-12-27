@@ -142,6 +142,18 @@ fn service_fields(
     if !text.is_empty() {
         return;
     }
+    // The viewer builds the lines below for old rows without a text. It cannot
+    // build this one, because such a row does not hold the tasks.
+    let tasks = items(&action["tasks"]);
+    if !tasks.is_empty() {
+        let who = name.unwrap_or("Someone");
+        let tasks: Vec<_> = tasks
+            .iter()
+            .map(|task| format!("\"{}\"", plain_label(task)))
+            .collect();
+        *text = format!("{who} added to the checklist: {}", tasks.join(", "));
+        return;
+    }
     let users = items(&action["users"]);
     let joined = sender.is_some() && users.len() == 1 && users[0].as_i64() == sender;
     let left = sender.is_some() && action["user_id"].as_i64() == sender;

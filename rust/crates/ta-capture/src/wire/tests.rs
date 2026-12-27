@@ -441,3 +441,95 @@ fn a_giveaway_ends_at_an_iso_utc_time() {
         Some("2026-09-01T00:00:00+00:00")
     );
 }
+
+fn title(text: &str, entities: Vec<e::MessageEntity>) -> e::TextWithEntities {
+    t::TextWithEntities {
+        text: text.into(),
+        entities,
+    }
+    .into()
+}
+
+fn task(id: i32, text: &str) -> e::TodoItem {
+    t::TodoItem {
+        id,
+        title: title(text, vec![]),
+    }
+    .into()
+}
+
+// Telegram sends a checklist with an empty text, as it does a rich message.
+#[test]
+fn a_checklist_keeps_its_title_and_tasks() {
+    let mut bytes = vec![0; 8];
+    bytes.extend(3_i32.to_bytes());
+    bytes.extend(e::Peer::from(t::PeerUser { user_id: 5 }).to_bytes());
+    bytes.extend(10_i32.to_bytes());
+    bytes.extend(String::new().to_bytes());
+    let mut message = t::Message::from_bytes(&bytes).unwrap();
+    let link = t::MessageEntityTextUrl {
+        offset: 0,
+        length: 4,
+        url: "https://example.invalid/milk".into(),
+    };
+    message.media = Some(
+        t::MessageMediaToDo {
+            todo: t::TodoList {
+                others_can_append: true,
+                others_can_complete: true,
+                title: title("🚲 Trip", vec![]),
+                list: vec![
+                    t::TodoItem {
+                        id: 1,
+                        title: title("Milk", vec![link.into()]),
+                    }
+                    .into(),
+                    task(4, "Bread"),
+                ],
+            }
+            .into(),
+            completions: Some(vec![
+                t::TodoCompletion {
+                    id: 4,
+                    completed_by: t::PeerUser { user_id: 6 }.into(),
+                    date: 60,
+                }
+                .into(),
+            ]),
+        }
+        .into(),
+    );
+    let row = ta_messages::message_snapshot(&regular(&message, &Names::default()).unwrap());
+    assert_eq!(row["text"], "🚲 Trip\n☐ Milk\n☑ Bread");
+    assert_eq!(
+        row["raw_data"]["entities"],
+        json!([
+            {"type":"bold","offset":0,"length":7},
+            {"type":"text_url","offset":10,"length":4,"url":"https://example.invalid/milk"}
+        ])
+    );
+    let tasks = &row["raw_data"]["rich_message"]["blocks"][1]["items"];
+    assert_eq!(tasks[0]["id"], 1);
+    assert_eq!(tasks[0]["checked"], false);
+    assert_eq!(tasks[0].get("completed_by"), None);
+    assert_eq!(tasks[1]["id"], 4);
+    assert_eq!(tasks[1]["checked"], true);
+    assert_eq!(tasks[1]["completed_by"], 6);
+    assert_eq!(tasks[1]["completed_at"], "1970-01-01T00:01:00+00:00");
+}
+
+// Telegram sends the tasks that someone adds later only in this message.
+#[test]
+fn tasks_added_to_a_checklist_are_named() {
+    let action = t::MessageActionTodoAppendTasks {
+        list: vec![task(5, "Eggs"), task(6, "Tea")],
+    };
+    let mut input = service(&action.into(), &Names::default());
+    input["sender"] = json!({"title":"Account A"});
+    let row = ta_messages::message_snapshot(&input);
+    assert_eq!(row["raw_data"]["action_type"], "todo_append_tasks");
+    assert_eq!(
+        row["text"],
+        "Account A added to the checklist: \"Eggs\", \"Tea\""
+    );
+}

@@ -393,3 +393,41 @@ pub(super) async fn an_edit_recheck_adds_no_name(db: Database) {
 async fn sqlite_edit_recheck_adds_no_name() {
     an_edit_recheck_adds_no_name(fixture().await.0).await;
 }
+
+#[tokio::test]
+async fn an_edited_checklist_keeps_its_tasks() {
+    let (db, p) = fixture().await;
+    let store = Store::new(&db, 1, 10).await.unwrap();
+    let s = Synthetic::default();
+    let label = |text: &str| t::TextWithEntities {
+        text: text.into(),
+        entities: vec![],
+    };
+    let mut m = message(1, "");
+    m.media = Some(
+        t::MessageMediaToDo {
+            todo: t::TodoList {
+                others_can_append: false,
+                others_can_complete: false,
+                title: label("Trip").into(),
+                list: vec![
+                    t::TodoItem {
+                        id: 1,
+                        title: label("Milk").into(),
+                    }
+                    .into(),
+                ],
+            }
+            .into(),
+            completions: None,
+        }
+        .into(),
+    );
+    assert_eq!(sync(&store, &s, m).await, 1);
+    let (text, raw) = current(&p).await;
+    assert_eq!(text, "Trip\n☐ Milk");
+    assert_eq!(
+        raw["entities"],
+        json!([{"type":"bold","offset":0,"length":4}])
+    );
+}
