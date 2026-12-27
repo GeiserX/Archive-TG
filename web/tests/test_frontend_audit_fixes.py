@@ -143,7 +143,9 @@ def _window_cursors(html: str) -> str:
     )
 
 
-def _run_node(script: str) -> None:
+def _run_node(script: str, marker: str | None = None) -> None:
+    """Run the script. Node also exits 0 when a promise never settles, so an async
+    program can print ``marker`` at its end to prove that it got there."""
     script = with_i18n_stubs(script)
 
     # SECURITY-REVIEW: The executable path is resolved locally and untrusted input is never passed to a shell.
@@ -159,6 +161,7 @@ def _run_node(script: str) -> None:
         f"stdout:\n{result.stdout}\n"
         f"stderr:\n{result.stderr}"
     )
+    assert marker is None or marker in result.stdout, f"Node behavior test did not reach {marker!r}"
 
 
 def _without_comments(source: str) -> str:
@@ -1862,11 +1865,12 @@ def test_i18n_stubs_keep_strict_mode() -> None:
     assert with_i18n_stubs("const t = (k) => k; t('a')") == "const t = (k) => k; t('a')"
 
 
-@pytest.mark.parametrize(
+_PANEL_LOADERS = pytest.mark.parametrize(
     ("loader", "field"), [("loadChatStats", "chatStats"), ("loadPinnedMessages", "pinnedMessages")]
 )
-def test_newer_panel_request_wins_even_after_reopening_the_same_chat(loader: str, field: str) -> None:
-    html = INDEX_HTML.read_text()
+
+
+def _check_newer_panel_request_wins(loader: str, field: str, source: str) -> None:
     _run_node(
         _STALE_PANEL_FETCH_STUB
         + """
@@ -1875,7 +1879,7 @@ const selectedChat = {value: {ref: 'a'}};
 const chatStats = {}, chatStatsFailed = {}, pinnedMessages = {}, currentPinnedIndex = {};
 const console = {error() {}};
 """
-        + _extract_const_arrow_function(html, loader, asynchronous=True)
+        + source
         + f"""
 (async () => {{
     for (const stale of [i => respond(i, ['old']), i => respondError(i, 503), fail]) {{
@@ -1891,9 +1895,24 @@ const console = {error() {}};
         assert.deepEqual({field}.value, ['new']);
         assert.ok(!chatStatsFailed.value);
     }}
+    process.stdout.write('all stale answers checked');
 }})().catch(e => {{ process.stderr.write(e.stack); process.exit(1); }});
-"""
+""",
+        "all stale answers checked",
     )
+
+
+@_PANEL_LOADERS
+def test_newer_panel_request_wins_even_after_reopening_the_same_chat(loader: str, field: str) -> None:
+    source = _extract_const_arrow_function(INDEX_HTML.read_text(), loader, asynchronous=True)
+    _check_newer_panel_request_wins(loader, field, source)
+
+
+@_PANEL_LOADERS
+def test_a_panel_loader_that_never_answers_fails_its_test(loader: str, field: str) -> None:
+    with pytest.raises(AssertionError, match="did not reach 'all stale answers checked'"):
+        stalled = f"const {loader} = async ref => {{ await fetch(ref); await new Promise(() => {{}}); }};"
+        _check_newer_panel_request_wins(loader, field, stalled)
 
 
 def test_fullscreen_video_keeps_arrow_keys_and_swipes() -> None:
