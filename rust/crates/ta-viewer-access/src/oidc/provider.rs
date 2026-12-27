@@ -507,7 +507,18 @@ impl Oidc {
             return Err("ID token audience mismatch".to_owned());
         }
         if self.claim == "email" && claims.email_verified() == Some(false) {
-            return Err(EMAIL_UNVERIFIED.to_owned());
+            // The typed parser also accepts the string "false". Reject both,
+            // but offer verification advice only for a boolean claim.
+            let payload = id_token
+                .to_string()
+                .split('.')
+                .nth(1)
+                .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if payload.as_ref().and_then(|v| v["email_verified"].as_bool()) == Some(false) {
+                return Err(EMAIL_UNVERIFIED.to_owned());
+            }
+            return Err("Malformed email verification claim".to_owned());
         }
         let values = serde_json::to_value(claims).map_err(|_| "Malformed ID token".to_owned())?;
         let name = values
