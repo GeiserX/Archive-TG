@@ -385,6 +385,20 @@ fn existing(dir: &Path, stem: &str) -> Option<Image> {
     })
 }
 
+/// Replace a picture of 0 bytes, for example from a full disk. A file with
+/// content, a link and anything else stay as they are.
+fn fill_empty(path: &Path, data: &[u8]) -> io::Result<()> {
+    let old = path.symlink_metadata()?;
+    if !old.is_file() || old.len() != 0 {
+        return Ok(());
+    }
+    let mut staged = ta_media::atomic::staged_in(path.parent().unwrap_or(path))?;
+    staged.write_all(data)?;
+    // A file that is no longer `old` stays, and `existing` checks it.
+    ta_media::atomic::replace_committed(path, staged, &old, || Ok::<_, io::Error>(()))?;
+    Ok(())
+}
+
 fn publish(dir: PathBuf, stem: String, data: Vec<u8>) -> io::Result<Image> {
     let mut kinds = IMAGES.iter();
     let Some((_, ext, _)) = kinds.find(|(sig, _, _)| data.starts_with(sig)) else {
@@ -396,7 +410,7 @@ fn publish(dir: PathBuf, stem: String, data: Vec<u8>) -> io::Result<Image> {
     let path = dir.join(format!("{stem}.{ext}"));
     match ta_media::atomic::write_new(&path, |f| f.write_all(&data)) {
         Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => fill_empty(&path, &data)?,
         Err(e) => return Err(e),
     }
     existing(&dir, &stem).ok_or_else(|| io::ErrorKind::InvalidData.into())
