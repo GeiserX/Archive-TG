@@ -19765,9 +19765,13 @@
                             params.set('players', exportPlayers.value ? 'true' : 'false')
                         }
                     }
-                    // Bare dates: the server includes the whole "to" day (#365 tz contract).
-                    if (exportFromDate.value) params.set('from', exportFromDate.value)
-                    if (exportToDate.value) params.set('to', exportToDate.value)
+                    // The picked days are days in the viewer's time zone, and the server
+                    // reads a bare date as UTC, so both go as instants. A full "to" is
+                    // exclusive: the start of the next day, added before the conversion
+                    // so that a clock change keeps the day whole.
+                    const dayStart = (day, plus = 0) => moment.tz(day, 'YYYY-MM-DD', viewerTimezone.value).add(plus, 'day').toISOString()
+                    if (exportFromDate.value) params.set('from', dayStart(exportFromDate.value))
+                    if (exportToDate.value) params.set('to', dayStart(exportToDate.value, 1))
                     const query = params.toString()
                     const url = `/api/chats/${encodeURIComponent(selectedChat.value.ref)}/export${query ? '?' + query : ''}`
                     exportError.value = ''
@@ -23904,15 +23908,16 @@
                     selectedDate.value = moment.utc(first).tz(viewerTimezone.value).locale('en').format('YYYY-MM-DD')
                     jumpToDate()
                 }
-                // An export day as a person reads it: "Aug 16, 2026".
+                // An export day as a person reads it: "Aug 16, 2026". A calendar day has
+                // no time zone, so it is read and written in the same one.
                 const formatDayValue = (dateStr) => {
                     if (!dateStr) return ''
                     try {
                         return new Intl.DateTimeFormat(bcp47For(currentLocale.value), {
-                            month: 'short', day: 'numeric', year: 'numeric',
-                        }).format(moment(dateStr, 'YYYY-MM-DD').toDate())
+                            month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+                        }).format(moment.utc(dateStr, 'YYYY-MM-DD').toDate())
                     } catch (e) {
-                        return moment(dateStr, 'YYYY-MM-DD').locale('en').format('MMM D, YYYY')
+                        return moment.utc(dateStr, 'YYYY-MM-DD').locale('en').format('MMM D, YYYY')
                     }
                 }
 
