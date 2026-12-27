@@ -1738,6 +1738,12 @@ class TelegramListener:
                 self.stats["edits_applied"] += 1
                 logger.debug("📝 Edit applied")
 
+                # Announce what the archive stored: it replaces a U+0000 and can
+                # shorten a text, and what Telegram sent would then not match it.
+                stored = prior or {}
+                new_text = stored.get("new_text", new_text)
+                entities = stored.get("new_entities", entities)
+
                 # A tree still cut short whose text prefixes the archived one: the
                 # archive kept its text and formatting (only the media changed), so
                 # announce what is stored, and leave the viewer's formatting alone.

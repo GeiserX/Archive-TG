@@ -102,7 +102,7 @@ SQLITE_BUSY_TIMEOUT = 60
 # describe a process of the source install, not the archive.
 ACCOUNT_METADATA_KEY = re.compile(
     r"^(?P<base>followed_migrations|whitelist_unresolved_ids|reaction_resweep_cycle_done|import_progress"
-    r"|message_failures_-?\d+)(?:_account_(?P<account>\d+))?$"
+    r"|(?:message_failures|refused_messages)_-?\d+)(?:_account_(?P<account>\d+))?$"
 )
 
 AVATAR_FOLDERS = ("users", "chats")

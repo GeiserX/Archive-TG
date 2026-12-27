@@ -144,6 +144,8 @@ N media file(s) permanently skipped after 5 failed download attempts (raise MEDI
 
 When the backup cannot process a message, it keeps the chat's progress marker before that message and retries it on the next run. After two failed runs, it moves past the message. It records the id in the `metadata` table under the key `message_failures_<chat_id>`. For accounts other than the first, the key ends in `_account_<id>`. The record keeps the newest 500 ids and an exact total. The ids never go to the logs.
 
+A message that the database refuses for one of its values is different: a retry would fail the same way. The backup, the listener and the import leave that message out and go on. They write a `set aside` warning to the log. They also record the id and the kind of error in the `metadata` table, under the key `refused_messages_<chat_id>`, with the same `_account_<id>` ending. The record is written before the progress marker moves. It keeps the 500 highest ids and a total, and an id stays there after a later run stores the message.
+
 ### Statistics
 
 ```bash

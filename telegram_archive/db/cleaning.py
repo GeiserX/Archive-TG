@@ -74,7 +74,10 @@ def safe_detail(error: BaseException, detail: object) -> object:
 
 
 def log_set_aside(what: str, chat_id: int, message_id: int, reason: str, config: Any = None) -> None:
-    """The only trace of a value the database refused: no text and no name."""
+    """The log line of a value the database refused: no text and no name.
+
+    A refused message is also recorded in ``metadata`` (``_record_refused_messages``).
+    """
     logger.warning(
         f"The database refused a {what}, set aside: message {message_id}{chat_id_for_log(chat_id, config)}, {reason}"
     )

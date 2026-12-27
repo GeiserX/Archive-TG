@@ -119,6 +119,7 @@ from .models import (
     ViewerAuditLog,
     ViewerSession,
     ViewerToken,
+    account_metadata_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -316,6 +317,9 @@ TRANSCRIPT_FILL_COLUMNS = frozenset(
 # is a secret.
 TRANSCRIPTION_EVENTS_CURSOR_KEY = "transcription.events_cursor"
 TRANSCRIPTION_SERVER_KEY = "transcription.server"
+
+# How many message ids one chat's record of refused messages keeps, the highest ones.
+REFUSED_MESSAGES_RECORD_LIMIT = 500
 
 
 def _json_list(value: str | None) -> list:
@@ -2869,9 +2873,51 @@ class DatabaseAdapter:
     async def insert_message(self, message_data: dict[str, Any], *, account_id: int) -> bool:
         """Insert a message record; True when the archive did not hold it before.
 
+        A message the database refuses for its value is recorded, and the error is raised.
+
         v6.0.0: media_type, media_id, media_path removed - use insert_media() separately.
         """
-        return await self._write_message(message_data, account_id=account_id)
+        try:
+            return await self._write_message(message_data, account_id=account_id)
+        except Exception as e:
+            if is_data_error(e):
+                refused = {message_data["id"]: error_class(e)}
+                await self._record_refused_messages(message_data["chat_id"], refused, account_id=account_id)
+            raise
+
+    async def _record_refused_messages(self, chat_id: int, refused: dict[int, str], *, account_id: int) -> None:
+        """Keep the ids of messages the database refused, so that they can be found after the logs are gone.
+
+        One JSON record per account and chat in ``metadata``, under
+        ``refused_messages_<chat_id>``: ``messages`` maps the id to the error
+        class, and ``total`` counts also the ids the limit pushed out. An id
+        stays after a later run stored the message, as in ``message_failures_``.
+
+        Raises when the record cannot be written. The caller then fails too,
+        and the chat's position does not move past a message nobody noted.
+        """
+        key = account_metadata_key(f"refused_messages_{chat_id}", account_id)
+        insert_metadata = sqlite_insert if self._is_sqlite else pg_insert
+        async with self.db_manager.async_session_factory() as session:
+            # Written before it is read: this takes SQLite's write lock, and gives
+            # PostgreSQL a row to lock, so two writers never lose each other's ids.
+            await session.execute(
+                insert_metadata(Metadata).values(key=key, value="{}").on_conflict_do_nothing(index_elements=["key"])
+            )
+            stored = await session.scalar(select(Metadata.value).where(Metadata.key == key).with_for_update())
+            record = _raw_data_dict(stored) or {}
+            messages, total = record.get("messages"), record.get("total")
+            messages = messages if isinstance(messages, dict) else {}
+            messages = {key: reason for key, reason in messages.items() if key.lstrip("-").isdecimal()}
+            new = {str(message_id): reason for message_id, reason in refused.items() if str(message_id) not in messages}
+            total = (total if isinstance(total, int) else len(messages)) + len(new)
+            kept = sorted((messages | new).items(), key=lambda item: int(item[0]))[-REFUSED_MESSAGES_RECORD_LIMIT:]
+            await session.execute(
+                update(Metadata)
+                .where(Metadata.key == key)
+                .values(value=json.dumps({"total": total, "messages": dict(kept)}))
+            )
+            await session.commit()
 
     async def _write_message(self, message_data: dict[str, Any], *, account_id: int) -> bool:
         """One message in its own transaction; a text too big for the search column is stored shortened."""
@@ -2910,8 +2956,9 @@ class DatabaseAdapter:
 
         When the database refuses a value, the transaction is rolled back and
         each message is written in its own. Returns the messages that could
-        not be stored even so, id to error class: normally empty. Every other
-        error is raised, as for a whole batch.
+        not be stored even so, id to error class: normally empty. They are
+        recorded before this returns, so before any caller moves the chat's
+        position. Every other error is raised, as for a whole batch.
 
         v6.0.0: media_type, media_id, media_path removed - use insert_media() separately.
         """
@@ -2924,6 +2971,7 @@ class DatabaseAdapter:
         except Exception as e:
             if not is_data_error(e):
                 raise
+        by_chat: dict[int, dict[int, str]] = {}
         for m in messages_data:
             try:
                 await self._write_message(m, account_id=account_id)
@@ -2931,6 +2979,9 @@ class DatabaseAdapter:
                 if not is_data_error(e):
                     raise
                 refused[m["id"]] = error_class(e)
+                by_chat.setdefault(m["chat_id"], {})[m["id"]] = refused[m["id"]]
+        for chat_id, messages in by_chat.items():
+            await self._record_refused_messages(chat_id, messages, account_id=account_id)
         return refused
 
     async def get_messages_by_date_range(
@@ -3700,7 +3751,9 @@ class DatabaseAdapter:
         ``"not_found"`` (message not archived). ``prior`` is a snapshot of the
         superseded row ({text, sender_id, sender_name, is_outgoing}) on "applied", captured
         in the same transaction so the event webhook gets race-free old text;
-        None otherwise.
+        None otherwise. It also carries ``new_text`` and ``new_entities``, the
+        text and formatting as they were stored: that is what callers announce,
+        because the database cannot hold everything Telegram sends.
 
         With ``update_entities`` the caller also owns ``raw_data["rich_message"]``
         (#470): ``rich_message`` replaces the stored block tree, None drops it,
@@ -3776,6 +3829,8 @@ class DatabaseAdapter:
                 "sender_id": message.sender_id,
                 "sender_name": message.sender_name,
                 "is_outgoing": message.is_outgoing,
+                "new_text": new_text,
+                "new_entities": entities,
             }
             await self._record_message_version(
                 session=session,

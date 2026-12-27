@@ -1,0 +1,2 @@
+- An edit now reaches the open viewer and the event webhook exactly as the archive stored it. Before, a text or link with a character the database cannot hold, or a text too long for the search index, was announced as Telegram sent it and changed after a reload.
+- A message the database refuses is now recorded in the `metadata` table, under `refused_messages_<chat_id>`, before the chat's progress marker moves. Before, a line in the log was the only trace. `telegram-archive merge` carries the record over.
