@@ -591,12 +591,12 @@ impl Tx {
         row: CurrentMedia,
         file_id: i64,
         kind: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let id = row.id;
         let next = self
             .next_media_id(v.account, &format!("{}_{}_{kind}", v.chat, v.message))
             .await?;
-        self.keep_version(v).await?;
+        let kept = self.keep_version(v).await?;
         run!(self,"INSERT INTO media_versions(account_id,chat_id,message_id,media_id,type,telegram_file_id,
             file_path,file_name,file_size,mime_type,width,height,duration,content_hash,downloaded,download_date,
             skip_reason,first_seen,date,captured_at,source)
@@ -609,24 +609,26 @@ impl Tx {
             download_attempts=0,download_date=NULL,skip_reason=NULL,created_at=$7
             WHERE account_id=$1 AND chat_id=$2 AND message_id=$3 AND id=$4",
             v.account,v.chat,v.message,id,next,file_id.to_string(),Stamp(v.now),kind);
-        Ok(())
+        Ok(kept)
     }
 
-    /// As in 9.x, a version that cannot be stored costs only itself. The
-    /// message, its batch and the cursor are still written. On a lost
-    /// connection the rollback fails too and ends the transaction.
-    async fn keep_version(&mut self, v: &Version<'_>) -> Result<()> {
+    /// False when the version cannot be stored. The caller then keeps the old
+    /// text and its edit date, and a later run tries the edit again. The rest
+    /// of the batch and the cursor are still written. On a lost connection the
+    /// rollback fails too and ends the transaction.
+    async fn keep_version(&mut self, v: &Version<'_>) -> Result<bool> {
         run!(self, "SAVEPOINT message_version");
-        if let Err(e) = self.write_version(v).await {
+        let written = self.write_version(v).await;
+        if let Err(e) = &written {
             run!(self, "ROLLBACK TO SAVEPOINT message_version");
             ta_say::say!(
                 Warn,
                 "db.adapter",
-                "Could not record a message version ({e}); message update continues"
+                "Could not record a message version ({e}); the message keeps its old text"
             );
         }
         run!(self, "RELEASE SAVEPOINT message_version");
-        Ok(())
+        Ok(written.is_ok())
     }
 
     async fn write_version(&mut self, v: &Version<'_>) -> Result<()> {
@@ -790,13 +792,15 @@ impl Tx {
             source: if backup { "backup" } else { "listener" },
         };
         let media = item.media.as_ref();
+        let mut kept = true;
         let replaced = if let Some(id) = media.and_then(|f| f.file_id)
             && m.edit_date.is_some()
             && (m.edit_date > edited || (!edit_hide && m.edit_date == edited))
             && let Some(row) = self.current_media(a, chat, m.id).await?
             && row.conflicts(media.map_or("document", |f| f.kind), &id.to_string())
         {
-            self.replace_document(&v, row, id, media.map_or("document", |f| f.kind))
+            kept = self
+                .replace_document(&v, row, id, media.map_or("document", |f| f.kind))
                 .await?;
             true
         } else {
@@ -837,7 +841,7 @@ impl Tx {
         // state. The unique hash collapses duplicate rows, but PostgreSQL
         // consumes a sequence value on each insert attempt, as in Python.
         if apply {
-            self.keep_version(&v).await?;
+            kept = kept && self.keep_version(&v).await?;
         } else if backup && !truncated && !same_text && m.edit_date < edited {
             self.keep_version(&Version {
                 text: Some(&m.text),
@@ -851,6 +855,8 @@ impl Tx {
             })
             .await?;
         }
+        // Without a version of it, the old text and its format stay.
+        let apply = apply && kept;
         let before = previous.clone();
         if fields.is_some() && mergeable {
             self.merge_payloads(a, chat, m.id, receipt, &mut previous, raw)
@@ -882,7 +888,8 @@ impl Tx {
                 values
                     .entry("entities")
                     .or_insert_with(|| raw["entities"].clone());
-                if let Some(tree) = raw.get("rich_message")
+                if kept
+                    && let Some(tree) = raw.get("rich_message")
                     && (values
                         .get("rich_message")
                         .is_none_or(|old| old["part"] == true))
@@ -890,7 +897,7 @@ impl Tx {
                     values.insert("rich_message".into(), tree.clone());
                 }
             }
-            if truncated && replaced && m.edit_date > edited {
+            if truncated && replaced && kept && m.edit_date > edited {
                 run!(
                     self,
                     "UPDATE messages SET raw_data=$4,edit_date=$5,edit_hide=$6 WHERE account_id=$1 AND chat_id=$2 AND id=$3",

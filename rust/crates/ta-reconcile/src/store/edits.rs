@@ -57,6 +57,7 @@ impl Tx {
         clean::json(pg, &mut raw);
         let mut dirty = false;
         let mut applied = false;
+        let mut kept = true;
         let mut snapshot = wire::snapshot(m, expanded);
         clean::json(pg, &mut snapshot);
         let incoming = &snapshot["raw_data"];
@@ -111,7 +112,10 @@ impl Tx {
                         .iter()
                         .any(|&k| raw.get(k).is_some_and(|v| v != &incoming[k]));
                 if replaced || text != old.as_deref() || formatting {
-                    self.version(key, old.as_deref(), since, &raw).await?;
+                    kept = self.version(key, old.as_deref(), since, &raw).await?;
+                    applied = kept;
+                }
+                if applied {
                     run!(
                         self,
                         "UPDATE messages SET text=$4,edit_date=$5,edit_hide=$6
@@ -123,9 +127,8 @@ impl Tx {
                         Stamp(remote),
                         i32::from(m.edit_hide)
                     );
-                    applied = true;
                 }
-                if !truncated {
+                if !truncated && kept {
                     for k in ["entities", "rich_message"] {
                         if applied || raw.get(k).is_none() {
                             if let Some(value) = incoming.get(k) {
@@ -170,19 +173,21 @@ impl Tx {
         text: Option<&str>,
         since: Time,
         raw: &Value,
-    ) -> Result<()> {
-        // As in 9.x, a version that cannot be stored costs only itself.
+    ) -> Result<bool> {
+        // False when the version cannot be stored. The message then keeps its
+        // old text and edit date, and the next check tries the edit again.
         run!(self, "SAVEPOINT message_version");
-        if let Err(e) = self.write_version(key, text, since, raw).await {
+        let written = self.write_version(key, text, since, raw).await;
+        if let Err(e) = &written {
             run!(self, "ROLLBACK TO SAVEPOINT message_version");
             ta_say::say!(
                 Warn,
                 "db.adapter",
-                "Could not record a message version ({e}); message update continues"
+                "Could not record a message version ({e}); the message keeps its old text"
             );
         }
         run!(self, "RELEASE SAVEPOINT message_version");
-        Ok(())
+        Ok(written.is_ok())
     }
 
     async fn write_version(

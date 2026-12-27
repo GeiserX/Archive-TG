@@ -939,7 +939,7 @@ async fn a_database_lost_on_the_last_batch_fails_the_pass() {
 }
 
 /// Messages 3 and 5 hold a damaged value and message 6 an old version that the
-/// database refuses. The other edits and the deletion of the batch are saved.
+/// database refuses, so its old text stays. The other edits and the deletion of the batch are saved.
 async fn damaged_rows_cost_only_themselves(db: &Database, refuse: &'static str) {
     let seed = "INSERT INTO messages(account_id,chat_id,id,date,text,is_outgoing,is_pinned,raw_data)
           VALUES(1,42,3,CURRENT_TIMESTAMP,'before',0,0,'[1]'),(1,42,4,CURRENT_TIMESTAMP,'before',0,0,NULL),
@@ -966,7 +966,7 @@ async fn damaged_rows_cost_only_themselves(db: &Database, refuse: &'static str) 
     s.reply(page);
     s.access.borrow_mut().push_back(Ok(true));
     let r = run(&store, &s, &config(), vec![42], false).await.unwrap();
-    assert_eq!((r.failed_batches, r.edited, r.deleted), (0, 3, 1));
+    assert_eq!((r.failed_batches, r.edited, r.deleted), (0, 2, 1));
     const READ: &str =
         "SELECT id FROM messages WHERE account_id=1 AND chat_id=42 AND text='after' ORDER BY id";
     const VERSIONS: &str = "SELECT message_id FROM message_versions ORDER BY message_id";
@@ -980,7 +980,15 @@ async fn damaged_rows_cost_only_themselves(db: &Database, refuse: &'static str) 
             .unwrap(),
         );
     }
-    assert_eq!(found, [vec![4, 6, 7], vec![4, 7]]);
+    assert_eq!(found, [vec![4, 7], vec![4, 7]]);
+    const OLD: &str = "SELECT id FROM messages WHERE account_id=1 AND chat_id=42 AND id=6
+        AND text='before' AND edit_date IS NULL AND COALESCE(raw_data,'') NOT LIKE '%entities%'";
+    let old: Vec<i64> = match db {
+        Database::Sqlite(p) => sqlx::query_scalar(OLD).fetch_all(p).await,
+        Database::Postgres(p) => sqlx::query_scalar(OLD).fetch_all(p).await,
+    }
+    .unwrap();
+    assert_eq!(old, [6]);
 }
 
 #[tokio::test]

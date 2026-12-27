@@ -970,7 +970,7 @@ async fn postgres_capture() {
     a_long_wait_costs_one_chat(&db, &a).await;
     the_flag_outlives_the_messages(&db, &a).await;
     the_count_leaves_the_account_free(pool, &db, &a).await;
-    a_version_that_fails_costs_only_itself(&db, &a).await;
+    a_version_that_fails_keeps_the_old_text(&db, &a).await;
     a_cut_connection_costs_no_chat(pool, &db, &a).await;
     late_reset_after_three_starts(&db, &a).await;
     first_starts_without_a_stored_stamp(&db, &socket).await;
@@ -4502,9 +4502,10 @@ async fn an_error_in_one_chat_leaves_the_others() {
     a_long_wait_costs_one_chat(&db, &a).await;
 }
 
-/// The old version of message 2 can never be stored. That costs no message
-/// and does not hold the chat at its cursor.
-async fn a_version_that_fails_costs_only_itself(db: &Database, a: &Archive) {
+/// The old version of message 2 cannot be stored. So the message keeps its old
+/// text, format and edit date until a version can be stored. That costs no other
+/// message and does not hold the chat at its cursor.
+async fn a_version_that_fails_keeps_the_old_text(db: &Database, a: &Archive) {
     empty(db).await;
     sql(db, "DELETE FROM message_versions".into()).await;
     let two = 2.try_into().unwrap();
@@ -4530,7 +4531,7 @@ async fn a_version_that_fails_costs_only_itself(db: &Database, a: &Archive) {
         m.text = format!("edited {}", m.id);
         m.edit_date = Some(time() + TimeDelta::hours(1));
     }
-    let mut client = Transport::new(edited);
+    let mut client = Transport::new(edited.clone());
     a.sweep(&mut client, time() + TimeDelta::hours(2), two)
         .await
         .unwrap();
@@ -4545,21 +4546,39 @@ async fn a_version_that_fails_costs_only_itself(db: &Database, a: &Archive) {
         Database::Sqlite(p) => sqlx::query_as(READ).fetch_one(p).await.unwrap(),
         Database::Postgres(p) => sqlx::query_as(READ).fetch_one(p).await.unwrap(),
     };
-    assert_eq!(row, (5, 5, 2, 2));
+    assert_eq!(row, (4, 5, 2, 2));
+    const OLD: &str = "SELECT COUNT(*) FROM messages
+        WHERE chat_id=44 AND id=2 AND text='item 2' AND edit_date IS NULL";
+    let old: (i64,) = match db {
+        Database::Sqlite(p) => sqlx::query_as(OLD).fetch_one(p).await.unwrap(),
+        Database::Postgres(p) => sqlx::query_as(OLD).fetch_one(p).await.unwrap(),
+    };
+    assert_eq!(old.0, 1);
     let on = if matches!(db, Database::Postgres(_)) {
         "ON message_versions"
     } else {
         ""
     };
     sql(db, format!("DROP TRIGGER no_version {on}")).await;
+    // Once the version can be stored, the same edit goes in.
+    sql(db, "UPDATE sync_status SET last_message_id=0".into()).await;
+    let mut client = Transport::new(edited);
+    a.sweep(&mut client, time() + TimeDelta::hours(3), two)
+        .await
+        .unwrap();
+    let row: (i64, i64, i64, i64) = match db {
+        Database::Sqlite(p) => sqlx::query_as(READ).fetch_one(p).await.unwrap(),
+        Database::Postgres(p) => sqlx::query_as(READ).fetch_one(p).await.unwrap(),
+    };
+    assert_eq!(row, (5, 5, 2, 3));
     sql(db, "DELETE FROM message_versions".into()).await;
     empty(db).await;
 }
 
 #[tokio::test]
-async fn a_failed_message_version_costs_only_itself() {
+async fn a_failed_message_version_keeps_the_old_text() {
     let (db, _, _dir, a) = setup().await;
-    a_version_that_fails_costs_only_itself(&db, &a).await;
+    a_version_that_fails_keeps_the_old_text(&db, &a).await;
 }
 
 async fn counted(db: &Database) -> i64 {

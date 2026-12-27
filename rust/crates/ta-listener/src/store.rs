@@ -33,6 +33,8 @@ pub(super) enum Outcome {
     /// The rest of a cut text came after an edit removed the text.
     Removed,
     Unchanged,
+    /// The old text has no version yet, so the new one is not stored.
+    Held,
 }
 
 enum Tx {
@@ -925,6 +927,7 @@ impl Listener<'_> {
                 cut.encode()
             );
         } else if edit
+            && !matches!(outcome, Outcome::Held)
             && row["text_may_be_truncated"] != true
             && let Message::Regular(m) = msg
         {
@@ -996,6 +999,8 @@ impl Listener<'_> {
         if let (Some(msg), Some(prior)) = (full, prior) {
             let update = self.update_text(&mut tx, &msg, row, prior, cut.edit, None);
             match update.await?.unwrap_or(Outcome::Unchanged) {
+                // The journal row stays, so the next start tries again.
+                Outcome::Held => return Ok(Outcome::Unchanged),
                 Outcome::Unchanged if removed => {}
                 done => outcome = done,
             }
@@ -1075,8 +1080,60 @@ impl Listener<'_> {
                         && ((stamp > edited && (entities_changed || rich_changed))
                             || (edit && stamp == edited && entities_changed))
                 };
+        let since = if hidden == Some(1) {
+            date
+        } else {
+            edited.unwrap_or(date)
+        };
+        // Without a version of it, the old text stays with its format and its edit
+        // date. The check for edits reads the message again.
+        let mut held = false;
+        if apply && !completed {
+            write!(tx, "SAVEPOINT message_version");
+            let kept: Result<()> = async {
+                let mut payload = json!({"chat_id":c,"date":since.format("%FT%T%.6f").to_string(),"message_id":id,"text":old});
+                payload.sort_all_objects();
+                let entities = previous
+                    .get("entities")
+                    .filter(|v| v.as_array().is_some_and(|spans| !spans.is_empty()))
+                    .map(archive_json);
+                let rich = previous
+                    .get("rich_message")
+                    .filter(|v| !v.is_null())
+                    .map(archive_json);
+                let mut hash = hex::encode(Sha256::digest(payload.to_string()));
+                let conflict: Option<(Option<String>,)> = rows!(
+                    tx,
+                    fetch_optional,
+                    "SELECT entities FROM message_versions WHERE account_id=$1 AND change_hash=$2 AND source IS NOT NULL",
+                    a,
+                    &hash
+                );
+                if conflict.is_some_and(|(prior,)| prior != entities) {
+                    payload["entities"] = previous["entities"].clone();
+                    payload.sort_all_objects();
+                    hash = hex::encode(Sha256::digest(payload.to_string()));
+                }
+                write!(tx,"INSERT INTO message_versions(account_id,chat_id,message_id,text,date,change_hash,captured_at,entities,rich_message,source)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'listener') ON CONFLICT(account_id,change_hash) DO NOTHING",
+                    a,c,id,old.as_deref(),Stamp(since),hash,Stamp(ta_clock::now().naive_utc()),entities,rich);
+                Ok(())
+            }
+            .await;
+            if let Err(e) = kept {
+                held = true;
+                write!(tx, "ROLLBACK TO SAVEPOINT message_version");
+                ta_say::say!(
+                    Warn,
+                    "db.adapter",
+                    "Could not record a message version ({e}); the message keeps its old text"
+                );
+            }
+            write!(tx, "RELEASE SAVEPOINT message_version");
+        }
+        let apply = apply && !held;
         if let Some(raw) = archived.as_mut() {
-            if !partial && (apply || text == old_text) {
+            if !partial && !held && (apply || text == old_text) {
                 for key in ["entities", "rich_message"] {
                     if apply || (raw.get(key).is_none() && incoming[key] != json!([])) {
                         if incoming[key].is_null() {
@@ -1108,7 +1165,11 @@ impl Listener<'_> {
             }
         }
         if !apply {
-            return Ok(Some(Outcome::Unchanged));
+            return Ok(Some(if held {
+                Outcome::Held
+            } else {
+                Outcome::Unchanged
+            }));
         }
         if completed {
             write!(
@@ -1118,52 +1179,6 @@ impl Listener<'_> {
             );
             return Ok(Some(Outcome::Completed));
         }
-        let since = if hidden == Some(1) {
-            date
-        } else {
-            edited.unwrap_or(date)
-        };
-        // As in 9.x, a version that cannot be stored costs only itself.
-        write!(tx, "SAVEPOINT message_version");
-        let kept: Result<()> = async {
-            let mut payload = json!({"chat_id":c,"date":since.format("%FT%T%.6f").to_string(),"message_id":id,"text":old});
-            payload.sort_all_objects();
-            let entities = previous
-                .get("entities")
-                .filter(|v| v.as_array().is_some_and(|spans| !spans.is_empty()))
-                .map(archive_json);
-            let rich = previous
-                .get("rich_message")
-                .filter(|v| !v.is_null())
-                .map(archive_json);
-            let mut hash = hex::encode(Sha256::digest(payload.to_string()));
-            let conflict: Option<(Option<String>,)> = rows!(
-                tx,
-                fetch_optional,
-                "SELECT entities FROM message_versions WHERE account_id=$1 AND change_hash=$2 AND source IS NOT NULL",
-                a,
-                &hash
-            );
-            if conflict.is_some_and(|(prior,)| prior != entities) {
-                payload["entities"] = previous["entities"].clone();
-                payload.sort_all_objects();
-                hash = hex::encode(Sha256::digest(payload.to_string()));
-            }
-            write!(tx,"INSERT INTO message_versions(account_id,chat_id,message_id,text,date,change_hash,captured_at,entities,rich_message,source)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'listener') ON CONFLICT(account_id,change_hash) DO NOTHING",
-                a,c,id,old.as_deref(),Stamp(since),hash,Stamp(ta_clock::now().naive_utc()),entities,rich);
-            Ok(())
-        }
-        .await;
-        if let Err(e) = kept {
-            write!(tx, "ROLLBACK TO SAVEPOINT message_version");
-            ta_say::say!(
-                Warn,
-                "db.adapter",
-                "Could not record a message version ({e}); message update continues"
-            );
-        }
-        write!(tx, "RELEASE SAVEPOINT message_version");
         write!(
             tx,
             "UPDATE messages SET text=$4,edit_date=$5,edit_hide=$6 WHERE account_id=$1 AND chat_id=$2 AND id=$3",
