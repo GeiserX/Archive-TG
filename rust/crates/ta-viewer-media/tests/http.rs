@@ -511,6 +511,44 @@ async fn avatar_fallback_stays_within_the_accounts_own_photos() {
     }
 }
 
+/// The only file work of a media page is the lookup of the media folder. While
+/// that waits for the disk, the one worker goes on with other work.
+#[test]
+fn a_slow_media_folder_does_not_hold_up_other_requests() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = sqlite(SEED).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("media");
+        let router = router_with_options(
+            db,
+            Options {
+                media_root: root.clone(),
+                ..Options::default()
+            },
+        );
+        let app = client(&router, "viewer", false, r#"["room"]"#);
+        let (free, busy) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || busy.recv());
+        let page = get(&app, "/api/chats/room/media");
+        tokio::pin!(page);
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut page).await;
+        assert!(early.is_err(), "the worker read the folder itself");
+        free.send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+        assert!(!page.await.is_empty());
+        // The folder is looked up again on each request, so one that appears
+        // later is found.
+        request(&app, "/media/room/1_photo", &[], 404).await;
+        fixtures(&root);
+        request(&app, "/media/room/1_photo", &[], 200).await;
+    });
+}
+
 #[tokio::test]
 async fn a_recorded_avatar_is_served_without_its_history() {
     let db = sqlite(

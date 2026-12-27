@@ -32,11 +32,13 @@ pub(super) struct Job {
     is_video: bool,
 }
 
+/// A cache folder, and its guard when it is a temporary one.
+type Folder = (PathBuf, Option<tempfile::TempDir>);
 type Pending = watch::Receiver<Option<Option<PathBuf>>>;
 
 pub(super) struct Cache {
     configured: Option<PathBuf>,
-    state: std::sync::Mutex<HashMap<PathBuf, (PathBuf, Option<tempfile::TempDir>)>>,
+    state: std::sync::Mutex<HashMap<PathBuf, Folder>>,
     // One shared generation per destination, as in 9.x. Waiters only watch it,
     // so a cancelled request never stops or repeats the work.
     inflight: std::sync::Mutex<HashMap<PathBuf, Pending>>,
@@ -50,10 +52,7 @@ impl Drop for Done {
         self.0.pending().remove(&self.1);
     }
 }
-fn open_cache(
-    media: &Path,
-    configured: Option<&Path>,
-) -> Option<(PathBuf, Option<tempfile::TempDir>)> {
+fn open_cache(media: &Path, configured: Option<&Path>) -> Option<Folder> {
     let dir = ta_export::media::thumbnail_cache_dir(media, configured);
     if std::fs::create_dir_all(&dir).is_ok()
         && let Ok(path) = dir.canonicalize()
@@ -81,18 +80,25 @@ impl Cache {
             failed: Mutex::new(HashMap::new()),
         }
     }
-    fn cache_root(&self, media: &Path) -> Option<PathBuf> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((path, _)) = guard.get(media) {
+    fn roots(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Folder>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    async fn cache_root(&self, media: &Path) -> Option<PathBuf> {
+        if let Some((path, _)) = self.roots().get(media) {
             return Some(path.clone());
         }
-        let created = open_cache(media, self.configured.as_deref())?;
-        let path = created.0.clone();
-        guard.insert(media.to_path_buf(), created);
-        Some(path)
+        let (folder, configured) = (media.to_owned(), self.configured.clone());
+        let created =
+            tokio::task::spawn_blocking(move || open_cache(&folder, configured.as_deref()))
+                .await
+                .ok()??;
+        // Of two requests at once, both use the folder of the first.
+        let mut roots = self.roots();
+        let (path, _) = roots.entry(media.to_owned()).or_insert(created);
+        Some(path.clone())
     }
     async fn destination(&self, media: &Path, rel: &Path) -> Option<PathBuf> {
-        let root = self.cache_root(media)?;
+        let root = self.cache_root(media).await?;
         let mut dir = root;
         for segment in Path::new("320").iter().chain(rel.parent()?.iter()) {
             dir.push(segment);
@@ -209,7 +215,7 @@ impl Cache {
     /// The old 400px still for `entry`, unless another image or video in its
     /// chat folder shares the stem it was keyed by (9.x thumbnails.py:244-256).
     async fn legacy_still(&self, media: &Path, entry: &Path, dest: &Path) -> Option<PathBuf> {
-        let root = self.cache_root(media)?;
+        let root = self.cache_root(media).await?;
         let rel = dest.strip_prefix(root.join("320")).ok()?;
         let still = root
             .join("400")
@@ -275,7 +281,7 @@ pub(super) async fn thumbnail(
 ) -> Result<Response> {
     let chat = app.chat(&user, &reference).await?;
     let size = integer("path", "size", &size)?;
-    let root = app.download_root(&user)?;
+    let root = app.download_root(&user).await?;
     let row = app.row(&chat, &key).await?;
     if !matches!(size, 200 | 320 | 400) {
         return Err(unavailable());
@@ -358,6 +364,41 @@ mod tests {
             .unwrap();
             assert_eq!(viewer, saved.path().join("320/7/clip.mp4.webp"));
         }
+    }
+
+    /// A cache folder for a media folder that appears after the start is made
+    /// off the async worker, and only once.
+    #[test]
+    fn a_new_cache_folder_does_not_hold_up_the_worker() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let media = tmp.path().canonicalize().unwrap();
+            let folder = ta_export::media::thumbnail_cache_dir(&media, None);
+            let cache = Cache::new(None, None);
+            let (free, busy) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || busy.recv());
+            let rel = Path::new("7/a.png");
+            let both = async {
+                tokio::join!(
+                    cache.destination(&media, rel),
+                    cache.destination(&media, rel)
+                )
+            };
+            tokio::pin!(both);
+            let early = tokio::time::timeout(Duration::from_millis(50), &mut both).await;
+            assert!(early.is_err());
+            assert!(!folder.exists(), "the worker made the folder itself");
+            free.send(()).unwrap();
+            blocker.await.unwrap().unwrap();
+            let (first, second) = both.await;
+            assert!(first.is_some());
+            assert_eq!(first, second);
+        });
     }
 
     /// The lines of one request for chat 7's `name`, asked for twice: a file

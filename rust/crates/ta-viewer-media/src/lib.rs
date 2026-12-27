@@ -213,15 +213,21 @@ impl App {
             .ok_or_else(|| missing("Chat not found"))?;
         Ok(Chat { account, id, kind })
     }
-    fn resolved_root(&self) -> Option<files::Root> {
-        files::Root::new(&self.options.media_root)
+    /// The media folder as it is now. A slow disk holds up this request only.
+    async fn resolved_root(&self) -> Option<files::Root> {
+        let media = self.options.media_root.clone();
+        tokio::task::spawn_blocking(move || files::Root::new(&media))
+            .await
+            .ok()
+            .flatten()
     }
-    fn root(&self) -> Result<files::Root> {
+    async fn root(&self) -> Result<files::Root> {
         self.resolved_root()
+            .await
             .ok_or_else(|| missing("Media directory not configured"))
     }
-    fn download_root(&self, user: &Principal) -> Result<files::Root> {
-        let root = self.root()?;
+    async fn download_root(&self, user: &Principal) -> Result<files::Root> {
+        let root = self.root().await?;
         if user.no_download {
             return Err(forbidden("Downloads disabled for this account"));
         }
@@ -346,7 +352,7 @@ async fn media(
         .map(|v| integer("query", "download", v))
         .transpose()?
         .unwrap_or(0);
-    let root = app.download_root(&user)?;
+    let root = app.download_root(&user).await?;
     let row = app.row(&chat, &key).await?;
     let path = files::resolve(
         &root,

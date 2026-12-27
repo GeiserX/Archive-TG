@@ -396,7 +396,7 @@ async fn launch(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| missing("Not configured"))?;
-    let root = app.download_root(user)?;
+    let root = app.download_root(user).await?;
     let row = app.row(&chat, key).await?;
     let path = files::resolve(
         &root,
