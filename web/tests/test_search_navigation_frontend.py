@@ -897,6 +897,7 @@ const messageSearchQuery = ref('lantern');
 const deletedOnly = ref(false);
 const editedOnly = ref(false);
 const chatSearchHits = ref([{ id: 2 }]);
+const computed = getter => ({ get value() { return getter(); } });
 const openDeletedMessages = ref({});
 const selectedChat = ref({ id: 77 });
 const deletedFoldable = msg => !!msg.is_deleted;
@@ -904,11 +905,17 @@ const deletedFoldable = msg => !!msg.is_deleted;
         + _search_predicates(html)
         + "\n"
         + "\n".join(
-            _const_line(html, name) for name in ("deletedKey", "isDeletedOpen", "isChatSearchHit", "isDeletedFolded")
+            _const_line(html, name)
+            for name in ("deletedKey", "isDeletedOpen", "chatSearchHitIds", "isChatSearchHit", "isDeletedFolded")
         )
         + """
 assert.equal(isDeletedFolded({ id: 2, is_deleted: 1 }), false, 'a deleted hit is shown');
 assert.equal(isDeletedFolded({ id: 3, is_deleted: 1 }), true, 'a deleted non-hit stays folded');
+// Another query replaces the hits.
+chatSearchHits.value = [{ id: 3 }];
+assert.equal(isDeletedFolded({ id: 3, is_deleted: 1 }), false, 'a hit of the new query is shown');
+assert.equal(isDeletedFolded({ id: 2, is_deleted: 1 }), true, 'a hit of the old query folds again');
+chatSearchHits.value = [{ id: 2 }];
 messageSearchQuery.value = '';
 assert.equal(isDeletedFolded({ id: 2, is_deleted: 1 }), true, 'no search, no unfolding');
 deletedOnly.value = true;

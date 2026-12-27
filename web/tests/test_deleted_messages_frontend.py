@@ -47,6 +47,7 @@ const t = (key, params) => key.replace(/\{(\w+)\}/g, (match, name) => params && 
 const messageSearchQuery = { value: '' }
 const messageSearchActive = () => !!messageSearchQuery.value
 const chatSearchHits = { value: [] }
+const computed = (getter) => ({ get value() { return getter() } })
 const deletedOnly = { value: false }
 const editedOnly = { value: false }
 const openDeletedMessages = { value: {} }
@@ -64,6 +65,7 @@ _FOLD_DECLARATIONS = (
     "const deletedFoldable = (msg) =>",
     "const deletedKey = (msg) =>",
     "const isDeletedOpen = (msg) =>",
+    "const chatSearchHitIds = computed(",
     "const isChatSearchHit = (msg) =>",
     "const isDeletedFolded = (msg) =>",
     "const PAYLOAD_CARD_KINDS = [",
