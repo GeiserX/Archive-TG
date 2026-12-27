@@ -146,3 +146,51 @@ async fn unauthorized_and_unmapped_sockets_never_reach_the_endpoint() {
             .is_err()
     );
 }
+
+fn idle_adapter() -> Arc<Adapter> {
+    Arc::new(Adapter {
+        endpoint: Route::Mt(Endpoint::new("127.0.0.1", 443, &"ab".repeat(16)).unwrap()),
+        password: "0".repeat(32),
+        resolve: Box::new(|_| None),
+        failure: Failure::default(),
+    })
+}
+
+#[tokio::test]
+async fn a_failed_accept_does_not_end_the_adapter() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut failed = false;
+    let task = tokio::spawn(serve_all(idle_adapter(), move |cx| {
+        if !std::mem::replace(&mut failed, true) {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
+        listener.poll_accept(cx)
+    }));
+    let greeting = timeout(crate::HANG_GUARD, async {
+        let mut client = TcpStream::connect(addr).await?;
+        client.write_all(&[5, 2, 0, 2]).await?;
+        let mut answer = [0; 2];
+        client.read_exact(&mut answer).await?;
+        io::Result::Ok(answer)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        greeting.expect("the connection after a failed accept is served"),
+        [5, 2]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_lasting_accept_error_is_retried_with_a_pause() {
+    let mut calls = 0;
+    let run = serve_all(idle_adapter(), |_| {
+        calls += 1;
+        assert!(calls <= 10, "the accept loop does not pause");
+        Poll::Ready(Err(io::ErrorKind::Other.into()))
+    });
+    assert!(timeout(Duration::from_millis(250), run).await.is_err());
+    assert!(calls >= 1);
+}
