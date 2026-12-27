@@ -223,6 +223,7 @@ impl Diagnostic {
         match self {
             Self::Detail(prefix) | Self::TypeOnly(prefix) => format!("{prefix} {detail}"),
             Self::Merge => {
+                let detail = detail.trim_end_matches('.');
                 format!("Merge failed: {detail}. Nothing was committed to the target database.")
             }
         }

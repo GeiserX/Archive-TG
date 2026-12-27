@@ -3215,7 +3215,7 @@ async fn status_reports_a_missing_table_once() {
 }
 
 #[test]
-fn sensitive_commands_report_only_the_error_type() {
+fn sensitive_commands_name_the_bad_setting_but_only_the_type_of_other_errors() {
     let f = Fixture::new();
     let password = "p".repeat(12);
     let url = format!("postgresql://user:{password}@127.0.0.1:1/x");
@@ -3229,7 +3229,11 @@ fn sensitive_commands_report_only_the_error_type() {
         (&["merge", "--source", "missing"], "Merge failed:"),
     ] {
         for (key, value, kind) in [
-            ("CHAT_TYPES", "private,bogus", "ValueError"),
+            (
+                "CHAT_TYPES",
+                "private,bogus",
+                "CHAT_TYPES: expected private, groups, channels or bots",
+            ),
             ("DATABASE_URL", url.as_str(), "DatabaseError"),
         ] {
             if args[0] == "merge" && key == "DATABASE_URL" {
@@ -3261,8 +3265,11 @@ fn sensitive_commands_report_only_the_error_type() {
                 let err = String::from_utf8(result.stderr).unwrap();
                 assert!(!err.contains(&password));
                 assert!(!err.contains("127.0.0.1") && !err.contains("user:"));
+                assert!(!err.contains("bogus"), "{err}");
                 let suffix = if args[0] == "merge" {
                     ". Nothing was committed to the target database."
+                } else if key == "CHAT_TYPES" {
+                    "."
                 } else {
                     ""
                 };

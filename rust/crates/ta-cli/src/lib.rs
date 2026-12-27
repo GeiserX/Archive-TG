@@ -24,18 +24,35 @@ use ta_schedule::{
     status::{auth_file_healthy, heartbeat_file_fresh},
 };
 
-/// Set by the first Ctrl+C.
+/// Set by the first Ctrl+C or SIGTERM.
 static STOP: tokio::sync::SetOnce<()> = tokio::sync::SetOnce::const_new();
 /// Held by a sweep until its clients and its database are closed.
 static SWEEP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Ready once Ctrl+C has arrived and no sweep is still closing. [`run`] must
-/// run beside it, and can be dropped after it.
-pub async fn interrupted() {
-    ctrl_c().await;
+/// Ready once Ctrl+C or SIGTERM has arrived and no sweep is still closing.
+/// Returns the exit code. [`run`] must run beside it, and can be dropped after it.
+pub async fn interrupted() -> u8 {
+    let code = tokio::select! {
+        () = ctrl_c() => 130,
+        () = terminated() => 143,
+    };
     ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = STOP.set(());
     drop(SWEEP.lock().await);
+    code
+}
+
+/// `docker stop` sends SIGTERM. Windows has no such signal.
+async fn terminated() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut signal) = signal(SignalKind::terminate()) {
+            signal.recv().await;
+            return;
+        }
+    }
+    std::future::pending().await
 }
 
 async fn ctrl_c() {

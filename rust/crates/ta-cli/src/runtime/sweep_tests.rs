@@ -513,10 +513,14 @@ impl Sweeps for Downloading<'_> {
 #[cfg(unix)]
 const INTERRUPTED: &str = "TA_SWEEP_INTERRUPTED_CHILD";
 
-/// Run the child of the test below on `root` and send it Ctrl+C during its
+/// Run the child of the test below on `root` and send it `signal` during its
 /// transfer, after `first`. Returns its exit code and the rest of its output.
 #[cfg(unix)]
-fn interrupt_download(root: &std::path::Path, first: impl FnOnce()) -> (Option<i32>, String) {
+fn interrupt_download(
+    root: &std::path::Path,
+    signal: &str,
+    first: impl FnOnce(),
+) -> (Option<i32>, String) {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let name = "ctrl_c_during_a_download_leaves_an_archive_that_is_not_busy";
@@ -547,7 +551,7 @@ fn interrupt_download(root: &std::path::Path, first: impl FnOnce()) -> (Option<i
     // The transfer is active: the flag is set and the part exists.
     assert!(parts(root) > before);
     first();
-    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    let sent = Command::new("kill").args([signal, &pid]).status().unwrap();
     assert!(sent.success());
     // The output ends with the child.
     let mut rest: String = std::iter::from_fn(next).collect();
@@ -584,10 +588,10 @@ fn ctrl_c_during_a_download_leaves_an_archive_that_is_not_busy() {
         let (env, config) = settings(root.as_ref());
         // What `main` does, without Telegram.
         let runtime = runtime();
-        runtime.block_on(async {
+        let code = runtime.block_on(async {
             tokio::select! {
                 biased;
-                () = crate::interrupted() => {}
+                code = crate::interrupted() => code,
                 _ = with_sweep(&env, async |db| {
                     let sweeps = Downloading {
                         db,
@@ -600,7 +604,7 @@ fn ctrl_c_during_a_download_leaves_an_archive_that_is_not_busy() {
             }
         });
         runtime.shutdown_timeout(std::time::Duration::from_secs(5));
-        std::process::exit(130);
+        std::process::exit(code.into());
     }
     let dir = tempfile::tempdir().unwrap();
     let (env, config) = settings(dir.path());
@@ -665,7 +669,7 @@ fn ctrl_c_during_a_download_leaves_an_archive_that_is_not_busy() {
          BEGIN SELECT RAISE(ABORT,'stuck'); END";
     query(STUCK).unwrap();
     let failed = "Failed to clear backup_in_progress flag: ";
-    let (code, said) = interrupt_download(dir.path(), || ());
+    let (code, said) = interrupt_download(dir.path(), "-INT", || ());
     assert_eq!(code, Some(130));
     assert!(said.contains(failed), "{said}");
     assert_eq!(query("DROP TRIGGER stuck").unwrap(), "1");
@@ -676,7 +680,7 @@ fn ctrl_c_during_a_download_leaves_an_archive_that_is_not_busy() {
     );
     use sqlx::Connection;
     let mut lock = None;
-    let (code, said) = interrupt_download(dir.path(), || {
+    let (code, said) = interrupt_download(dir.path(), "-INT", || {
         lock = Some(other.block_on(async {
             let mut lock = sqlx::SqliteConnection::connect(&url).await.unwrap();
             let begin = sqlx::query("BEGIN IMMEDIATE");
@@ -689,16 +693,19 @@ fn ctrl_c_during_a_download_leaves_an_archive_that_is_not_busy() {
     other.block_on(lock.unwrap().close()).unwrap();
     assert_eq!(query("SELECT 1").unwrap(), "1");
 
-    let (code, rest) = interrupt_download(dir.path(), || ());
-    assert_eq!(code, Some(130));
-    assert!(!rest.contains(failed), "{rest}");
-    assert!(rest.contains("shutdown 1"), "{rest}");
-    // Closing the last connection removes the SQLite log.
-    let mut log = archive(dir.path()).into_os_string();
-    log.push("-wal");
-    assert!(!std::path::Path::new(&log).exists());
-    assert_eq!(parts(&config.media_path), 0);
-    assert_eq!(query("SELECT 1").unwrap(), "0");
+    // `docker stop` sends SIGTERM, and it ends a sweep the same way.
+    for (signal, exit) in [("-TERM", 143), ("-INT", 130)] {
+        let (code, rest) = interrupt_download(dir.path(), signal, || ());
+        assert_eq!(code, Some(exit));
+        assert!(!rest.contains(failed), "{rest}");
+        assert!(rest.contains("shutdown 1"), "{rest}");
+        // Closing the last connection removes the SQLite log.
+        let mut log = archive(dir.path()).into_os_string();
+        log.push("-wal");
+        assert!(!std::path::Path::new(&log).exists());
+        assert_eq!(parts(&config.media_path), 0);
+        assert_eq!(query("SELECT 1").unwrap(), "0");
+    }
     let mut out = Vec::new();
     let ctx = Context {
         config: &config,

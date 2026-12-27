@@ -256,7 +256,7 @@ fn main() -> ExitCode {
     let code = runtime.block_on(async {
         tokio::select! {
             biased;
-            exit = stop_signal(), if cleans => Err(exit),
+            exit = ta_cli::interrupted(), if cleans => Err(exit),
             code = ta_cli::run(env, args) => Ok(code),
         }
     });
@@ -273,17 +273,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// How long Ctrl+C waits for the temporary files of a command.
-const CLEAN_UP: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Linux drops a signal that process 1 does not handle, so without this Ctrl+C
-/// does nothing to a one-shot command in a container. End inside the handler:
-/// the main thread can be busy, and the sign-in prompt raises SIGINT and then
-/// reports a failed login. Any other process keeps the default action.
-///
-/// With `cleans`, in any process, only the second Ctrl+C ends there. The first
-/// one drops the work in `main`, and a thread ends the wait even if `main` is
-/// blocked on a full pipe.
 /// Decide `(handled, cleans)` for signal installation before settings load.
 /// Services and interactive auth install their own handlers (`handled = true`).
 /// One-shot commands that write sweeps or staging files clean up on stop (`cleans = true`).
@@ -312,34 +301,17 @@ fn signal_policy(role: Role, command: Option<&ta_command::Command>, module: &str
     (handled, cleans)
 }
 
-async fn stop_signal() -> u8 {
-    #[cfg(unix)]
-    {
-        let mut term =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        let terminate = async {
-            match term.as_mut() {
-                Some(sig) => {
-                    sig.recv().await;
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
-        tokio::select! {
-            () = ta_cli::interrupted() => 130,
-            () = terminate => {
-                ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
-                143
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        ta_cli::interrupted().await;
-        130
-    }
-}
+/// How long Ctrl+C waits for the temporary files of a command.
+const CLEAN_UP: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Linux drops a signal that process 1 does not handle, so without this Ctrl+C
+/// does nothing to a one-shot command in a container. End inside the handler:
+/// the main thread can be busy, and the sign-in prompt raises SIGINT and then
+/// reports a failed login. Any other process keeps the default action.
+///
+/// With `cleans`, in any process, only the second Ctrl+C ends there. The first
+/// one drops the work in `main`, and a thread ends the wait even if `main` is
+/// blocked on a full pipe.
 fn end_on_interrupt(cleans: bool) {
     #[cfg(unix)]
     if cleans && let Ok((mut signal, sender)) = std::os::unix::net::UnixStream::pair() {

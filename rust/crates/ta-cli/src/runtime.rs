@@ -755,7 +755,14 @@ impl BackupJobs for Jobs<'_> {
 
     async fn heartbeat(&self, seconds: i64) -> JobResult {
         runtime::write_heartbeat(self.path, seconds)?;
-        publish_auth(self.path, &self.slots).map_err(|_| JobError)
+        // Only the opt-in check reads the report, and a HEARTBEAT_FILE such as
+        // /dev/null or a single mounted file has no room beside it.
+        let key = "HEALTHCHECK_REQUIRE_AUTH";
+        let needed = ta_config::environment::var(key).unwrap_or_default();
+        match publish_auth(self.path, &self.slots) {
+            Err(_) if ta_config::boolean(key, &needed, false).unwrap_or(true) => Err(JobError),
+            _ => Ok(()),
+        }
     }
 
     fn connection(&self, i: usize) -> Connection {
