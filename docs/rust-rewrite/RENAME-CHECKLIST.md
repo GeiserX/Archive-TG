@@ -26,7 +26,7 @@
   `not applicable`.
 - [ ] **Lead** verifies the fixes for ledger rows 31 (`CHECKPOINT_INTERVAL`)
   and 63 (removed profile fields) on the release commit. Both must pass.
-- [ ] **Lead** checks that the [10.0 upgrade link](docs/operations/upgrading.md#upgrading-to-100)
+- [ ] **Lead** checks that the [10.0 upgrade link](../operations/upgrading.md#upgrading-to-100)
   resolves on the published site.
 - [ ] **Lead** checks that step 5 of the 10.0 upgrade guide explains an empty
   session `-wal`. Add the entry before tagging if it is missing.

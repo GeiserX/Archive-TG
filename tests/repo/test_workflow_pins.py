@@ -32,7 +32,11 @@ def _unquote(value: str) -> str:
 
 
 def audit_workflow_text(name: str, text: str) -> list[str]:
-    """Audit a GitHub Actions workflow YAML file without requiring PyYAML."""
+    """Audit a GitHub Actions workflow YAML file without requiring PyYAML.
+
+    Reads only the 2-space block style of this repo; does not parse quoted
+    keys, flow mappings, job-level uses, or 4-space indentation.
+    """
     lines = text.splitlines()
     wf_permissions = False
     jobs: dict[str, dict[str, object]] = {}
@@ -112,7 +116,7 @@ def audit_workflow_text(name: str, text: str) -> list[str]:
                     block_scalar_indent = indent
             continue
 
-        if not in_steps or indent <= steps_indent:
+        if not in_steps or indent < steps_indent or (indent == steps_indent and not stripped.startswith("-")):
             continue
 
         if in_with and indent <= with_indent:
@@ -185,8 +189,12 @@ def audit_workflow_text(name: str, text: str) -> list[str]:
     return issues
 
 
+def _workflow_files(directory: Path = WORKFLOWS) -> list[Path]:
+    return sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
+
+
 def test_every_workflow_pins_actions_sets_timeouts_permissions_and_checkout_credentials():
-    workflow_files = sorted(WORKFLOWS.glob("*.yml"))
+    workflow_files = _workflow_files()
     assert workflow_files, "expected workflow YAML files under .github/workflows/"
     issues = [
         issue for path in workflow_files for issue in audit_workflow_text(path.name, path.read_text(encoding="utf-8"))
@@ -211,3 +219,48 @@ jobs:
     assert any("actions/checkout@v7" in i and "40-char SHA" in i for i in issues)
     assert any("persist-credentials: false" in i for i in issues)
     assert any("actions/setup-python@v7" in i and "40-char SHA" in i for i in issues)
+
+
+def test_parser_catches_indentless_steps_and_accepts_clean_indentless_steps():
+    bad = """name: Indentless Bad
+on: push
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+    - name: Setup
+      uses: actions/setup-python@v7
+"""
+    issues = audit_workflow_text("indentless-bad.yml", bad)
+    assert len(issues) == 3, issues
+    assert any("actions/checkout@v7" in i and "40-char SHA" in i for i in issues)
+    assert any("persist-credentials: false" in i for i in issues)
+    assert any("actions/setup-python@v7" in i and "40-char SHA" in i for i in issues)
+
+    good = """name: Indentless Good
+on: push
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Setup
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+"""
+    assert audit_workflow_text("indentless-good.yml", good) == []
+
+
+def test_workflow_files_finds_both_yml_and_yaml(tmp_path):
+    (tmp_path / "a.yml").write_text("", encoding="utf-8")
+    (tmp_path / "b.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "c.txt").write_text("", encoding="utf-8")
+    assert [p.name for p in _workflow_files(tmp_path)] == ["a.yml", "b.yaml"]
