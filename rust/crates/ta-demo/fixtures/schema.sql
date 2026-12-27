@@ -193,6 +193,8 @@ CREATE INDEX idx_messages_sender_id ON messages (sender_id);
 
 CREATE INDEX idx_messages_reply_to ON messages (chat_id, reply_to_msg_id);
 
+CREATE INDEX idx_messages_account_chat_date_desc ON messages (account_id, chat_id, date DESC);
+
 CREATE INDEX idx_messages_chat_date_desc ON messages (chat_id, date DESC);
 
 CREATE TABLE "sync_status" (
