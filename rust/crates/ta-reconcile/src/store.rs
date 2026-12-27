@@ -159,7 +159,9 @@ impl<'a> Store<'a> {
     }
 
     /// How many live messages the chat has, and up to 100 of them that are
-    /// spread evenly over it, newest first.
+    /// spread over it, newest first. Always include the first row past halfway.
+    /// Otherwise a failed batch at that boundary can turn a cleared majority
+    /// into an apparent minority and allow a hard delete.
     pub async fn sample(&self, chat: i64) -> Result<(i64, Vec<i32>)> {
         let (count,) = self.live(chat, i32::MAX).await?;
         let rows: Vec<(i64,)> = read!(
@@ -167,10 +169,11 @@ impl<'a> Store<'a> {
             fetch_all,
             "SELECT id FROM (SELECT id,ROW_NUMBER() OVER (ORDER BY id) AS place FROM messages
                WHERE account_id=$1 AND chat_id=$2 AND is_deleted=0 AND id>0 AND id<=2147483647) spread
-             WHERE (place-1) % $3 = 0 ORDER BY id DESC",
+             WHERE (place-1) % $3 = 0 OR place = $4 ORDER BY id DESC",
             self.account,
             chat,
-            ((count + 99) / 100).max(1)
+            if count <= 100 { 1 } else { (count + 98) / 99 },
+            count / 2 + 1
         );
         Ok((count, rows.into_iter().map(|(id,)| id as i32).collect()))
     }

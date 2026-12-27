@@ -154,6 +154,14 @@ async fn a_cleared_history_keeps_its_rows(db: Database) {
         check(&some).await;
     }
     assert_eq!(left(&db).await, "500/300");
+    // The batch at the boundary fails. The next batch must still detect
+    // the smallest majority, even between two of the evenly spaced samples.
+    archive(&db, 1..=604).await;
+    chat.set(304..=604);
+    chat.errors.borrow_mut().insert(4, ReadError::Disconnected);
+    check(&cfg).await;
+    check(&cfg).await;
+    assert_eq!(left(&db).await, "604/303");
     // The default mode asks nothing more.
     archive(&db, 1..=250).await;
     chat.set([250]);

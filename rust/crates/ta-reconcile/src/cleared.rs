@@ -38,7 +38,7 @@ pub(crate) async fn find(
             Err(e) => return Ok(Err(e)),
         };
         let sample = wire::batch(peer, &ids, &reply);
-        if sample.present.is_empty() && sample.unknown > 0 {
+        if sample.unknown > 0 {
             return Ok(Err(Error::Invalid("history sample")));
         }
         first = sample.present.iter().map(|m| m.id()).chain(first).min();
