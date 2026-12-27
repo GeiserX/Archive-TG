@@ -1,4 +1,8 @@
-use std::{num::NonZeroU32, time::Instant};
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    time::{Duration, Instant},
+};
 
 use super::{
     Access, Auth, Failure, Identity, RequestInfo,
@@ -116,11 +120,90 @@ pub(super) async fn check(
 /// must keep its visitors apart.
 const ATTEMPT_ADDRESSES: usize = 10_000;
 const ADDRESS_BYTES: usize = 64;
+/// Attempts one address may make within the window.
+const ATTEMPT_LIMIT: usize = 15;
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(300);
+/// How many addresses a full table forgets in one pass, so that a flood of new
+/// addresses does not scan the table once for each of them.
+const EVICTED_ADDRESSES: usize = 1_000;
+
+/// The attempts per address, each list oldest first.
+#[derive(Default)]
+pub(super) struct Attempts {
+    pub(super) times: HashMap<String, Vec<Instant>>,
+    // Set when every remembered address is locked out: the first of those
+    // locks ends then. No locked entry can change before that.
+    full_until: Option<Instant>,
+}
+
+/// When the lock of an address ends. Old attempts leave its list only when the
+/// address returns, so the length alone does not say that it is locked.
+fn locked_until(times: &[Instant]) -> Option<Instant> {
+    let first = times.len().checked_sub(ATTEMPT_LIMIT)?;
+    Some(times[first] + ATTEMPT_WINDOW)
+}
+
+fn limited(times: &[Instant], now: Instant) -> bool {
+    locked_until(times).is_some_and(|end| now < end)
+}
+
+impl Attempts {
+    /// Drop what no longer counts.
+    pub(super) fn sweep(&mut self, now: Instant) {
+        self.times.retain(|_, times| {
+            times
+                .last()
+                .is_some_and(|&t| now.duration_since(t) < ATTEMPT_WINDOW)
+        });
+    }
+
+    /// Whether an address that is not in the table can be admitted. A full
+    /// table forgets the addresses whose last attempt is the oldest, never one
+    /// that is locked out. Only a real attempt may do that: the check before
+    /// the body is read costs the caller nothing.
+    fn room(&mut self, now: Instant, record: bool) -> bool {
+        if self.times.len() < ATTEMPT_ADDRESSES {
+            return true;
+        }
+        if self.full_until.is_some_and(|end| now < end) {
+            return false;
+        }
+        if self.times.values().all(|times| limited(times, now)) {
+            self.full_until = self.times.values().filter_map(|t| locked_until(t)).min();
+            return false;
+        }
+        if record {
+            // An address without a counted attempt has no last one, and None
+            // sorts first.
+            let mut last: Vec<Option<Instant>> = self
+                .times
+                .values()
+                .filter(|times| !limited(times, now))
+                .map(|times| times.last().copied())
+                .collect();
+            let nth = last.len().min(EVICTED_ADDRESSES) - 1;
+            let cut = *last.select_nth_unstable(nth).1;
+            self.times
+                .retain(|_, times| limited(times, now) || times.last().copied() > cut);
+        }
+        true
+    }
+}
 
 impl Auth {
     // Check again after reading the body, so concurrent requests cannot
     // exceed the limit. Invalid or empty JSON never consumes a slot.
     pub(super) fn attempt(&self, ip: &str, record: bool, is_share: bool) -> Result<(), Failure> {
+        self.attempt_at(Instant::now(), ip, record, is_share)
+    }
+
+    pub(super) fn attempt_at(
+        &self,
+        now: Instant,
+        ip: &str,
+        record: bool,
+        is_share: bool,
+    ) -> Result<(), Failure> {
         let ip = &ip[..ip.floor_char_boundary(ADDRESS_BYTES)];
         let too_many = || {
             Failure::fixed(
@@ -133,22 +216,16 @@ impl Auth {
             )
         };
         let mut attempts = self.attempts.lock().unwrap();
-        if let Some(times) = attempts.get_mut(ip) {
-            times.retain(|t| t.elapsed().as_secs() < 300);
-            if times.len() >= 15 {
+        if let Some(times) = attempts.times.get_mut(ip) {
+            times.retain(|&t| now.duration_since(t) < ATTEMPT_WINDOW);
+            if times.len() >= ATTEMPT_LIMIT {
                 return Err(too_many());
             }
-        } else if attempts.len() >= ATTEMPT_ADDRESSES {
-            attempts.retain(|_, v| v.last().is_some_and(|t| t.elapsed().as_secs() < 300));
-            if attempts.len() >= ATTEMPT_ADDRESSES {
-                return Err(too_many());
-            }
+        } else if !attempts.room(now, record) {
+            return Err(too_many());
         }
         if record {
-            attempts
-                .entry(ip.to_owned())
-                .or_default()
-                .push(Instant::now())
+            attempts.times.entry(ip.to_owned()).or_default().push(now)
         }
         Ok(())
     }

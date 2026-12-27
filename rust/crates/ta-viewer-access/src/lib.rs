@@ -74,7 +74,7 @@ struct Auth {
     reader: Database,
     probe: store::Probe,
     cfg: Config,
-    attempts: Mutex<HashMap<String, Vec<Instant>>>,
+    attempts: Mutex<routes::Attempts>,
     hashing: Arc<Semaphore>,
     // During an outage every request reads its session again.
     stale_warned: log::Seldom,
@@ -697,10 +697,7 @@ fn build(db: Database, protected: Router, cfg: Config) -> Router {
             loop {
                 tokio::time::sleep(Duration::from_secs(900)).await;
                 let Some(auth) = weak.upgrade() else { break };
-                auth.attempts
-                    .lock()
-                    .unwrap()
-                    .retain(|_, v| v.last().is_some_and(|t| t.elapsed().as_secs() < 300));
+                auth.attempts.lock().unwrap().sweep(Instant::now());
                 if auth.cfg.lifetime > 0 {
                     let cutoff = now() - auth.cfg.lifetime as f64;
                     auth.temporary.lock().unwrap().retain(|_, v| *v >= cutoff);
