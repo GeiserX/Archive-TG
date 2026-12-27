@@ -407,7 +407,7 @@ async fn follow_up(
     let source = pending::reader(client.backup(), cfg);
     let reader = Reader::new(source, cfg.whitelist_resolve_dialog_limit);
     let emoji = match &skip {
-        Some(skip) => retry_pending(db, &reader, cfg, index, report, skip).await?,
+        Some(skip) => retry_mounted(db, &reader, cfg, index, report, skip).await?,
         None => report.dialogs > 0,
     };
     if emoji {
@@ -529,6 +529,22 @@ async fn retry_pending(
     }
     report.downloads += pending::run(db, source, cfg, index, report.account_id, skip).await?;
     Ok(true)
+}
+
+/// [retry_pending], unless the volume of the media folder is not mounted. The
+/// backup has said so, and each file waits for the folder.
+async fn retry_mounted(
+    db: &Database,
+    source: &impl pending::Transfer,
+    cfg: &ta_config::Config,
+    index: usize,
+    report: &mut ta_capture::Report,
+    skip: &Ids,
+) -> Result<bool, ta_capture::CaptureError> {
+    if report.dialogs > 0 && ta_backup::media_offline(db, &cfg.media_path).await? {
+        return Ok(true);
+    }
+    retry_pending(db, source, cfg, index, report, skip).await
 }
 
 async fn owner(db: &Database, user: i64) -> Result<Option<i32>, sqlx::Error> {

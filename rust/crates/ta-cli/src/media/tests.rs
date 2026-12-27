@@ -1190,3 +1190,49 @@ async fn duplicate_voice_rows_go_as_in_9x_on_postgres() {
     let (_cluster, db) = crate::gaps::tests::people::postgres().await;
     voice_twins_as_9x(&db).await;
 }
+
+/// Account 2 has a downloaded file, so an empty folder is one without its
+/// volume. The pending file of account 1 waits, and nothing is written.
+#[tokio::test]
+async fn pending_files_wait_for_an_unmounted_media_folder() {
+    let (dir, db) = fixture().await;
+    sql(
+        &db,
+        "DELETE FROM media WHERE chat_id=8;
+         UPDATE media SET downloaded=0,file_path=NULL,file_name=NULL,type='document',file_size=NULL
+           WHERE account_id=1;",
+    )
+    .await;
+    let root = dir.path().join("media");
+    let mut cfg = Config::from_map([("BACKUP_PATH", dir.path().to_str().unwrap())]).unwrap();
+    cfg.media_path = root.clone();
+    let mut report = ta_capture::Report {
+        account_id: 1,
+        dialogs: 1,
+        completed: vec![7],
+        ..Default::default()
+    };
+    // Every request is counted, and none may come before the folder is back.
+    let source = Scripted::new([("lookup", None), ("save", None)]);
+    let skip = Ids::new();
+    let retry = async |report: &mut ta_capture::Report| {
+        let ran = retry_mounted(&db, &source, &cfg, 1, report, &skip).await;
+        assert!(ran.unwrap());
+    };
+    retry(&mut report).await;
+    assert_eq!((report.downloads, root.exists()), (0, false));
+    fs::create_dir(&root).unwrap();
+    retry(&mut report).await;
+    assert_eq!(report.downloads, 0);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    let attempts: (i64,) = rows!(
+        &db,
+        fetch_one,
+        "SELECT sum(download_attempts) FROM media WHERE account_id=1"
+    )
+    .unwrap();
+    assert_eq!(attempts, (0,));
+    fs::create_dir(root.join("7")).unwrap();
+    retry(&mut report).await;
+    assert_eq!(report.downloads, 1);
+}

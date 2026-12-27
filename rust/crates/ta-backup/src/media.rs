@@ -7,7 +7,9 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::Ordering::Relaxed,
 };
+use ta_db::Database;
 use tempfile::TempDir;
 
 pub(super) const HISTORY_TRIES: usize = 3;
@@ -326,6 +328,24 @@ fn directory(path: &Path) -> Result<()> {
         return Err(Error::Storage);
     }
     Ok(())
+}
+
+/// The media folder is missing or empty, but the archive has downloaded files:
+/// most likely a volume that is not mounted. Nothing may be written there, or
+/// the folder looks healthy and every other file looks deleted.
+pub async fn media_offline(db: &Database, root: &Path) -> Result<bool> {
+    const FILES: &str = "SELECT id FROM media WHERE downloaded=1 AND file_path<>'' LIMIT 1";
+    let folder = root.to_owned();
+    let visible = move || ta_media::integrity::visible_media_root(&folder).is_some();
+    let visible = tokio::task::spawn_blocking(visible);
+    if visible.await.map_err(|_| Error::Storage)? {
+        return Ok(false);
+    }
+    let file: Option<String> = match db {
+        Database::Sqlite(p) => sqlx::query_scalar(FILES).fetch_optional(p).await?,
+        Database::Postgres(p) => sqlx::query_scalar(FILES).fetch_optional(p).await?,
+    };
+    Ok(file.is_some())
 }
 
 /// The media folder or a chat folder, which may be a link to another disk:
@@ -883,6 +903,21 @@ impl Destination {
 }
 
 impl Archive {
+    /// [media_offline], with one warning until the folder is back.
+    pub async fn offline(&self) -> Result<bool> {
+        let offline = media_offline(&self.db, &self.media).await?;
+        if offline && !self.offline.load(Relaxed) {
+            ta_say::say!(
+                Warn,
+                "telegram_backup",
+                "The media folder {} is missing or empty, but the archive has downloaded files. Until it is back, no media is saved and no download mark changes. Mount or restore the folder. `archive-tg check-media --repair` then corrects marks that are already wrong. If the files are gone for good, put any file into the folder",
+                self.media.display()
+            );
+        }
+        self.offline.store(offline, Relaxed);
+        Ok(offline)
+    }
+
     /// Store the item's file, then save its 320 px still for the viewer, as
     /// 9.x does after each download (telegram_backup.py:5537-5549). The
     /// still is best effort: it never changes the download or its row.
@@ -953,7 +988,15 @@ impl Archive {
             .filter(|name| stored(name, doc))
             .map_or_else(|| filename(doc), str::to_owned);
         let mut gone = None;
-        let prior = match self.prior_file(chat, item.message.id, doc).await? {
+        let prior = self.prior_file(chat, item.message.id, doc).await?;
+        // A row that has its file keeps it. A new one waits for a retry.
+        if self.offline().await? {
+            return Ok(match prior {
+                Some(Prior::Unproven(..) | Prior::Legacy(..)) => Download::Untouched,
+                _ => Download::Pending(None),
+            });
+        }
+        let prior = match prior {
             Some(Prior::Unproven(stored, size)) => {
                 let root = self.media.clone();
                 let check = tokio::task::spawn_blocking(move || unproven(&root, &stored, size))

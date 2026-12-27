@@ -609,6 +609,8 @@ impl<'a> Listener<'a> {
         let mut failure = None;
         if let (Some(file), Some(storage)) = (file, storage)
             && file.wanted(&self.config, chat)
+            // The row waits for the retry of a backup.
+            && !self.archive.offline().await?
         {
             if self.files.worker.is_none() {
                 self.files
@@ -646,6 +648,7 @@ impl<'a> Listener<'a> {
         if (!edit || matches!(outcome, store::Outcome::Inserted))
             && let Message::Regular(m) = msg
             && let Some(loc) = ta_assets::map::Location::from_message(chat, m)
+            && !self.archive.offline().await?
         {
             // A picture on disk comes with the event, as in 9.x. For another
             // one Telegram is asked later. It needs no event of its own: the

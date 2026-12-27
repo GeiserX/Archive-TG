@@ -4,8 +4,10 @@
 mod formatting;
 mod media;
 pub use formatting::{Formatting, archive_json};
-pub use media::{DatabaseFile, archive_size};
+pub use media::{DatabaseFile, archive_size, media_offline};
 mod store;
+#[cfg(test)]
+mod unmounted;
 
 use chrono::NaiveDateTime;
 use indexmap::IndexMap;
@@ -368,6 +370,8 @@ pub struct Archive {
     /// dropped has finished. A receiver can be cloned, so a dropped wait
     /// leaves it for the next one.
     cut: Cut,
+    /// The media folder is offline, and the log says so already.
+    offline: AtomicBool,
 }
 
 type Reset = tokio::sync::watch::Receiver<bool>;
@@ -574,6 +578,7 @@ impl Archive {
             thumbnail_cache: None,
             broken_links: Mutex::default(),
             cut: Default::default(),
+            offline: AtomicBool::default(),
         })
     }
 
@@ -785,7 +790,9 @@ impl Archive {
         };
         // 9.x makes the avatar folder for every chat. A folder that
         // cannot be made costs only the avatars, never the history.
-        if let Err(e) = tokio::fs::create_dir_all(self.media.join(avatars)).await {
+        if !self.offline().await?
+            && let Err(e) = tokio::fs::create_dir_all(self.media.join(avatars)).await
+        {
             ta_say::say!(
                 Warn,
                 "telegram_backup",
