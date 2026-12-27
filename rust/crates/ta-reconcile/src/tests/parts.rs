@@ -130,9 +130,11 @@ async fn a_later_backup_completes_a_text_that_arrived_in_part() {
     a_later_backup_completes_a_text(db).await;
 }
 
+#[cfg(unix)]
 pub(super) const CHAT: &str = "UPDATE accounts SET telegram_user_id=10 WHERE id=1;
     INSERT INTO chats(account_id,id,ref,type,last_synced_message_id) VALUES (1,42,'first','private',0)";
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn a_later_backup_completes_a_text_that_arrived_in_part_on_postgres() {

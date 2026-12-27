@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A history that the user cleared, with DELETION_MODE=hard.
-use super::parts::{CHAT, execute, list};
+use super::parts::{execute, list};
 use super::*;
 use std::ops::RangeInclusive;
 
@@ -182,7 +182,7 @@ async fn a_cleared_history_keeps_its_rows_in_hard_mode() {
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn a_cleared_history_keeps_its_rows_in_hard_mode_on_postgres() {
     let (_cluster, db) = postgres::cluster().await;
-    execute(&db, CHAT.into()).await;
+    execute(&db, super::parts::CHAT.into()).await;
     a_cleared_history_keeps_its_rows(db.clone()).await;
     db.close().await;
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The listener was away, and Telegram does not repeat reactions. One backup
 //! reads those of the recent messages.
-use super::parts::{CHAT, execute, list};
+use super::parts::{execute, list};
 use super::*;
 
 /// Telegram's answer for one message of chat 42.
@@ -120,7 +120,7 @@ async fn one_backup_reads_the_reactions_of_an_absence() {
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn one_backup_reads_the_reactions_of_an_absence_on_postgres() {
     let (_cluster, db) = postgres::cluster().await;
-    execute(&db, CHAT.into()).await;
+    execute(&db, super::parts::CHAT.into()).await;
     one_backup_reads_the_reactions(db.clone()).await;
     db.close().await;
 }
