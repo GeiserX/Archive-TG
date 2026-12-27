@@ -187,11 +187,13 @@ The backup image ships a mover script. The image entrypoint migrates the empty P
     ```bash
     docker run --rm -it \
       --network telegram-archive_telegram-network \
-      -v ./data/backups/telegram_backup.db:/sqlite.db:ro \
+      -v ./data/backups:/sqlite \
       -e DATABASE_URL=postgresql://telegram:change-me@postgres:5432/telegram_backup \
       drumsergio/telegram-archive:9.16.3 \
-      python scripts/migrate-sqlite-to-postgres.py --sqlite /sqlite.db
+      python scripts/migrate-sqlite-to-postgres.py --sqlite /sqlite/telegram_backup.db
     ```
+
+    Mount the directory that holds `telegram_backup.db` together with any `-wal` and `-shm` sidecar files writable (or copy the stopped database and its sidecars into a disposable writable directory first). A SQLite database that was last opened in WAL mode cannot be opened from a read-only single-file mount.
 
 7. Switch both containers to PostgreSQL. With the stock compose file that means `DB_TYPE=postgresql` and `POSTGRES_PASSWORD` in `.env`, and `depends_on` uncommented. Then start them:
 
@@ -229,10 +231,16 @@ It copies each table in primary-key order and merges rows, so a row that already
 Before 9.16.3 the mover did not copy the list of earlier profile photos, the table `avatar_history`. The photo files stayed on disk, but the viewer does not list them. If you still have the old SQLite file, you can add the list to the PostgreSQL archive you use now:
 
 1. Stop both containers and back up the PostgreSQL database.
-2. Run the command from step 6 above with a 9.16.3 or newer image, and add `--only-avatar-history` at the end:
+2. Run the mover with `--entrypoint python` and `--only-avatar-history` using a 9.16.3 or newer image, mounting a writable directory that contains the offline SQLite file and any `-wal`/`-shm` sidecars (bypassing the container entrypoint keeps `--only-avatar-history`, `--dry-run`, and `--verify-only` from running schema migrations on PostgreSQL before the mover runs):
 
     ```bash
-    python scripts/migrate-sqlite-to-postgres.py --sqlite /sqlite.db --only-avatar-history
+    docker run --rm -it \
+      --entrypoint python \
+      --network telegram-archive_telegram-network \
+      -v ./data/backups:/sqlite \
+      -e DATABASE_URL=postgresql://telegram:change-me@postgres:5432/telegram_backup \
+      drumsergio/telegram-archive:9.16.3 \
+      scripts/migrate-sqlite-to-postgres.py --sqlite /sqlite/telegram_backup.db --only-avatar-history
     ```
 
 3. Start the containers again.

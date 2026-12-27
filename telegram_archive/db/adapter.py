@@ -3898,6 +3898,7 @@ class DatabaseAdapter:
                     )
                     .values(raw_data=message.raw_data)
                 )
+            prior["new_entities"], _ = _formatting_state(message.raw_data)
             await self._note_custom_emoji(session, custom_emoji_ids_from_entities(entities))
             await session.commit()
             logger.debug("Updated archived message text")

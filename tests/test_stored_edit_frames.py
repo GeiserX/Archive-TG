@@ -8,7 +8,7 @@ listener runs against real engines, on SQLite and on PostgreSQL.
 # ruff: noqa: F401, F811  (the imported ``archive`` and ``settings`` are fixtures)
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -76,3 +76,30 @@ async def test_the_formatting_is_announced_as_it_was_stored(archive, settings):
     _, entities = await stored(archive)
     assert frame["entities"] == entities
     assert entities[0]["url"] == (ZERO if archive._is_sqlite else "a\ufffdb")
+
+
+async def test_truncated_rich_media_edit_returns_stored_archived_entities(archive, settings):
+    await back_up(archive, settings, Client())
+    archived = [{"type": "MessageEntityBold", "offset": 0, "length": 2}]
+    incoming = [{"type": "MessageEntityItalic", "offset": 0, "length": 2}]
+    async with archive.db_manager.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE messages SET text = :text, raw_data = :raw WHERE id = 5 AND chat_id = :chat"),
+            {"text": "ABCD", "raw": json.dumps({"entities": archived}), "chat": ROOM},
+        )
+        await session.commit()
+
+    status, prior = await archive.update_message_text(
+        account_id=1,
+        chat_id=ROOM,
+        message_id=5,
+        new_text="AB",
+        edit_date=datetime(2026, 12, 22, 12, 5, 0),
+        entities=incoming,
+        media_changed=True,
+        text_may_be_truncated=True,
+        source="listener",
+    )
+    assert status == "applied"
+    assert prior["new_text"] == "ABCD"
+    assert prior["new_entities"] == archived
