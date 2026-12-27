@@ -19412,6 +19412,8 @@
                     const action = serviceActionType(msg)
                     return Object.hasOwn(SERVICE_PREDICATES, action)
                         || Object.hasOwn(SERVICE_TITLE_PREDICATES, action)
+                        // Its sentence names the tasks, so only the server writes it.
+                        || action === 'todo_append_tasks'
                 }
 
                 const serviceMessagePredicate = (msg) => {

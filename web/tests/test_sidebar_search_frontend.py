@@ -383,8 +383,10 @@ def test_a_row_that_moved_into_the_next_page_is_shown_once() -> None:
     assert.deepEqual(ids(), hits(21, 1).map(row => row.id));
     assert.deepEqual(opened, [['message', 'c', 1]]);
     assert.equal(messageSearch.value.total, 21);
+    process.stdout.write('DONE');
 })().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
-""")
+"""),
+        "DONE",
     )
 
 
@@ -419,8 +421,10 @@ def test_next_goes_past_a_page_of_repeats() -> None:
     await next;
     assert.deepEqual(opened, [['message', 'c', 20]]);
     assert.deepEqual(requests.slice(1), [msgUrl('q'), msgUrl('q', 20), msgUrl('q', 40)]);
+    process.stdout.write('DONE');
 })().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
-""")
+"""),
+        "DONE",
     )
 
 
