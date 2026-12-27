@@ -65,10 +65,9 @@ async fn open_owned(
         path: destination.to_owned(),
         cause,
     };
-    #[cfg(unix)]
     let destination = destination.to_owned();
     let (path, lock, new) = tokio::task::spawn_blocking(move || {
-        let prepared = prepare(&dir, fresh)?;
+        let prepared = prepare(&dir, fresh, &destination)?;
         #[cfg(unix)]
         protect(&dir, &destination);
         Ok::<_, Error>(prepared)
@@ -278,7 +277,12 @@ fn protect(dir: &Path, destination: &Path) {
     }
 }
 
-fn prepare(dir: &Path, fresh: bool) -> crate::Result<(PathBuf, Lease, Option<NewStore>)> {
+/// `destination` is the permanent path of a store that an import still stages.
+fn prepare(
+    dir: &Path,
+    fresh: bool,
+    destination: &Path,
+) -> crate::Result<(PathBuf, Lease, Option<NewStore>)> {
     let db = dir.join(DATABASE);
     let marker = dir.join(MARKER);
     let mut new = None;
@@ -338,7 +342,7 @@ fn prepare(dir: &Path, fresh: bool) -> crate::Result<(PathBuf, Lease, Option<New
         // Name the database itself: that is the file operators know.
         Err(fs::TryLockError::WouldBlock) => return Err(Error::StoreHeld(db)),
         // As 9.x does: run without the lock, and say so once per folder.
-        Err(fs::TryLockError::Error(e)) if locking_unsupported(&e) => warn_unlocked(dir),
+        Err(fs::TryLockError::Error(e)) if locking_unsupported(&e) => warn_unlocked(destination),
         Err(fs::TryLockError::Error(e)) => {
             return Err(Error::StoreUnusable {
                 path: dir.to_owned(),
@@ -364,6 +368,17 @@ thread_local! {
 fn try_lock(file: &File) -> std::result::Result<(), fs::TryLockError> {
     #[cfg(test)]
     if let Some(code) = LOCK_ERROR.with(std::cell::Cell::get) {
+        return Err(fs::TryLockError::Error(std::io::Error::from_raw_os_error(
+            code,
+        )));
+    }
+    #[cfg(test)]
+    if std::env::var_os("TA_TEST_NO_STORE_LOCKS").is_some() {
+        // ERROR_NOT_SUPPORTED on Windows.
+        #[cfg(unix)]
+        let code = libc::ENOLCK;
+        #[cfg(not(unix))]
+        let code = 50;
         return Err(fs::TryLockError::Error(std::io::Error::from_raw_os_error(
             code,
         )));
@@ -1104,7 +1119,7 @@ mod lock_tests {
 
     /// A new store that its login keeps, and its lock.
     fn prepare_kept(dir: &Path) -> Lease {
-        let (_, lock, new) = prepare(dir, true).unwrap();
+        let (_, lock, new) = prepare(dir, true, dir).unwrap();
         new.unwrap().pending.store(true, Ordering::Relaxed);
         lock
     }
@@ -1116,12 +1131,12 @@ mod lock_tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("half");
         LOCK_ERROR.with(|e| e.set(Some(libc::EIO)));
-        let failed = prepare(&dir, true);
+        let failed = prepare(&dir, true, &dir);
         LOCK_ERROR.with(|e| e.set(None));
         assert!(failed.is_err());
         assert!(!dir.exists());
         // Dropped after the database file exists, before the store is ready.
-        drop(prepare(&dir, true).unwrap());
+        drop(prepare(&dir, true, &dir).unwrap());
         assert!(!dir.exists());
         drop(create(&dir).await.unwrap());
         assert!(!dir.exists());
@@ -1152,7 +1167,7 @@ mod lock_tests {
         setrlimit(Resource::Nofile, limit).unwrap();
         let mut taken: Vec<_> = std::iter::from_fn(|| File::open("/dev/null").ok()).collect();
         taken.pop();
-        let failed = prepare(&dir, true);
+        let failed = prepare(&dir, true, &dir);
         drop(taken);
         let Err(Error::File(e)) = failed else {
             panic!("the store was created")
@@ -1178,13 +1193,13 @@ mod lock_tests {
         };
         // Over the finished database.
         let dir = root.path().join("after");
-        let made = prepare(&dir, true).unwrap();
+        let made = prepare(&dir, true, &dir).unwrap();
         restored(&dir);
         drop(made);
         kept(&dir);
         // Before this login could create its own.
         let dir = root.path().join("before");
-        let (_, _lock, new) = prepare(&dir, true).unwrap();
+        let (_, _lock, new) = prepare(&dir, true, &dir).unwrap();
         let mut new = new.unwrap();
         new.db = None;
         restored(&dir);
@@ -1200,8 +1215,8 @@ mod lock_tests {
         drop(prepare_kept(&dir));
         assert!(!unlocked(&dir));
         LOCK_ERROR.with(|e| e.set(Some(libc::ENOLCK)));
-        let opened = prepare(&dir, false);
-        let again = prepare(&dir, false);
+        let opened = prepare(&dir, false, &dir);
+        let again = prepare(&dir, false, &dir);
         LOCK_ERROR.with(|e| e.set(None));
         assert!(opened.is_ok(), "{:?}", opened.err());
         assert!(again.is_ok(), "{:?}", again.err());
@@ -1224,7 +1239,7 @@ mod lock_tests {
         let dir = root.path().join("denied");
         drop(prepare_kept(&dir));
         LOCK_ERROR.with(|e| e.set(Some(libc::EACCES)));
-        let opened = prepare(&dir, false);
+        let opened = prepare(&dir, false, &dir);
         LOCK_ERROR.with(|e| e.set(None));
         // The error names the folder and the system's words.
         let error = opened.err().unwrap();
@@ -1243,11 +1258,11 @@ mod lock_tests {
     async fn a_store_that_does_not_open_leaves_no_lock_to_a_child_process() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("damaged");
-        let (path, lock, _new) = prepare(&dir, true).unwrap();
+        let (path, lock, _new) = prepare(&dir, true, &dir).unwrap();
         let _child = lock.0.try_clone().unwrap();
         fs::write(&path, b"no database").unwrap();
         assert!(Store::connect(&path, lock, false).await.is_err());
-        assert!(prepare(&dir, false).is_ok());
+        assert!(prepare(&dir, false, &dir).is_ok());
     }
 
     /// Control: a lock another handle holds still refuses.
@@ -1256,14 +1271,14 @@ mod lock_tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("held");
         let held = prepare_kept(&dir);
-        let opened = prepare(&dir, false);
+        let opened = prepare(&dir, false, &dir);
         assert!(
             matches!(&opened, Err(Error::StoreHeld(db)) if db.ends_with(DATABASE)),
             "{:?}",
             opened.err()
         );
         drop(held);
-        assert!(prepare(&dir, false).is_ok());
+        assert!(prepare(&dir, false, &dir).is_ok());
         assert!(!unlocked(&dir));
     }
 }

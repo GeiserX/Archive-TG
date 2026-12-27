@@ -3871,3 +3871,45 @@ async fn a_readable_file_with_the_wrong_content_is_still_damaged() {
         assert_eq!(error.to_string(), invalid().to_string(), "{name}");
     }
 }
+
+/// The staged folder is gone a moment later, so the warning names the folder
+/// that the account keeps, once for the import and the start after it.
+#[tokio::test]
+async fn an_import_without_file_locks_warns_about_the_final_store() {
+    if let Some(dir) = std::env::var_os("TA_TEST_UNLOCKED_DIR").map(PathBuf::from) {
+        let [live, ..] = telethon_files(&dir);
+        fs81_session(&live, &random_key()).await;
+        let staged = stage_if_missing(&dir, std::future::pending())
+            .await
+            .unwrap()
+            .unwrap();
+        // The login is tried in the staged folder, as `resume_until` does.
+        let trial = store::open_at(&staged.path(), false, &dir).await.unwrap();
+        trial.close().await.unwrap();
+        staged.publish().unwrap();
+        let opened = store::open(&dir, false).await.unwrap();
+        return opened.close().await.unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("account");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "telethon::tests::an_import_without_file_locks_warns_about_the_final_store",
+            "--nocapture",
+        ])
+        .env("TA_TEST_UNLOCKED_DIR", &dir)
+        .env("TA_TEST_NO_STORE_LOCKS", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{err}");
+    assert!(dir.is_dir(), "the child did not import: {err}");
+    let warnings: Vec<_> = err
+        .lines()
+        .filter(|line| line.contains("cannot lock files"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{err}");
+    let expected = format!("The account folder {} cannot lock files", dir.display());
+    assert!(warnings[0].contains(&expected), "{err}");
+}
