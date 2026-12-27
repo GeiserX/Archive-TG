@@ -6,11 +6,11 @@ Start with the newest section that applies to you. Save a recovery point before 
 
 ### What changed { #changes-100 }
 
-Archive-TG (formerly Telegram Archive) keeps your existing archive folders, database schema and Telegram API settings. The Docker image names did not change: change only the tags, and keep the same folders. To get 10.0, use the `10` or `10.0.0` tag, because `latest` [stays on 9.x at first](#image-tags). We recommend one change to the mounts: give the viewer only the archive folder, because the 9.x Compose file also gave it your Telegram logins. [Step 3](#settings-100) shows how. The 9.x command aliases retire in v11.
+Archive-TG (formerly Telegram Archive) keeps your existing archive folders, database schema and Telegram API settings. The Docker image names did not change: change only the tags, and keep the same folders. To get 10.x, use the `10` tag. The [`latest` tag](#image-tags) is now 10.x too, so set `9` if you are not ready. We recommend one change to the mounts: give the viewer only the archive folder, because the 9.x Compose file also gave it your Telegram logins. [Step 3](#settings-100) shows how. The 9.x command aliases retire in v11.
 
 On PyPI the package is still `telegram-archive`. It holds the native program, both command names and the `telegram_archive` import. The new package `archive-tg` only installs it. [Upgrade in place](#upgrading-a-pip-install) or use a fresh environment.
 
-- The two images contain the same native program. `drumsergio/telegram-archive:10.0.0` starts `archive-tg schedule`. `drumsergio/telegram-archive-viewer:10.0.0` starts `archive-tg viewer`. Both run as UID 1000 on AMD64 and ARM64 Linux, with a read-only application directory and their own health checks.
+- The two images contain the same native program. `drumsergio/telegram-archive:10.0.1` starts `archive-tg schedule`. `drumsergio/telegram-archive-viewer:10.0.1` starts `archive-tg viewer`. Both run as UID 1000 on AMD64 and ARM64 Linux, with a read-only application directory and their own health checks.
 - SQLite and PostgreSQL remain at revision 044 throughout 10.0.x. A 9.14.2 archive already has that revision. Upgrade older archives to 9.14.2 first. An unknown revision stops startup. For example, “The archive is at schema revision 999. This release supports revision 044. Use the release that wrote this archive, or restore a backup.” If the archive has multiple stamps, the error lists them. Never edit the stamps to force an upgrade.
 - The backup imports existing Telegram logins on first start. Keep a verified 9.x snapshot for rollback. Owners can still approve a new sign-in by QR or phone.
 - If you installed the viewer as a web app, Chrome may ask once to approve the new name, Archive-TG. On iOS, remove the old Home Screen icon and add the viewer again to see the new name.
@@ -18,7 +18,7 @@ On PyPI the package is still `telegram-archive`. It holds the native program, bo
 - The first 10.0 viewer start clears every stored push subscription, and so does any start after a stop that was not clean. Each browser subscribes again the next time it opens the viewer, so notifications stop on that device until then.
 - API clients must accept [UTC timestamps, JSON booleans and string ids](../rust-rewrite/API-10.md). `avatar_photo_id` in `GET /api/chats` and `GET /api/chats/{chat_ref}` is now a string of digits. `edit_hide` stays `0`, `1` or `null` on message routes (for iOS 0.2.6 compatibility) and is a JSON boolean only in the `/ws/updates` `edit` frame. For Archive TG on iOS, install 0.2.6 or later first.
 - The v10 viewer returns an opaque `ref` for every folder. Use `GET /api/chats?folder=<ref>` for folder tabs. Keep `folder_id` for older clients, and send `folder_account_id` only when a legacy numeric id needs disambiguation.
-- On first start, the backup adds a `ref` column to `chat_folders`, as a 9.x migration would. On PostgreSQL, only the role that owns the table can do that. This is the role that ran the 9.x migrations. If the backup connects with another role, it stops and names the table. Start it once with the owner role, or run `ALTER TABLE chat_folders OWNER TO <backup role>`. 9.x ignores the new column, so rollback still works.
+- On first start, the backup adds a `ref` column to `chat_folders`, as a 9.x migration would. On PostgreSQL, only the role that owns the table can do that. This is the role that ran the 9.x migrations. If the backup connects with another role, it stops and names the table. A new index on `media_transcripts` needs the owner role too. Start the backup once with the owner role: this covers both tables. If you cannot, run these commands first, in this order: `GRANT CREATE ON SCHEMA <schema> TO <backup role>`, `ALTER TABLE chat_folders OWNER TO <backup role>` and `ALTER TABLE media_transcripts OWNER TO <backup role>`. Run them as a PostgreSQL administrator, because the present owner may change the tables only when it is also a member of the backup role. Without the rights on `media_transcripts`, the backup still runs, but queries on the change feed are slower. 9.x ignores the new column, so rollback still works.
 - For message windows, pair `before_date` with `before_id`, and `after_date` with `after_id`. v10 uses the same date-and-id ordering around a jump target, so imported messages whose ids and dates are out of order are not skipped.
 - The [PyPI wheel](../getting-started/pip.md) installs the native commands. An in-place `pip install -U` keeps reading a `.env` in the current directory or next to the virtual environment; pass `--env-file PATH` to select another file. `__version__` and the asynchronous `run_backup()` wrapper remain. The old Python classes, injected Telethon clients and ASGI application require a 9.x environment.
 - Settings still come from environment variables. Compose separates the shared settings from the backup credentials. The old setting names and stock commands print a notice through 10.x and retire in v11.
@@ -51,7 +51,7 @@ A few results differ on unusual archives.
 - [Database selection](../configuration/database.md#how-the-database-location-is-resolved). If `DATABASE_URL` is empty and `DB_TYPE` is unknown, the program refuses to start and names `DB_TYPE`. Set `DB_TYPE=sqlite` or `DB_TYPE=postgresql` explicitly. Run `config show` in both services to see which setting selected the database.
 - [Viewer login](../viewer/access.md#the-viewer-starts-closed). Review non-default login settings and their sources with `viewer config show`. Password or proxy login disables anonymous access even when `ALLOW_ANONYMOUS_VIEWER=true`.
 - [Backup health check](troubleshooting.md#backup-container). The first start migrates before the scheduler runs. The container stays healthy while SQLite makes progress or PostgreSQL builds a change-feed index concurrently. The stock compose file needs no change, and a 9.x health check that runs `python3 /app/scripts/healthcheck_backup.py` still runs `archive-tg check-health`. If your compose file replaces the backup health check with another test, switch it to `archive-tg check-health`. Otherwise it cannot see the migration, and `docker compose up --wait` or a tool that restarts unhealthy containers stops a long migration, which then starts again from the beginning.
-- Viewer values that 10.0 refuses. The viewer stops at start and names the setting when `VIEWER_PORT` is not a number from 1 to 65535, or when `AUTH_SESSION_DAYS`, `MAX_WS_CONNECTIONS` or `MAX_WS_SUBSCRIPTIONS_PER_CONNECTION` is negative or not a whole number. It also stops when `ALLOW_ANONYMOUS_VIEWER` or `TRUST_PROXY_HEADERS` is `1`, `yes` or `on`, because 9.x read these as false. Write `true` or `false`. An empty `VIEWER_PORT` counts as not set.
+- Viewer values that 10.0 refuses. The viewer stops at start and names the setting when `VIEWER_PORT` is not a number from 1 to 65535, or when `AUTH_SESSION_DAYS`, `MAX_WS_CONNECTIONS` or `MAX_WS_SUBSCRIPTIONS_PER_CONNECTION` is negative or not a whole number. It also stops when `ALLOW_ANONYMOUS_VIEWER`, `TRUST_PROXY_HEADERS` or `DB_ECHO` is `1`, `yes` or `on`, because 9.x read these as false. Write `true` or `false`. An empty `VIEWER_PORT` counts as not set.
 - [Viewer health check](troubleshooting.md#viewer-container). The default URL now follows the viewer's `VIEWER_PORT`. Keep an explicit `HEALTHCHECK_URL` to check a fixed address, such as `http://127.0.0.1:8000/api/health`.
 - [Notifications](../viewer/live-updates.md#notification-modes). `ENABLE_NOTIFICATIONS=true` still makes the viewer report notifications as enabled even with `PUSH_NOTIFICATIONS=off`. Remove the old switch and set `PUSH_NOTIFICATIONS` to `off`, `basic` or `full` to keep your preferred mode.
 - The viewer's address. The 10.0 viewer listens on `VIEWER_HOST` and `VIEWER_PORT`. In 9.x only the backup used these two names, to reach the viewer. If your own Compose file gives the viewer the shared `.env`, set `VIEWER_HOST=0.0.0.0` and `VIEWER_PORT=8000` on the viewer service. Otherwise the viewer can be unreachable. A native viewer uses them too, so `VIEWER_HOST=0.0.0.0` in its `.env` opens it to your network.
@@ -73,7 +73,7 @@ A few results differ on unusual archives.
 
 ### Unraid { #unraid-100 }
 
-Unraid keeps the saved template of each installed container, so the new Community Applications templates (pinned to `:9`) only change new installs. An existing install keeps its own tag. `:latest` stays on 9.x at first and moves to 10.x later, so set one of these tags to choose the moment yourself.
+Unraid keeps the saved template of each installed container, so the new Community Applications templates (pinned to `:9`) only change new installs. An existing install keeps its own tag. `:latest` is now 10.x, so the next update of a container on `:latest` installs 10.x. Set one of these tags to choose the moment yourself.
 
 - To stay on 9.x: open **Docker**, click the container, choose **Edit**, and set **Repository** to `drumsergio/telegram-archive:9` for the archiver and `drumsergio/telegram-archive-viewer:9` for every viewer.
 - To move to 10.0: set both to `:10` the same way, after you follow the steps below.
@@ -153,7 +153,7 @@ Stop if the restore fails or the inventory differs. Rehearse steps 3 through 6 h
 
 #### 3. Change both image tags { #settings-100 }
 
-Set `drumsergio/telegram-archive:10.0.0` and `drumsergio/telegram-archive-viewer:10.0.0`. Upgrade all viewers together. Check that UID 1000 can write the database directory and the private session folder. Keep session files out of viewer mounts. Review any custom viewer mounts before starting a container. On Unraid, change **Repository** in each container's **Edit** form, as [Unraid](#unraid-100) shows.
+Set `drumsergio/telegram-archive:10.0.1` and `drumsergio/telegram-archive-viewer:10.0.1`. Upgrade all viewers together. Check that UID 1000 can write the database directory and the private session folder. Keep session files out of viewer mounts. Review any custom viewer mounts before starting a container. On Unraid, change **Repository** in each container's **Edit** form, as [Unraid](#unraid-100) shows.
 
 ```bash
 docker compose pull telegram-backup telegram-viewer
@@ -180,6 +180,7 @@ docker compose run --rm --no-deps telegram-backup config migrate
     ```
 
     Then set `DB_PATH` as above, remove the older name and repeat the check before you start the viewer.
+
 - Review the [settings that changed in 10.0](#settings-that-changed-in-100).
 - Replace an ambiguous `ALLOW_ANONYMOUS_VIEWER=1` with an explicit `false` to keep access restricted. Choose `true` only if you intend public read access.
 - Leave `command` and `entrypoint` unset in the 10.0 Compose file. The standard 9.x Python and Uvicorn commands still translate with a notice. Replace custom scripts with native commands. The backup sends SQLite updates to `telegram-viewer:8000` by default. If you set a custom destination, keep `VIEWER_HOST` and `VIEWER_PORT` in the project’s `.env`. The backup always sends these updates, with the push secret, over plain `http://`. When the backup and the viewer run on different hosts, keep that path on a private network or inside an encrypted tunnel, such as a VPN. The viewer listens on `0.0.0.0:8000` inside its container. Publish only the address you intend to expose.
@@ -191,6 +192,7 @@ docker compose run --rm --no-deps telegram-backup config migrate
     ```
 
     `docker compose down`, also without `-v`, works too. It also stops a bundled PostgreSQL, so start that again before step 4 with `docker compose up -d --wait postgres`. If you run more than one viewer, remove each of them. [Step 4](#check-the-copy) shows how to check the result.
+
 - Both services run as UID 1000. Keep private account storage exclusive to the backup. Check account names before startup.
 
 The `--for 9` check tells you whether your settings still work for a rollback.
@@ -200,7 +202,7 @@ docker compose run --rm --no-deps telegram-backup config check --for 9
 docker compose run --rm --no-deps telegram-viewer config check
 ```
 
-Fix every error, and run the same check again. Until you finish steps 4 to 6, do not run `docker compose up -d` without a service name, because it starts both services together. Review all warnings, including settings absent from 9.x. `config show --all` identifies the source of each setting. The viewer may have no database identity to compare until the backup has opened the archive. Run the viewer check again after migration and investigate any mismatch before starting it. With PostgreSQL, this check cannot read the schema without connecting, so it never confirms a match. It still reports a mismatch when the host, port, database or revision differs. The viewer compares the schema when it starts.
+Fix every error, and run the same check again. Until you finish steps 4 to 6, do not run `docker compose up -d` without a service name, because it starts both services together. Review all warnings, including settings absent from 9.x. `config show --all` identifies the source of each setting. The viewer may have no database identity to compare until the backup has opened the archive. Run the viewer check again after migration and investigate any mismatch before starting it. With PostgreSQL, this check compares the settings with those of the last backup. It does not connect to the server, so it cannot check the password or the schema. When they match, it shows a notice. It reports a mismatch when the host, port, database or revision differs. The viewer compares the schema when it starts.
 
 #### 4. Check the database { #check-the-copy }
 
@@ -291,8 +293,8 @@ Pin the restored viewer image to the exact 9.x release you ran before, 9.14.2 or
 
 ```sh
 mkdir -p ../ta-rollback
-curl -fsSLo ../ta-rollback/rollback-viewer.sh https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.0/scripts/rollback-viewer.sh
-curl -fsSLo ../ta-rollback/prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.0/scripts/prepare_viewer_rollback.py
+curl -fsSLo ../ta-rollback/rollback-viewer.sh https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.1/scripts/rollback-viewer.sh
+curl -fsSLo ../ta-rollback/prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.1/scripts/prepare_viewer_rollback.py
 ```
 
 The script needs `python3` on the host to read the viewer image from the Compose configuration. If you renamed either Compose service, append `--viewer-service NAME` or `--backup-service NAME` to the command below. The defaults are `telegram-viewer` and `telegram-backup`.
@@ -309,14 +311,14 @@ For a native rollback, run `python ../ta-rollback/prepare_viewer_rollback.py --r
 
 ```bat
 if not exist ..\ta-rollback mkdir ..\ta-rollback
-curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.0/scripts/prepare_viewer_rollback.py
+curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.1/scripts/prepare_viewer_rollback.py
 ```
 
 In PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force ..\ta-rollback | Out-Null
-curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.0/scripts/prepare_viewer_rollback.py
+curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.0.1/scripts/prepare_viewer_rollback.py
 ```
 
 Type `curl.exe`, not `curl`: in Windows PowerShell 5.1, `curl` is another name for `Invoke-WebRequest`. Windows 10 version 1803 and later include `curl.exe`.
@@ -334,9 +336,9 @@ To return to 10.0 later, stop 9.x first, as in [step 1](#record-100). Returning 
     ```yaml
     services:
       telegram-backup:
-        image: drumsergio/telegram-archive:10.0.0
+        image: drumsergio/telegram-archive:10.0.1
       telegram-viewer:
-        image: drumsergio/telegram-archive-viewer:10.0.0
+        image: drumsergio/telegram-archive-viewer:10.0.1
     ```
 
 4. Pull the images. Start the backup and wait for its startup migration to finish. Then start the viewer.
@@ -385,17 +387,17 @@ docker compose exec telegram-backup alembic current
 
 | Tag | What it is |
 |-----|------------|
-| `10.0.0` | A release. The backup and viewer images publish release tags for `linux/amd64` and `linux/arm64`. |
-| `10` | The latest stable 10.x release. |
+| `10.0.1` | A release. The backup and viewer images publish release tags for `linux/amd64` and `linux/arm64`. |
+| `10` | The latest stable 10.x release. 10.x is the current supported release line: every fix lands there. |
 | `10.0` | The latest stable 10.0.x release. |
-| `9` | The Python maintenance line. Use a recorded exact release for rollback. |
+| `9` | The latest stable 9.x release. 9.x is the Python maintenance and rollback line for people who are moving from 9.x. It gets critical and security fixes only, and no new features. We have not set an end date and promise none. For a rollback, use the exact release you recorded. |
 | `edge` | A test build from the main branch. |
-| `latest` | The latest stable 9.x release for now. It moves to 10.x later, so use `10` or `10.0.0` to get 10.0. Candidates and manual rebuilds leave this tag unchanged. |
+| `latest` | The latest stable 10.x release. Use `9` to stay on 9.x. Candidates and manual rebuilds leave this tag unchanged. |
 | `dev` | A manually published test image for `linux/amd64` only. |
 
 ## Upgrading a pip install
 
-Use a clean virtual environment and keep the 9.x environment for rollback. Run `python -m pip install "telegram-archive==10.0.0"` and check `archive-tg --version`. A missing wheel for your platform should stop this installation. An unpinned install may select an older compatible release.
+Use a clean virtual environment and keep the 9.x environment for rollback. Run `python -m pip install "telegram-archive==10.0.1"` and check `archive-tg --version`. A missing wheel for your platform should stop this installation. An unpinned install may select an older compatible release.
 
 Follow [the backup and verification steps](#moving-to-rust) using the native commands. Pass `--env-file PATH` before the command if the settings live outside the working directory. Run `archive-tg migrate` before starting `archive-tg viewer`. See [Install from PyPI](../getting-started/pip.md).
 
@@ -411,16 +413,17 @@ In 8.17.0 the code moved from the `src` package to `telegram_archive`.
 - Images up to and including 8.16.1 only know `src`. On those, use `python -m src`.
 - The PyPI package has no `src`. Use `telegram-archive` or `python -m telegram_archive`.
 - The wallpaper mount path is now `/app/telegram_archive/web/static/<file>`. The old path, `/app/src/web/static/<file>`, still works.
-- From a checkout of the repository, run Alembic with `alembic -c telegram_archive/alembic.ini`. Inside the backup container a bare `alembic` still works.
+- From a 9.x checkout of the repository, run Alembic with `alembic -c telegram_archive/alembic.ini`. 10.x has no Alembic files: use `archive-tg migrate`. Inside the backup container, `alembic current` and `alembic upgrade head` still work.
 
 The stock `docker-compose.yml`, `init_auth.sh` and `init_auth.bat` use the new name.
 
 ## Releases that need action { #releases-that-need-action }
 
-Every release needs the routine upgrade, except 10.0.0, which has its own steps. This table lists the extra steps, newest release first.
+Every release needs the routine upgrade. A move from 9.x to any 10.0.x release has its own steps: follow [Upgrading to 10.0](#upgrading-to-100). This table lists the extra steps, newest release first.
 
 | Release | What to do |
 |---------|------------|
+| 10.0.1 | From 10.0.0, follow the routine upgrade. No database migration is needed. From 9.x, follow [Upgrading to 10.0](#upgrading-to-100). |
 | 10.0.0 | Back up 9.x before upgrading in place. Check each account and review the settings. Follow [Upgrading to 10.0](#upgrading-to-100). |
 | 9.16.2 | Follow the routine upgrade. No database migration is needed. A chat that had stopped catches up on the next backup. |
 | 9.16.1 | Follow the routine upgrade. No database migration is needed. |

@@ -22,18 +22,13 @@
   condition holds (today row 14: the Windows wheel job, until #806 lands).
   Every other status passes, such as `carried`, `same as 9.14.2` and
   `not applicable`.
-- [ ] **Lead** checks that the pending ledger rows are fixed on the release
-  head: row 31 (the `CHECKPOINT_INTERVAL` port) and row 63 (users keep a
-  removed username, last name or phone). Each one blocks the release.
-- [ ] **Lead** checks, once `rust/v10-switch` and `rust/batch-5-next` have
-  joined, that the upgrading link from #790 resolves. It points to the
-  `upgrading-to-100` anchor on the upgrade page from #798, which lands in #821.
-  #790 reaches `rust/batch-5-next` only after #821 reaches `rust/v10-switch`,
-  so the link works only after the two branches join.
+- [ ] **Lead** verifies the fixes for ledger rows 31 (`CHECKPOINT_INTERVAL`)
+  and 63 (removed profile fields) on the release commit. Both must pass.
+- [ ] **Lead** checks that the [10.0 upgrade link](docs/operations/upgrading.md#upgrading-to-100)
+  resolves on the published site.
 - [ ] **Lead** checks that step 5 of the 10.0 upgrade guide explains an empty
-  session `-wal`. The TA_TEST_PYTHON follow-up PR adds that entry. If that PR
-  misses the release, add the entry to the guide before the tag. It says: if
-  the first start refuses because a `-wal` file is next to the 9.x session,
+  session `-wal`. Add the entry before tagging if it is missing.
+  If the first start refuses because a `-wal` file is next to the 9.x session,
   stop 9.x. Never remove a `-wal` file that is not empty. Remove the `-wal`
   and `-shm` files only when `lsof <SESSION_NAME>.session` prints nothing and
   the `-wal` file is 0 bytes.
@@ -48,7 +43,7 @@ the database, the Python import and `.tg-archive.lock`.
 
 - [ ] **Account owner** renames the repositories under `GeiserX` in this order.
   - `Telegram-Archive` → `Archive-TG`
-  - `telegram-archive-mcp` → `archive-tg-mcp`
+  - `telegram-archive-mcp` → `Archive-TG-MCP`
   - `TG-Archive-iOS` → `Archive-TG-iOS`
   - `TG-Archive-Android` → `Archive-TG-Android`
 - [ ] **Lead** verifies each name with `gh repo view OWNER/REPO --json nameWithOwner`.
@@ -75,24 +70,25 @@ The Docker images keep their names. Create no new repository.
   `curl -sS -o /dev/null -w '%{http_code}\n' "$url"` for each URL.
   Require HTTP 200 for every page.
 - [ ] **Lead** merges MCP #89 and verifies the new site at
-  `https://geiserx.github.io/archive-tg-mcp/`. Open a guide and update the
+  `https://geiserx.github.io/Archive-TG-MCP/`. Open a guide and update the
   incoming links. Check the Unraid Overview links to the new docs site.
   Merge iOS #43, Android #78 and profile #547. Follow their repository and
   image links to verify all four names and both listings.
 
-### 4. Publish the two old Pages paths
+### 4. Publish the old Pages paths
 
-GitHub Pages does not redirect project sites after a repository rename.
+GitHub Pages does not redirect project sites after a repository rename. Its
+addresses are case-sensitive, so `/archive-tg-mcp/` also needs a redirect.
 
 - [ ] **Lead and account owner** create the redirect stub at `/Telegram-Archive/`
   on release day. Publish `.github/pages-redirect.html` in the account Pages
-  repository `GeiserX/geiserx.github.io` as `Telegram-Archive/index.html`
-  and `telegram-archive-mcp/index.html`.
-- [ ] **Lead** adds branches for `/Telegram-Archive/` and `/telegram-archive-mcp/`
-  to the **existing** account `404.html` alongside `/Personal-Genome-Pipeline/`.
+  repository `GeiserX/geiserx.github.io` as `Telegram-Archive/index.html`,
+  `telegram-archive-mcp/index.html` and `archive-tg-mcp/index.html`.
+- [ ] **Lead** adds branches for `/Telegram-Archive/`, `/telegram-archive-mcp/`
+  and `/archive-tg-mcp/` to the **existing** account `404.html` alongside `/Personal-Genome-Pipeline/`.
   Never replace that file. Use the same prefix mapping as the redirect page.
-- [ ] **Lead** repeats the step 3 curl check for both old roots after deployment.
-  Expect HTTP 200 for each stub. Open both roots and bookmarked deep links
+- [ ] **Lead** repeats the step 3 curl check for all old roots after deployment.
+  Expect HTTP 200 for each stub. Open the roots and bookmarked deep links
   in a browser to run the JavaScript. Verify that each `/Telegram-Archive/`
   bookmark opens the same page under `/Archive-TG/`. Check the MCP site too.
   Preserve the path after the prefix, query and fragment. Verify the OwnGenome
@@ -141,18 +137,18 @@ tag runs the script from its own commit, so the 9.x line and the 10.x line each
 need the right value.
 
 - [ ] **Lead** adds the script with `LATEST_MAJOR = 9` and its tests to the
-  branch of the 9.x line before the first 9.x release after `v10.0.0`. The
+  `release/9.x` branch before the first 9.x release after `v10.0.0`. The
   script in 9.16.2 gives `latest` only to the highest release of all, so a
   9.x fix would not get it.
 
 When 10.0 is stable, complete these steps in order.
 
-- [ ] **Lead** sets `LATEST_MAJOR = 10` on the branch of the 9.x line first.
+- [ ] **Lead** sets `LATEST_MAJOR = 10` on `release/9.x` first.
   Otherwise the next 9.x fix takes `latest` back. The tests that came with the
   script expect 9, so update that branch's `tests/test_image_tags.py` in the
   same change.
 - [ ] **Lead** sets `LATEST_MAJOR = 10` on `main` and updates
-  `tests/test_image_tags.py`. In the same change, correct the `latest` texts in
+  `tests/repo/test_image_tags.py`. In the same change, correct the `latest` texts in
   `docs/operations/upgrading.md` and `docs/getting-started/unraid.md`.
   This merge moves no published tag. The `promote` job runs only for a pushed
   release tag, and the next stable 10.x release then gets `latest` by itself.
@@ -182,15 +178,15 @@ When 10.0 is stable, complete these steps in order.
 ## MCP server (archive-tg-mcp)
 
 - [ ] **Lead** verifies the MCP rename from `GeiserX/telegram-archive-mcp` to
-  `GeiserX/archive-tg-mcp` and the merge of #89 in step 3.
+  `GeiserX/Archive-TG-MCP` and the merge of #89 in step 3.
   Check that the registry job stays closed when its opt-in variable is unset.
   Tag the release and verify that the release binaries and postinstall URLs
-  resolve under `GeiserX/archive-tg-mcp`.
+  resolve under `GeiserX/Archive-TG-MCP`.
 - [ ] **Account owner** checks out that tag in a clean tree, verifies the package
   name and version, logs in with a browser and OTP and runs
   `npm publish --access public` by hand. Check `npm view archive-tg-mcp version`.
   The package must exist before npm can bind a publisher.
-  Now bind Trusted Publishing on npmjs.com to `GeiserX/archive-tg-mcp` and
+  Now bind Trusted Publishing on npmjs.com to `GeiserX/Archive-TG-MCP` and
   `release.yml`. Verify the saved publisher on the newly created package.
 - [ ] **Account owner** publishes the final `telegram-archive-mcp` compatibility
   package with a deprecation message and an exact pin to the published version.

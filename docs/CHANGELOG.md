@@ -6,7 +6,43 @@ See [Upgrading](operations/upgrading.md) for the steps for each release.
 
 ## [Unreleased]
 
-## [10.0.0]
+## [10.0.1] - 2026-12-26
+
+This release corrects faults of 10.0.0. From 10.0.0, change the image tags or upgrade the package. There is no database migration and no new setting. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).
+
+**The Docker tag `latest` moves from 9.x to 10.x with this release.** If your containers use `latest`, their next update installs 10.x, so read [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100) first. To stay on 9.x, set the tag of both images to `9`: `drumsergio/telegram-archive:9` and `drumsergio/telegram-archive-viewer:9`. (#1159)
+
+### Added
+
+- Each GitHub Release now has the program as a download for Linux, macOS and Windows, with `checksums.txt`. No Docker or Python is needed. Keep the `_bin` and `web` folders of the archive together. (#1130)
+
+### Changed
+
+- Event webhooks now carry `sender_id` and `sender_name` for your own messages in private chats. 10.0.0 already did this, but its notes did not say so: in 9.x both were empty. When you edit an own message that 9.x archived, the event carries the id and an empty name. (#1135)
+- The documentation now covers a move from SQLite to PostgreSQL on 10.0, the supported versions, how to build and test the Rust program, and every parameter of the HTTP API. (#1135)
+- The main branch no longer holds the Python program of 9.x and its tests. They continue on the `release/9.x` branch.
+
+### Fixed
+
+- `pip install telegram-archive` and `pip install archive-tg` did not offer 10.0.0, and now they offer this release. The Windows wheel held its web files and license with Windows line endings, so the release check refused it and nothing was published to PyPI. Every wheel now holds the same text files, whatever system builds it. (#1132)
+- The listener no longer misses a message that arrives while it starts, in a channel or supergroup that is not in its chat list yet. In 10.0.0 such a message could be missing until the next backup, and its event webhook never fired. One case is left: when Telegram's answer to the listener's first request already holds a newer message of that channel, the earlier one still comes with the next backup (#1123, #1132)
+- After a crash during the first start of a login, the listener starts each channel at its newest message in the chat list. 10.0.0 could ask Telegram for the whole history of every channel instead. Telegram refuses that for a busy channel, so its new messages were missing until the next backup and their event webhooks never fired (#1123, #1132)
+- **A file that the browser cannot preview keeps its download.** In 10.0.0, an SVG or HEIC picture sent as a file showed "missing from the archive disk" and no download, although the file was in the archive. A photo, GIF, round video or sticker showed the same text when the server was busy or the network was down. Now the viewer asks the server once after a preview fails. It says "missing" only when the server does not have the file. In every other case the message shows the file name, its size and the download, if the login may download. A picture in an album keeps its tile, which opens the media viewer with the download. (#1135)
+- **Signed-in pages no longer wait 5 seconds for a busy PostgreSQL.** In 10.0.0, each request of a signed-in page waited up to 5 seconds when PostgreSQL did not answer, for example while another program locked the login tables. The waiting requests also held database connections until the lock ended, so other pages waited longer. Now a session that the viewer confirmed in the last 29 seconds waits at most 0.2 seconds and then goes on. This also changes one limit: when PostgreSQL needs longer than those 0.2 seconds to answer, a session or a permission that another viewer ended or changed can go on for up to 30 seconds after it was last confirmed. In 10.0.0 that needed 5 seconds without an answer. A session ended in the same viewer is still refused, and a session that the viewer does not know still gets 503 until PostgreSQL answers. SQLite archives do not change. (#1125, #1132)
+- On PostgreSQL, a search across all chats finds a rare or missing word fast again for a login or share link limited to 100 chats or fewer. In 10.0.0 it looked up the transcript of every media file in those chats, which took 0.1 to 0.2 seconds for several chats with up to 10,000 media files and up to about a second for one chat with more than 100,000. The viewer now checks first how common the word is, and finds a rare word through the text index. Common words take as long as before. (#1132)
+- `export -o` works again for a mounted file in a folder without free space. In 10.0.0 it stopped with `No space left on device`. A mounted file now takes the export itself, as in 9.16.2. (#1132)
+- `export -o` and `export-chat --force` keep the owner of the file they replace, where the system allows it. In 10.0.0, an export by root gave a private file (mode `0600`) to root, and its owner could no longer read it. Where the owner or the group cannot be kept, `export` writes into the old file if it may. (#1132)
+- **A media folder that the program cannot write now has its name in the log.** In 10.0.0 the backup, the listener and gap fill said only `I/O error (PermissionDenied)`. The line now names the folder and the user ID that must be able to write there. It never shows a file name or a chat ID. (#1135)
+- **`migrate` says which right a PostgreSQL role lacks.** In 10.0.0 it called the archive read-only when the role did not own the table `media_transcripts`. The warning now names the table and the `GRANT CREATE ON SCHEMA` and `ALTER TABLE ... OWNER TO` commands that help, in the order that PostgreSQL needs. The error about `chat_folders` names both tables, so one round of changes is enough. (#1135)
+- **The settings file option works before every viewer command.** The viewer image refused `archive-tg --env-file PATH viewer config check`, `--help` and `-h` with `Unsupported viewer command.` in 10.0.0. Now they run, and so does `--env-file=PATH`. Backup commands are still refused. (#1135)
+- **The settings check of the viewer no longer asks you to start a backup that already runs.** On PostgreSQL, `config check` in 10.0.0 always warned that the backup database settings could not be verified. When the backup recorded the same host, port, database and schema revision, the check now says that they match and that it does not connect to PostgreSQL. A missing archive folder or a different database still gives a warning. (#1135)
+- No warning about incomplete single sign-on when only the optional `OIDC_*` settings have a value. The Compose file of 9.x always sets three of them, so 10.0.0 warned people who never used single sign-on. (#1135)
+- The Compose file now says that the PostgreSQL password file needs the `secrets` block at the end of the file. In 10.0.0, uncommenting every line marked for PostgreSQL gave a file that Compose refused. (#1135)
+- **"End every session" always reloads the page.** In 10.0.0 the sign-in page appeared without the reload when no chat was open. Now the page reloads in both cases. (#1135)
+- The viewer clears the sign-in inputs after sign-in and when a session ends. A failed sign-in still keeps the username. (#1135)
+- Every link in the release notes now opens the right page. (#1130)
+
+## [10.0.0] - 2026-12-25
 
 [Upgrade to 10.0](operations/upgrading.md#upgrading-to-100)
 
@@ -20,13 +56,26 @@ The Community Applications templates now pin `:9`, but Unraid keeps each install
 
 ### Changed
 
-- Pin both images to `:9` until you are ready. Back up the archive and stop 9.x by hand. The first 10.0 backup imports existing Telegram logins automatically. Keep `./data/session` and skip `auth`. While it runs, 10.0 locks its own session store in the folder `SESSION_DIR/<name>/`, where the name is `SESSION_NAME` without a `.session` ending. It takes the 9.x lock file `.tg-archive.lock` only while it imports a 9.x login. If the file system cannot lock files, 10.0 prints a warning and runs without the lock.
+- Pin both images to `:9` until you are ready. Back up the archive and stop 9.x by hand. The first 10.0 backup imports existing Telegram logins automatically. Keep `./data/session` and skip `auth`. While it runs, 10.0 locks its own session store in the folder `SESSION_DIR/<name>/`, where the name is `SESSION_NAME` without a `.session` ending. It takes the 9.x lock file `.tg-archive.lock` only while it imports a 9.x login. If the file system cannot lock files, 10.0 prints a warning and runs without the lock. An empty `SESSION_NAME`, one that ends in `/`, or one whose last part is only `.` or `..` now stops the start. See [how to rename that login](operations/upgrading.md#authorize-100).
 - Upgrade all viewers together. [Rolling back](operations/upgrading.md#rollback-100) with a database that 10.0 wrote signs everyone out of the viewer.
 - Run `archive-tg config check` before starting either service. Use `config migrate` to preview the shared and backup-only environment files. The 9.x command aliases and renamed settings print a notice until v11.
 - The viewer returns UTC timestamps and JSON booleans (`edit_hide` stays `0`, `1` or `null` on message routes and is a boolean in the `/ws/updates` `edit` frame). Update API clients before switching the server.
 - `POST /api/push/subscribe` now refuses subscription keys that cannot encrypt with HTTP 400 `Invalid subscription keys`. Scripts that previously sent placeholder keys must send real browser keys.
 - Requests to an event webhook, a transcription server, a single sign-on provider or a push service carry `User-Agent: Archive-TG/<version>`. 9.x sent the name of its Python library, so change any firewall rule that allows only that name.
 - The PyPI package `telegram-archive` now holds the native CLI and viewer, with both command names. Upgrade it in place. The new package `archive-tg` has no files of its own and installs the same version of `telegram-archive`. Applications that import the old Python classes or supply a Telethon client must stay on 9.x or call the CLI.
+- The first backup start builds new indexes, which can take several minutes on a large archive. The log shows `Building index` for a large table. If the start is interrupted, the next one builds them again.
+- The first viewer start clears every stored push subscription, and so does a start after a stop that was not clean. Each browser subscribes again the next time it opens the viewer.
+- 9.x and 10.0 cannot resume each other's JSON imports. Finish an interrupted import with the version that started it, or run the same command with `--merge`.
+- The storage size in the statistics can change. It now includes chat folders in the media folder that are links to a folder elsewhere. On Linux and macOS, a file with several hard links counts once.
+
+### Fixed
+
+- The listener now applies edits and deletions made in private chats and basic groups while it was disconnected. 9.x lost them. Deletions still need `LISTEN_DELETIONS=true`.
+- When the database is away, the listener tries a live update again for about 25 seconds. 9.x left the update out after about 3 seconds, and at once for some errors.
+- `SYNC_DELETIONS_EDITS` no longer marks messages as deleted when a group or channel only hides them from the account. With `DELETION_MODE=hard`, 9.x removed such messages from the archive.
+- When Telegram sends only part of a person's details, the stored last name, username and phone stay. 9.x cleared them.
+- An HTML import from Telegram Desktop 5 keeps attachments, the text of forwarded messages, polls, places and contacts. It reads one page at a time, goes on after a missing page and warns about it. 9.x stopped at the first missing page without a warning.
+- On PostgreSQL, each migration moves id counters that are behind their table. If the role may not change a counter, the log has a warning to act on. After a move from SQLite, new accounts, share links, audit entries and push subscriptions could fail with a duplicate key error.
 
 ## [9.16.2] - 2026-12-22
 
@@ -786,7 +835,7 @@ Round videos are circles, and media brought in from a Telegram Desktop export wo
 - **Imported media plays again in the viewer.** A file ingested from a Telegram Desktop HTML/JSON export was on disk, marked downloaded, and still showed as "Media not found" in the message list, in the gallery and on the download button. The viewer worked out a file's URL by slicing the chat id off the front of its database key. That fits the key the API sweep writes and not the one the importer writes. It now builds the URL from the message and type the row actually carries, and looks the row up by those columns, so the spelling of the key stops mattering. Two smaller symptoms of the same cause go with it: the gallery's "load more" stopped dead at the first imported item, and imported round videos appeared under no gallery tab at all. Reported by [@WalterLederer](https://github.com/WalterLederer) in [#423](https://github.com/GeiserX/Telegram-Archive/issues/423), with the debug trace and the row dump that made it a short hunt.
 - **`VERIFY_MEDIA=true` no longer re-downloads an entire imported archive.** The importer stores a file's location relative to the media root. Verification read it as a plain path, which resolved against the working directory instead, so every imported file looked missing and was fetched again. On a 1 TB import that meant a 1 TB download and a doubled disk footprint. The same mismatch made the delete path skip the file while still removing its database row, orphaning bytes nothing ever reclaimed, and it could blank the recorded location of a file that was sitting on disk the whole time. All of these now resolve against the media root, and a path that would climb out of the archive resolves to nothing. ([#310](https://github.com/GeiserX/Telegram-Archive/issues/310))
 - **A media URL no longer carries a chat id back to the browser.** A row the viewer could not build a key for kept its raw storage key, which contains the chat id, and the gallery sent it back as a pagination cursor. ([#423](https://github.com/GeiserX/Telegram-Archive/issues/423))
-- **[`scripts/restore_chat.py`](../scripts/restore_chat.py) finds imported attachments.** It reported them as missing, because it joined their location to the backup root rather than the media root.
+- **[`scripts/restore_chat.py`](https://github.com/GeiserX/Archive-TG/blob/v9.16.2/scripts/restore_chat.py) finds imported attachments.** It reported them as missing, because it joined their location to the backup root rather than the media root.
 
 ### Note
 
