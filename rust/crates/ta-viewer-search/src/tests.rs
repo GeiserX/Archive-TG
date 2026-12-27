@@ -142,7 +142,7 @@ async fn every_hit_names_the_account_of_its_chat() {
 async fn hits_carry_the_topic_id_that_lists_them() {
     let db = archive().await;
     sqlx::raw_sql(
-        "INSERT INTO forum_topics (account_id,chat_id,id,title) VALUES (1,-5,3,'Same'),(1,-5,6,'Same');
+        "INSERT INTO forum_topics (account_id,chat_id,id,title) VALUES (1,-5,3,'Same'),(1,-5,6,'Same'),(1,8,1,'Stale');
         INSERT INTO messages (account_id,chat_id,id,date,text,reply_to_top_id,is_outgoing,is_pinned) VALUES
         (1,-5,20,'2026-02-01 12:00:00','compass',NULL,0,0),
         (1,-5,21,'2026-02-02 12:00:00','compass',3,0,0),
@@ -167,7 +167,7 @@ async fn hits_carry_the_topic_id_that_lists_them() {
             ])
         })
         .collect();
-    // A private chat, a topic the archive has no row for, two topics with one
+    // A non-forum with a stale row, a missing topic, two topics with one
     // title, and General for a message without a topic.
     assert_eq!(
         json!(topics),

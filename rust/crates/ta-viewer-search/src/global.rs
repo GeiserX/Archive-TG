@@ -309,7 +309,7 @@ impl Search {
                c.account_id AS chat_account_id
         FROM page p JOIN messages m ON m.account_id=p.account_id AND m.chat_id=p.chat_id AND m.id=p.id
         {CHAT} {SENDER}
-        LEFT JOIN forum_topics f ON f.account_id=m.account_id AND f.chat_id=m.chat_id
+        LEFT JOIN forum_topics f ON c.is_forum=1 AND f.account_id=m.account_id AND f.chat_id=m.chat_id
              AND f.id=COALESCE(m.reply_to_top_id, 1)
         ORDER BY {ORDER}")
     }
@@ -642,7 +642,7 @@ mod tests {
             "INSERT INTO chats (account_id,id,ref,type,title,last_synced_message_id,is_forum) VALUES
             (1,-70,'forum','supergroup','Forum',0,1),(1,-71,'plain','group','Plain',0,0);
             INSERT INTO forum_topics (account_id,chat_id,id,title) VALUES
-            (1,-70,1,'General'),(1,-70,5000000000,'Same'),(1,-70,6,'Same');
+            (1,-70,1,'General'),(1,-70,5000000000,'Same'),(1,-70,6,'Same'),(1,-71,1,'Stale');
             INSERT INTO messages (account_id,chat_id,id,date,text,reply_to_top_id,is_outgoing,is_pinned,is_deleted) VALUES
             (1,-70,1,'2026-01-01','compass',NULL,0,0,0),
             (1,-70,2,'2026-01-02','compass',5000000000,0,0,0),
@@ -691,7 +691,7 @@ mod tests {
         // The rest of the test counts the archive without these chats.
         sqlx::raw_sql(
             "DELETE FROM messages WHERE chat_id IN (-70,-71);
-            DELETE FROM forum_topics WHERE chat_id=-70;
+            DELETE FROM forum_topics WHERE chat_id IN (-70,-71);
             DELETE FROM chats WHERE id IN (-70,-71);",
         )
         .execute(pool)
