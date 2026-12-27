@@ -175,16 +175,20 @@ impl Attempts {
         if record {
             // An address without a counted attempt has no last one, and None
             // sorts first.
-            let mut last: Vec<Option<Instant>> = self
+            // Break ties by address so a coarse clock cannot enlarge the batch.
+            let mut last: Vec<_> = self
                 .times
-                .values()
-                .filter(|times| !limited(times, now))
-                .map(|times| times.last().copied())
+                .iter()
+                .filter(|(_, times)| !limited(times, now))
+                .map(|(ip, times)| (times.last().copied(), ip.as_str()))
                 .collect();
             let nth = last.len().min(EVICTED_ADDRESSES) - 1;
-            let cut = *last.select_nth_unstable(nth).1;
-            self.times
-                .retain(|_, times| limited(times, now) || times.last().copied() > cut);
+            let (cut, ip) = *last.select_nth_unstable(nth).1;
+            let boundary = ip.to_owned();
+            self.times.retain(|ip, times| {
+                limited(times, now)
+                    || (times.last().copied(), ip.as_str()) > (cut, boundary.as_str())
+            });
         }
         true
     }
@@ -194,12 +198,12 @@ impl Auth {
     // Check again after reading the body, so concurrent requests cannot
     // exceed the limit. Invalid or empty JSON never consumes a slot.
     pub(super) fn attempt(&self, ip: &str, record: bool, is_share: bool) -> Result<(), Failure> {
-        self.attempt_at(Instant::now(), ip, record, is_share)
+        self.attempt_at(Instant::now, ip, record, is_share)
     }
 
     pub(super) fn attempt_at(
         &self,
-        now: Instant,
+        clock: impl FnOnce() -> Instant,
         ip: &str,
         record: bool,
         is_share: bool,
@@ -216,6 +220,8 @@ impl Auth {
             )
         };
         let mut attempts = self.attempts.lock().unwrap();
+        // Keep timestamps in lock order when requests arrive together.
+        let now = clock();
         if let Some(times) = attempts.times.get_mut(ip) {
             times.retain(|&t| now.duration_since(t) < ATTEMPT_WINDOW);
             if times.len() >= ATTEMPT_LIMIT {

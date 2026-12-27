@@ -939,7 +939,7 @@ async fn full_table(start: Instant, attempts: usize) -> Auth {
     for n in 0..10_000 {
         let at = start + Duration::from_millis(n);
         for _ in 0..attempts {
-            let admitted = auth.attempt_at(at, &format!("198.51.100.1:{n}"), true, false);
+            let admitted = auth.attempt_at(|| at, &format!("198.51.100.1:{n}"), true, false);
             assert!(admitted.is_ok(), "address {n}");
         }
     }
@@ -951,8 +951,8 @@ async fn a_full_table_of_addresses_below_the_limit_admits_a_new_one() {
     let start = Instant::now();
     let auth = full_table(start, 14).await;
     let now = start + Duration::from_secs(20);
-    assert!(auth.attempt_at(now, "192.0.2.1", false, false).is_ok());
-    assert!(auth.attempt_at(now, "192.0.2.1", true, false).is_ok());
+    assert!(auth.attempt_at(|| now, "192.0.2.1", false, false).is_ok());
+    assert!(auth.attempt_at(|| now, "192.0.2.1", true, false).is_ok());
     // The addresses whose last attempt is the oldest went, in one pass.
     let attempts = auth.attempts.lock().unwrap();
     assert_eq!(attempts.times.len(), 9_001);
@@ -965,7 +965,7 @@ async fn a_full_table_of_addresses_below_the_limit_admits_a_new_one() {
 async fn a_table_of_locked_addresses_refuses_new_ones_until_the_first_lock_ends() {
     let start = Instant::now();
     let auth = full_table(start, 15).await;
-    let new = |at, record| auth.attempt_at(at, "192.0.2.1", record, false).is_ok();
+    let new = |at, record| auth.attempt_at(|| at, "192.0.2.1", record, false).is_ok();
     let last = start + Duration::from_millis(299_999);
     for record in [false, true] {
         assert!(!new(start + Duration::from_secs(20), record));
@@ -989,7 +989,7 @@ async fn attempts_whose_window_has_passed_never_block_the_table() {
     // Each list still has fifteen entries: none of these addresses returned.
     let later = start + Duration::from_secs(311);
     for record in [false, true] {
-        let admitted = auth.attempt_at(later, "192.0.2.1", record, false);
+        let admitted = auth.attempt_at(|| later, "192.0.2.1", record, false);
         assert!(admitted.is_ok(), "record {record}");
     }
 }
@@ -1001,7 +1001,7 @@ async fn a_check_before_the_body_evicts_no_address() {
     let before = auth.attempts.lock().unwrap().times.clone();
     let now = start + Duration::from_secs(20);
     for n in 0..100 {
-        let admitted = auth.attempt_at(now, &format!("192.0.2.1:{n}"), false, false);
+        let admitted = auth.attempt_at(|| now, &format!("192.0.2.1:{n}"), false, false);
         assert!(admitted.is_ok());
     }
     assert!(auth.attempts.lock().unwrap().times == before);
@@ -3513,4 +3513,15 @@ async fn postgres_lock_on_the_login_tables_holds_up_no_signed_in_page() {
     let _lock = lock_logins(&locker).await;
     page("/private", &reader, 401).await;
     page("/private", &master, 200).await;
+}
+
+#[tokio::test]
+async fn equal_last_attempts_do_not_expand_the_eviction_batch() {
+    let auth = bare().await;
+    let now = Instant::now();
+    for n in 0..10_000 {
+        assert!(auth.attempt_at(|| now, &n.to_string(), true, false).is_ok());
+    }
+    assert!(auth.attempt_at(|| now, "new", true, false).is_ok());
+    assert_eq!(auth.attempts.lock().unwrap().times.len(), 9_001);
 }
