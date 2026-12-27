@@ -13,7 +13,7 @@ use ta_notify::{
     realtime::RealtimeNotifier,
 };
 use tokio::{
-    sync::{Mutex, mpsc},
+    sync::{Mutex, Semaphore, mpsc},
     task::JoinSet,
     time::timeout,
 };
@@ -22,6 +22,10 @@ use tokio::{
 const VIEWER_PUSH: Duration = Duration::from_secs(5);
 /// The viewer events that wait at most.
 const PUSHES: usize = 512;
+/// The live transcriptions of one account that wait or run at most.
+const TRANSCRIPTIONS: usize = 32;
+/// How many of them run at the same time.
+const AT_ONCE: usize = 3;
 
 /// The events for the viewer. One task sends them in order beside the updates,
 /// so a viewer that does not answer delays no message.
@@ -197,7 +201,19 @@ struct Audio {
     account: i64,
     runner: Runner,
     settings: DrainSettings,
-    client: Mutex<TranscriptionClient>,
+    /// In the order of arrival, a task gets a place and then a free client.
+    places: Semaphore,
+    clients: [Mutex<TranscriptionClient>; AT_ONCE],
+}
+
+impl Audio {
+    /// A place means that at least one client is free.
+    async fn client(&self) -> tokio::sync::MutexGuard<'_, TranscriptionClient> {
+        match self.clients.iter().find_map(|c| c.try_lock().ok()) {
+            Some(client) => client,
+            None => self.clients[0].lock().await,
+        }
+    }
 }
 
 impl Delivery {
@@ -214,12 +230,14 @@ impl Delivery {
             return;
         }
         while self.tasks.try_join_next().is_some() {}
-        if self.tasks.len() >= 32 {
+        if self.tasks.len() >= TRANSCRIPTIONS {
             return;
         }
         let audio = audio.clone();
         self.tasks.spawn(async move {
-            let mut client = audio.client.lock().await;
+            // The runner itself sends no file twice, also beside a drain.
+            let _place = audio.places.acquire().await;
+            let mut client = audio.client().await;
             if let Err(error) = audio
                 .runner
                 .download(audio.account, &storage, &mut client, &audio.settings)
@@ -323,16 +341,16 @@ impl Listener<'_> {
         })
         .map_err(|_| Error::Delivery)?;
         let t = &cfg.transcription;
-        let client = if t.enabled && !t.url.is_empty() {
-            let client = transcription(t);
-            if client.is_none() {
+        let clients = if t.enabled && !t.url.is_empty() {
+            let clients: Option<Vec<_>> = (0..AT_ONCE).map(|_| transcription(t)).collect();
+            if clients.is_none() {
                 disabled.push(DisabledDelivery::Transcription);
             }
-            client
+            clients.and_then(|clients| clients.try_into().ok())
         } else {
             None
         };
-        let audio = client.map(|client| {
+        let audio = clients.map(|clients: [_; AT_ONCE]| {
             Arc::new(Audio {
                 account: self.account_id().into(),
                 runner: Runner::new(self.db.clone(), &cfg.media_path)
@@ -343,7 +361,8 @@ impl Listener<'_> {
                     max_upload_mb: t.max_upload_mb_set.then_some(t.max_upload_mb.max(0) as u64),
                     ..Default::default()
                 },
-                client: Mutex::new(client),
+                places: Semaphore::new(AT_ONCE),
+                clients: clients.map(Mutex::new),
             })
         });
         self.outlet().realtime = Some(realtime);
@@ -563,5 +582,134 @@ mod tests {
                 "WARNING - telegram_archive.listener - Immediate transcription failed: archive database operation failed"
             ]
         );
+    }
+
+    /// An account that transcribes, with a voice message in each of these files.
+    async fn voices(
+        dir: &std::path::Path,
+        url: &str,
+        files: usize,
+    ) -> (Database, ta_config::Config) {
+        let cfg = ta_config::Config::from_map([
+            ("BACKUP_PATH", dir.to_str().unwrap()),
+            ("TRANSCRIPTION_PROVIDER", "openai"),
+            ("TRANSCRIPTION_URL", url),
+        ])
+        .unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        let chat = "INSERT INTO chats(account_id,id,ref,type,last_synced_message_id) VALUES(1,7,'7','private',0)";
+        sqlx::query(chat).execute(pool).await.unwrap();
+        for id in 1..=files as i64 {
+            let file = dir.join(format!("{id}.ogg"));
+            std::fs::write(&file, id.to_string()).unwrap();
+            let message = "INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned) VALUES(1,7,$1,'2026-01-01 00:00:00',0,0)";
+            sqlx::query(message).bind(id).execute(pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO media(account_id,id,chat_id,message_id,type,mime_type,file_path,duration,downloaded)
+                 VALUES(1,$1,7,$2,'voice','audio/ogg',$3,1,1)",
+            )
+            .bind(format!("7_{id}_voice"))
+            .bind(id)
+            .bind(file.to_str().unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        (db, cfg)
+    }
+
+    fn arrives(delivery: &mut Delivery, id: usize) {
+        let voice = json!({"type":"voice","mime_type":"audio/ogg"});
+        delivery.download(format!("7_{id}_voice"), &voice);
+    }
+
+    /// Waits for this number of transcripts, at most a minute.
+    async fn transcribed(db: &Database, wanted: i64) {
+        let Database::Sqlite(pool) = db else {
+            unreachable!()
+        };
+        let done = "SELECT count(*) FROM media_transcripts WHERE status='done'";
+        let mut count = 0;
+        for _ in 0..3000 {
+            count = sqlx::query_scalar(done).fetch_one(pool).await.unwrap();
+            if count == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{count} of {wanted} transcripts");
+    }
+
+    fn transcript(delay: Duration) -> wiremock::ResponseTemplate {
+        let body = json!({"text":"example","language":"eng"});
+        wiremock::ResponseTemplate::new(200)
+            .set_body_json(body)
+            .set_delay(delay)
+    }
+
+    #[tokio::test]
+    async fn a_slow_transcription_holds_back_no_other_and_none_is_sent_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = wiremock::MockServer::start().await;
+        let sent = std::sync::atomic::AtomicUsize::new(0);
+        // The first one never ends within the test.
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(move |_: &wiremock::Request| {
+                let first = sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+                transcript(Duration::from_secs(if first { 600 } else { 0 }))
+            })
+            .mount(&server)
+            .await;
+        let (db, cfg) = voices(dir.path(), &server.uri(), 6).await;
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+            .with_delivery(RealtimeConfig::default())
+            .unwrap();
+        let delivery = l.delivery.as_mut().unwrap();
+        for id in 1..=6 {
+            arrives(delivery, id);
+        }
+        transcribed(&db, 5).await;
+        // One place is taken, and the other two take no file again.
+        for id in 1..=6 {
+            arrives(delivery, id);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn three_transcriptions_run_at_once_and_only_a_few_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(transcript(Duration::from_secs(600)))
+            .mount(&server)
+            .await;
+        let (db, cfg) = voices(dir.path(), &server.uri(), TRANSCRIPTIONS + 5).await;
+        let mut l = Listener::open(db, cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+            .with_delivery(RealtimeConfig::default())
+            .unwrap();
+        let delivery = l.delivery.as_mut().unwrap();
+        for id in 1..=TRANSCRIPTIONS + 5 {
+            arrives(delivery, id);
+        }
+        assert_eq!(delivery.tasks.len(), TRANSCRIPTIONS);
+        let running = async || server.received_requests().await.unwrap().len();
+        for _ in 0..3000 {
+            if running().await >= AT_ONCE {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(running().await, AT_ONCE);
     }
 }
