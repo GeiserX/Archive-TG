@@ -522,14 +522,18 @@ fn a_checklist_keeps_its_title_and_tasks() {
 #[test]
 fn tasks_added_to_a_checklist_are_named() {
     let action = t::MessageActionTodoAppendTasks {
-        list: vec![task(5, "Eggs"), task(6, "Tea")],
+        list: vec![task(5, "Eggs"), task(6, "\"Green\" tea")],
     };
     let mut input = service(&action.into(), &Names::default());
     input["sender"] = json!({"title":"Account A"});
     let row = ta_messages::message_snapshot(&input);
     assert_eq!(row["raw_data"]["action_type"], "todo_append_tasks");
     assert_eq!(
+        row["raw_data"]["new_tasks"],
+        json!(["Eggs", "\"Green\" tea"])
+    );
+    assert_eq!(
         row["text"],
-        "Account A added to the checklist: \"Eggs\", \"Tea\""
+        "Account A added to the checklist: \"Eggs\", \"\"Green\" tea\""
     );
 }

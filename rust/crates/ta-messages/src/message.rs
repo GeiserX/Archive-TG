@@ -128,6 +128,10 @@ fn service_fields(
     if !action["title"].is_null() {
         raw["new_title"] = plain_label(&action["title"]).into();
     }
+    let tasks: Vec<_> = items(&action["tasks"]).iter().map(plain_label).collect();
+    if !tasks.is_empty() {
+        raw["new_tasks"] = json!(tasks);
+    }
     match kind(action) {
         "MessageActionChatMigrateTo" => {
             raw["migrate_to_id"] =
@@ -144,14 +148,9 @@ fn service_fields(
     }
     // The viewer builds the lines below for old rows without a text. It cannot
     // build this one, because such a row does not hold the tasks.
-    let tasks = items(&action["tasks"]);
     if !tasks.is_empty() {
         let who = name.unwrap_or("Someone");
-        let tasks: Vec<_> = tasks
-            .iter()
-            .map(|task| format!("\"{}\"", plain_label(task)))
-            .collect();
-        *text = format!("{who} added to the checklist: {}", tasks.join(", "));
+        *text = format!("{who} added to the checklist: \"{}\"", tasks.join("\", \""));
         return;
     }
     let users = items(&action["users"]);
