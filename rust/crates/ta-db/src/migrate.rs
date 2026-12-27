@@ -445,7 +445,7 @@ async fn build_transcript_index(
     // processes can start using the archive while this one builds.
     let lock = sqlx::postgres::PgAdvisoryLock::new(name);
     let sqlx::Either::Left(mut guard) = lock.try_acquire(conn).await? else {
-        ta_say::err!("{}", index_lock_held_message(name));
+        ta_say::say!(Info, "db.adapter", "{}", index_lock_held_message(name));
         return Ok(());
     };
     // Resolving the index by name could find a namesake earlier on search_path.
