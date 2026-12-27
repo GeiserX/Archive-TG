@@ -15322,7 +15322,7 @@
                             }
                             // The pinned list holds its own copy of the row, and an answer
                             // to a pins request under way may still hold it too.
-                            pinDeletions.set(data.message_id, data)
+                            pinDeletions?.set(data.message_id, data)
                             applyPinDeletion(data)
                             if (data.deletion_mode === 'soft') {
                                 const deleteMsg = messages.value.find(m => m.id === data.message_id)
@@ -17743,7 +17743,7 @@
                 let statsRequestSeq = 0
                 let pinsRequestSeq = 0
                 // The deletions since the latest pins request began, by message id.
-                const pinDeletions = new Map()
+                let pinDeletions = null
                 const applyPinDeletion = (data) => {
                     const at = pinnedMessages.value.findIndex(m => m.id === data.message_id)
                     if (at === -1) return
@@ -17760,6 +17760,7 @@
                 watch(() => selectedChat.value?.ref, () => {
                     statsRequestSeq++
                     pinsRequestSeq++
+                    pinDeletions = null
                 }, { flush: 'sync' })
 
                 // Load all pinned messages for a chat. An open topic shows no pins:
@@ -17768,7 +17769,7 @@
                 const loadPinnedMessages = async (chatRef, keepOnFailure = false) => {
                     if (selectedPaneTopic.value) return
                     const request = ++pinsRequestSeq
-                    pinDeletions.clear()
+                    pinDeletions = new Map()
                     const current = () => request === pinsRequestSeq && selectedChat.value?.ref === chatRef && !selectedPaneTopic.value
                     try {
                         const res = await fetch(`/api/chats/${encodeURIComponent(chatRef)}/pinned`, {
@@ -17792,6 +17793,8 @@
                         console.error('Failed to load pinned messages:', e)
                         if (!current() || keepOnFailure) return
                         pinnedMessages.value = []
+                    } finally {
+                        if (request === pinsRequestSeq) pinDeletions = null
                     }
                 }
 

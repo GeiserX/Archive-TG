@@ -1535,9 +1535,10 @@ const console = { error: () => {} };
 def _pin_functions(html: str) -> str:
     """The pins loader with the deletions it applies to a late answer."""
     parts = []
-    if "const pinDeletions = " in html:
-        parts.append(_const_line(html, "pinDeletions"))
-        parts.append(_extract_const_arrow_function(html, "applyPinDeletion", asynchronous=False))
+    declaration = re.search(r"^\s*let pinDeletions = .*$", html, re.MULTILINE)
+    assert declaration
+    parts.append(declaration.group(0).strip())
+    parts.append(_extract_const_arrow_function(html, "applyPinDeletion", asynchronous=False))
     parts.append(_extract_const_arrow_function(html, "loadPinnedMessages", asynchronous=True))
     return "\n".join(parts)
 
@@ -2087,4 +2088,25 @@ def test_fullscreen_video_keeps_arrow_keys_and_swipes() -> None:
         press('f');
         press('ArrowLeft'); swipe(-150, 0);
         assert.deepEqual(steps, ['prev', 'next']);
+    """)
+
+
+def test_only_a_pending_pins_request_retains_deletions() -> None:
+    _run_pins("""
+    const older = loadPinnedMessages('a');
+    const newer = loadPinnedMessages('a');
+    respond(0, pins(50));
+    await older;
+    remove(50);
+    respond(1, pins(50, 40));
+    await newer;
+    assert.deepEqual(shown(), [40]);
+    remove(40);
+    assert.deepEqual(shown(), []);
+    assert.equal(pinDeletions?.size ?? 0, 0, 'completed request retained deletions');
+    const failed = loadPinnedMessages('a');
+    remove(30);
+    requests[2].reject(new Error('offline'));
+    await failed;
+    assert.equal(pinDeletions?.size ?? 0, 0, 'failed request retained deletions');
     """)
