@@ -788,6 +788,43 @@ async fn oidc_logging_reports_startup_discovery_and_token_failures_without_secre
     );
 }
 
+/// Start a login at a provider that publishes `metadata` and answers the key
+/// address with `keys`. Returns the log of the refusal.
+async fn refused_discovery(secret: &str, metadata: Value, keys: HttpResponse) -> Vec<String> {
+    let db = memory().await;
+    let mut cfg = settings(&[("OIDC_CLIENT_SECRET", secret)]);
+    cfg.oidc
+        .as_mut()
+        .unwrap()
+        .mock(move |req| match req.uri().path() {
+            "/tenant/.well-known/openid-configuration" => response(metadata.clone()),
+            "/keys" => keys.clone(),
+            other => panic!("unexpected path {other}"),
+        });
+    let a = app(&db, cfg);
+    crate::log::capture(|| async {
+        let reply = request(&a, START, "", &[], 302).await;
+        failed(&reply, "provider_unavailable");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_failed_signing_key_fetch_names_the_http_status() {
+    for status in [503, 404] {
+        let keys = http::Response::builder()
+            .status(status)
+            .body(b"synthetic provider body".to_vec())
+            .unwrap();
+        assert_eq!(
+            refused_discovery("synthetic", document(), keys).await,
+            [format!(
+                "WARNING - OIDC discovery failed: Single sign-on signing key fetch failed (HTTP {status})"
+            )]
+        );
+    }
+}
+
 #[tokio::test]
 async fn oidc_logs_redact_provider_body_credentials_and_untrusted_forwarded_header() {
     let db = memory().await;

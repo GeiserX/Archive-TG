@@ -7,7 +7,7 @@ use base64::{
 };
 use chrono::TimeDelta;
 use openidconnect::{
-    AdditionalClaims, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken,
+    AdditionalClaims, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken, DiscoveryError,
     EmptyExtraTokenFields, EndSessionUrl, HttpRequest, HttpResponse, IdTokenFields,
     IdTokenVerifier, IssuerUrl, JsonWebKeySetUrl, LogoutRequest, Nonce, PkceCodeChallenge,
     PostLogoutRedirectUrl, RedirectUrl,
@@ -223,7 +223,14 @@ impl Oidc {
                 }
                 let keys = CoreJsonWebKeySet::fetch_async(&uri, &self.discovery)
                     .await
-                    .map_err(|_| "Single sign-on signing key fetch failed".to_owned())?;
+                    .map_err(|e| match e {
+                        // Never the body or the address, only the number.
+                        DiscoveryError::Response(status, ..) => format!(
+                            "Single sign-on signing key fetch failed (HTTP {})",
+                            status.as_u16()
+                        ),
+                        _ => "Single sign-on signing key fetch failed".to_owned(),
+                    })?;
                 let algs = metadata
                     .id_token_signing_alg_values_supported
                     .ok_or_else(|| {
