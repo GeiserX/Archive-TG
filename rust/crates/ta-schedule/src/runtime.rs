@@ -615,7 +615,11 @@ impl<J: BackupJobs> Runtime<'_, J> {
             steps.push(Event::DisconnectFailed(entry.index));
         }
         let left = std::sync::Mutex::new(steps);
-        let ended = |step| left.lock().unwrap().retain(|other| *other != step);
+        let ended = |step| {
+            left.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|other| *other != step)
+        };
         let drain = async {
             if self.settings.drain.is_some() {
                 if self.jobs.close_drain().await.is_err() {
@@ -650,7 +654,8 @@ impl<J: BackupJobs> Runtime<'_, J> {
             () = again => {}
             () = sleep(TEARDOWN) => {}
         }
-        left.into_inner().unwrap()
+        left.into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
