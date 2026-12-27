@@ -111,10 +111,17 @@ pub(super) async fn check(
     Ok(Json(body))
 }
 
+/// How many addresses the login limit remembers, and how much of each name. A
+/// proxy can send any text as the address, so it is not read as an IP: `ip:port`
+/// must keep its visitors apart.
+const ATTEMPT_ADDRESSES: usize = 10_000;
+const ADDRESS_BYTES: usize = 64;
+
 impl Auth {
     // Check again after reading the body, so concurrent requests cannot
     // exceed the limit. Invalid or empty JSON never consumes a slot.
     pub(super) fn attempt(&self, ip: &str, record: bool, is_share: bool) -> Result<(), Failure> {
+        let ip = &ip[..ip.floor_char_boundary(ADDRESS_BYTES)];
         let mut attempts = self.attempts.lock().unwrap();
         if let Some(times) = attempts.get_mut(ip) {
             times.retain(|t| t.elapsed().as_secs() < 300);
@@ -130,6 +137,15 @@ impl Auth {
             }
         }
         if record {
+            if attempts.len() >= ATTEMPT_ADDRESSES && !attempts.contains_key(ip) {
+                attempts.retain(|_, v| v.last().is_some_and(|t| t.elapsed().as_secs() < 300));
+                if attempts.len() >= ATTEMPT_ADDRESSES {
+                    let oldest = attempts.iter().min_by_key(|(_, v)| v.last());
+                    if let Some(oldest) = oldest.map(|(ip, _)| ip.clone()) {
+                        attempts.remove(&oldest);
+                    }
+                }
+            }
             attempts
                 .entry(ip.to_owned())
                 .or_default()

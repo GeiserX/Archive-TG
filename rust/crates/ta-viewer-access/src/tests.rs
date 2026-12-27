@@ -890,10 +890,9 @@ async fn display_filter_failure_is_not_cached_and_never_blocks_a_session() {
     );
 }
 
-#[tokio::test]
-async fn offline_master_is_checked_against_its_lifetime_after_the_lookup() {
+async fn bare() -> Auth {
     let db = memory().await;
-    let auth = Auth {
+    Auth {
         reader: db.clone(),
         probe: Default::default(),
         db,
@@ -905,7 +904,63 @@ async fn offline_master_is_checked_against_its_lifetime_after_the_lookup() {
         ended: watch::Sender::default(),
         hashing: Arc::new(Semaphore::new(1)),
         stale_warned: Default::default(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn the_login_limit_remembers_a_bounded_number_of_addresses() {
+    let auth = bare().await;
+    let fail = |ip: &str| auth.attempt(ip, true, false);
+    let limited = |ip: &str| auth.attempt(ip, false, false).is_err();
+    // One address with fifteen failures inside its window, behind a proxy that
+    // sends the port. Its neighbour on another port has its own limit.
+    for n in 0..9_000 {
+        assert!(fail(&format!("198.51.100.1:{n}")).is_ok());
+    }
+    for _ in 0..15 {
+        assert!(fail("192.0.2.1:4711").is_ok());
+    }
+    assert!(limited("192.0.2.1:4711"));
+    assert!(!limited("192.0.2.1:4712"));
+    // Expired addresses go before any that still counts.
+    if let Some(expired) = Instant::now().checked_sub(Duration::from_secs(301)) {
+        let mut attempts = auth.attempts.lock().unwrap();
+        for times in attempts.values_mut().filter(|v| v.len() == 1) {
+            times[0] = expired;
+        }
+        drop(attempts);
+        for n in 0..5_000 {
+            assert!(fail(&format!("198.51.100.2:{n}")).is_ok());
+        }
+        assert!(limited("192.0.2.1:4711"));
+    }
+    for n in 0..20_000 {
+        assert!(fail(&format!("198.51.100.3:{n}")).is_ok());
+    }
+    let count = auth.attempts.lock().unwrap().len();
+    assert!(count <= 10_000, "{count} addresses");
+    // The newest one is remembered.
+    for _ in 0..14 {
+        assert!(fail("198.51.100.3:19999").is_ok());
+    }
+    assert!(limited("198.51.100.3:19999"));
+}
+
+#[tokio::test]
+async fn the_login_limit_stores_no_oversized_address() {
+    let auth = bare().await;
+    let long = "é".repeat(5_000);
+    for _ in 0..15 {
+        assert!(auth.attempt(&long, true, false).is_ok());
+    }
+    assert!(auth.attempt(&long, false, false).is_err());
+    let attempts = auth.attempts.lock().unwrap();
+    assert!(attempts.keys().all(|ip| ip.len() <= 64));
+}
+
+#[tokio::test]
+async fn offline_master_is_checked_against_its_lifetime_after_the_lookup() {
+    let auth = bare().await;
     let lifetime = auth.cfg.lifetime as f64;
     assert!(temporary_live(1000.0, auth.cfg.lifetime, 1000.0 + lifetime));
     assert!(!temporary_live(
