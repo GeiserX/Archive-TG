@@ -36,7 +36,7 @@ pub use retry::{
     WRITE_RETRY, begin_viewer_write, is_refused_code, is_refused_sqlx_error, retry_refused,
 };
 pub use schema::Capabilities;
-pub use settings::{literal_sqlite_name, sqlite_url};
+pub use settings::{literal_sqlite_name, sqlite_url, viewer_transcripts_enabled};
 pub use share::{
     Claimant, Collision, PushOwner, PushStore, lock_name, purge_channels, purge_channels_many,
     push_owner, share_link_name, share_username,

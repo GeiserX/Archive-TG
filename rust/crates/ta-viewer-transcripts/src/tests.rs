@@ -68,6 +68,30 @@ fn settings() -> Settings {
     Settings::read(|_| String::new()).unwrap()
 }
 
+#[test]
+fn stored_transcript_visibility_matches_status() {
+    for url in [
+        "",
+        "not-a-url",
+        "ftp://bad",
+        "https://example.invalid:99999",
+        "https://例子.invalid/",
+    ] {
+        for flag in ["", "yes", "false"] {
+            let get = |key: &str| match key {
+                "TRANSCRIPTION_URL" => url.to_owned(),
+                "TRANSCRIPTION_ENABLED" => flag.to_owned(),
+                _ => String::new(),
+            };
+            let status = Settings::read(get).unwrap();
+            assert_eq!(
+                ta_db::viewer_transcripts_enabled(|k| Some(get(k))),
+                status.enabled
+            );
+        }
+    }
+}
+
 // With the raw flag on, a limit that is not an integer stops startup,
 // even when a bad URL turns transcription off. With the flag off it is
 // never read.

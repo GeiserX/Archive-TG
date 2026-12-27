@@ -59,7 +59,9 @@ impl ViewerSettings {
                     .unwrap_or_else(|| "/data/backups".into()),
             )
             .join("media"),
-            transcripts: transcription_enabled(|key| ta_config::environment::var(key).ok()),
+            transcripts: ta_db::viewer_transcripts_enabled(|key| {
+                ta_config::environment::var(key).ok()
+            }),
             attempts: ta_config::environment::var("MEDIA_MAX_DOWNLOAD_ATTEMPTS")
                 .ok()
                 .and_then(|s| s.trim().parse().ok())
@@ -215,61 +217,5 @@ impl IntoResponse for Error {
             resp.extensions_mut().insert(ta_db::ErrorCause(cause));
         }
         resp
-    }
-}
-
-/// Match `ta-viewer-transcripts`'s enabled check: `TRANSCRIPTION_ENABLED`
-/// defaults to on, and a non-empty `TRANSCRIPTION_URL` must be a valid
-/// `http://` or `https://` URL with a host (#1058).
-fn transcription_enabled(get: impl Fn(&str) -> Option<String>) -> bool {
-    let flag = get("TRANSCRIPTION_ENABLED").is_none_or(|s| {
-        matches!(
-            s.trim().to_ascii_lowercase().as_str(),
-            "" | "1" | "true" | "yes" | "on"
-        )
-    });
-    if !flag {
-        return false;
-    }
-    let url = get("TRANSCRIPTION_URL")
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
-    url.is_empty()
-        || url.parse::<axum::http::Uri>().is_ok_and(|u| {
-            matches!(u.scheme_str(), Some("http" | "https"))
-                && u.host().is_some_and(|h| !h.is_empty())
-        })
-}
-
-#[cfg(test)]
-mod transcription_tests {
-    use super::transcription_enabled;
-
-    fn eval(pairs: &[(&str, &str)]) -> bool {
-        transcription_enabled(|k| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == k)
-                .map(|(_, v)| (*v).to_owned())
-        })
-    }
-
-    #[test]
-    fn invalid_transcription_url_disables_transcripts() {
-        assert!(eval(&[]));
-        assert!(eval(&[("TRANSCRIPTION_URL", "")]));
-        assert!(eval(&[(
-            "TRANSCRIPTION_URL",
-            "https://example.invalid/api"
-        )]));
-        assert!(eval(&[("TRANSCRIPTION_URL", "http://127.0.0.1:9000")]));
-        assert!(!eval(&[("TRANSCRIPTION_URL", "not-a-url")]));
-        assert!(!eval(&[("TRANSCRIPTION_URL", "ftp://bad")]));
-        assert!(!eval(&[("TRANSCRIPTION_URL", "http://")]));
-        assert!(!eval(&[("TRANSCRIPTION_URL", "http://:8080")]));
-        assert!(!eval(&[
-            ("TRANSCRIPTION_ENABLED", "false"),
-            ("TRANSCRIPTION_URL", "https://example.invalid/api"),
-        ]));
     }
 }
