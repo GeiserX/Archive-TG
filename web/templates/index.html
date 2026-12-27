@@ -4964,6 +4964,16 @@
             .popover-sheet.main-menu {
                 max-height: calc(100vh - 5rem);
             }
+            /* The menu is as wide as the narrowest sidebar, so it opens from the
+               sidebar's start edge. Hung from its button, it ran past the edge
+               of the window. */
+            .sidebar-bar {
+                position: relative;
+            }
+            html .popover-sheet.main-menu {
+                inset-inline-start: 0;
+                inset-inline-end: auto;
+            }
             .popover-sheet .tg-row,
             .popover-sheet .theme-grid .sheet-row {
                 min-height: 40px;
@@ -6412,13 +6422,11 @@
         /* A voice or audio row has no waveform to give it a length, so a run
            of them would take as many widths as their buttons and lines do.
            A floor lines them up; a transcript still widens the bubble up to
-           its usual cap. (0,2,0) over the row's min-w-0. */
-        .message-bubble .voice-row {
-            min-width: 280px;
-        }
-        @media (max-width: 639px) {
+           its usual cap. (0,2,0) over the row's min-w-0. Not on a phone: the
+           floor was wider than the bubble, and the time ran over Download. */
+        @media (min-width: 640px) {
             .message-bubble .voice-row {
-                min-width: 260px;
+                min-width: 280px;
             }
         }
         .poll-track {
@@ -7068,7 +7076,7 @@
         <!-- Login Page -->
         <!-- Drawn from the theme tokens: the pre-paint script has already set the
              palette, so the sign-in card matches the archive behind it. -->
-        <div v-else-if="!isAuthenticated" class="login-page chat-wallpaper w-full h-full flex items-center justify-center p-4">
+        <main v-else-if="!isAuthenticated" class="login-page chat-wallpaper w-full h-full flex items-center justify-center p-4">
             <div
                 class="login-card bg-tg-sidebar rounded-2xl shadow-popup p-10 w-full max-w-md border border-tg-border">
                 <!-- The mark: one disc in the accent with the plane on it. -->
@@ -7132,10 +7140,10 @@
                     </a>
                 </form>
             </div>
-        </div>
+        </main>
 
         <!-- Main App -->
-        <div v-else class="flex w-full h-full bg-tg-header">
+        <main v-else class="flex w-full h-full bg-tg-header">
             <!-- Sidebar - hidden on mobile when chat is selected -->
             <div class="chat-list-pane relative bg-tg-sidebar flex flex-col border-r border-tg-n700 shrink-0"
                 :class="{'hidden md:flex': selectedChat || showChangesFeed}"
@@ -7143,6 +7151,7 @@
                 <!-- Drag to resize (#433); with the keyboard, focus it and use the arrow keys -->
                 <div class="pane-resize-handle hidden lg:block" role="separator" aria-orientation="vertical"
                     :aria-label="t('Resize chat list')" :title="t('Drag to resize')" tabindex="0"
+                    :aria-valuenow="chatListWidth" :aria-valuemin="PANE_LIMITS.chatList.min" :aria-valuemax="PANE_LIMITS.chatList.max"
                     @pointerdown="startPaneResize('chatList', $event)" @keydown="resizePaneByKey('chatList', $event)"></div>
                 <!-- The sidebar header: one bar level with the chat header. The
                      archive's name, and under it its own status (the last backup,
@@ -7191,7 +7200,7 @@
                              wide screen, a bottom sheet on a phone. A page (Theme,
                              Statistics, Archive status) replaces the rows, with a back
                              arrow. Escape closes it; the arrow keys move between rows. -->
-                        <div class="relative shrink-0">
+                        <div class="shrink-0">
                             <button ref="mainMenuButton" @click="toggleMainMenu()" type="button"
                                 class="sidebar-icon-btn" :class="{ 'is-on': mainMenuOpen }"
                                 :title="t('Menu')" :aria-label="t('Main menu')"
@@ -9773,6 +9782,7 @@
                 :style="{ '--info-panel-width': infoPanelWidth + 'px' }">
                 <div class="pane-resize-handle hidden lg:block" role="separator" aria-orientation="vertical"
                     :aria-label="t('Resize information panel')" :title="t('Drag to resize')" tabindex="0"
+                    :aria-valuenow="infoPanelWidth" :aria-valuemin="PANE_LIMITS.info.min" :aria-valuemax="PANE_LIMITS.info.max"
                     @pointerdown="startPaneResize('info', $event)" @keydown="resizePaneByKey('info', $event)"></div>
 
                 <!-- The bar every page has (chat-header): the same height as the chat's
@@ -10103,7 +10113,7 @@
                 </div>
             </aside>
 
-        </div>
+        </main>
 
         <!-- Date Picker Modal -->
         <!-- The calendar, as Telegram's: a month with the days that hold messages in
@@ -24862,6 +24872,7 @@
                     launchMedia,
                     chatListWidth,
                     infoPanelWidth,
+                    PANE_LIMITS,
                     startPaneResize,
                     resizePaneByKey,
                     messages,

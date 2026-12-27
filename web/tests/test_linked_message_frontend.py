@@ -160,9 +160,9 @@ def _link_state(html: str) -> str:
 
 
 def _opening_tag(html: str, marker: str) -> str:
-    """The opening ``<div ...>`` tag that contains ``marker``."""
+    """The opening tag that contains ``marker``."""
     at = html.index(marker)
-    start = html.rindex("<div", 0, at)
+    start = html.rindex("<", 0, at)
     return html[start : html.index(">", at) + 1]
 
 
@@ -187,7 +187,7 @@ class TestTheSignInFormStaysMounted(unittest.TestCase):
         tags = {
             "loading": app[app.index("<div", 1) : app.index(">", app.index("<div", 1)) + 1],
             "login": _opening_tag(app, 'class="login-page'),
-            "main": app[app.index("<div", app.index("<!-- Main App -->")) :].split(">", 1)[0] + ">",
+            "main": app[app.index("\n", app.index("<!-- Main App -->")) :].split(">", 1)[0] + ">",
         }
         return "<div>" + "".join(f'<div {_directive(tag)} id="{name}"></div>' for name, tag in tags.items()) + "</div>"
 
