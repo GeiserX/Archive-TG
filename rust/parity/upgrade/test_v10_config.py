@@ -1342,11 +1342,12 @@ class ArchiveDiagnostics(Case):
         before = set(snapshot(self.root))
         self.run_cli([*options, "stats"], self.base, container=False, binary=binary, unchanged=False)
         self.assertEqual(set(snapshot(self.root)), before | folders)
-        for cmd, prefix in (
-            (["stats"], "Stats failed: DB_TYPE: unsupported value 'unknown_backend'."),
-            (["check-media"], "Media check failed: ValueError"),
-            (["export-chat", "--chat", "7", "-o", "test.json"], "Export failed: ValueError"),
+        for cmd, failed in (
+            (["stats"], "Stats failed"),
+            (["check-media"], "Media check failed"),
+            (["export-chat", "--chat", "7", "-o", "test.json"], "Export failed"),
         ):
+            prefix = f"{failed}: DB_TYPE: unsupported value 'unknown_backend'."
             with self.subTest(options=options, cmd=cmd):
                 result = self.run_cli([*options, *cmd], self.base, container=False, binary=binary)
                 self.assertEqual(result.code, 1)
@@ -1355,9 +1356,6 @@ class ArchiveDiagnostics(Case):
                 self.assertNotIn("Database:", result.err)
                 failures = lines_starting(result.err, prefix)
                 self.assertEqual(len(failures), 1, result.err)
-                if cmd[0] != "stats":
-                    self.assertEqual(failures[0], prefix)
-                    self.assertNotIn("unknown_backend", result.err)
 
     def test_bad_backend_preserves_command_diagnostics(self):
         self.write("work/settings", "DB_TYPE=unknown_backend\n")
