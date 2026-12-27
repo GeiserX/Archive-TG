@@ -527,7 +527,7 @@ pub fn service_action(action: &e::MessageAction) -> Value {
             a["tasks"] = v
                 .list
                 .iter()
-                .map(|e::TodoItem::Item(task)| label(&task.title))
+                .map(|e::TodoItem::Item(task)| json!({"id":task.id,"title":styled(&task.title)}))
                 .collect()
         }
         _ => {}

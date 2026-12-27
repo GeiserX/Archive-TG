@@ -128,9 +128,9 @@ fn service_fields(
     if !action["title"].is_null() {
         raw["new_title"] = plain_label(&action["title"]).into();
     }
-    let tasks: Vec<_> = items(&action["tasks"]).iter().map(plain_label).collect();
+    let tasks = items(&action["tasks"]);
     if !tasks.is_empty() {
-        raw["new_tasks"] = json!(tasks);
+        raw["new_tasks"] = tasks.into();
     }
     match kind(action) {
         "MessageActionChatMigrateTo" => {
@@ -150,7 +150,11 @@ fn service_fields(
     // build this one, because such a row does not hold the tasks.
     if !tasks.is_empty() {
         let who = name.unwrap_or("Someone");
-        *text = format!("{who} added to the checklist: \"{}\"", tasks.join("\", \""));
+        let titles: Vec<_> = tasks.iter().map(|t| plain_label(&t["title"])).collect();
+        *text = format!(
+            "{who} added to the checklist: \"{}\"",
+            titles.join("\", \"")
+        );
         return;
     }
     let users = items(&action["users"]);

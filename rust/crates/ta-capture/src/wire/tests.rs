@@ -521,16 +521,29 @@ fn a_checklist_keeps_its_title_and_tasks() {
 // Telegram sends the tasks that someone adds later only in this message.
 #[test]
 fn tasks_added_to_a_checklist_are_named() {
+    let link = t::MessageEntityTextUrl {
+        offset: 8,
+        length: 3,
+        url: "https://example.invalid/tea".into(),
+    };
+    let tea = t::TodoItem {
+        id: 6,
+        title: title("\"Green\" tea", vec![link.into()]),
+    };
     let action = t::MessageActionTodoAppendTasks {
-        list: vec![task(5, "Eggs"), task(6, "\"Green\" tea")],
+        list: vec![task(5, "Eggs"), tea.into()],
     };
     let mut input = service(&action.into(), &Names::default());
     input["sender"] = json!({"title":"Account A"});
     let row = ta_messages::message_snapshot(&input);
     assert_eq!(row["raw_data"]["action_type"], "todo_append_tasks");
+    let tasks = &row["raw_data"]["new_tasks"];
+    assert_eq!(tasks[0]["title"]["text"], "Eggs");
+    assert_eq!(tasks[1]["id"], 6);
+    assert_eq!(tasks[1]["title"]["text"], "\"Green\" tea");
     assert_eq!(
-        row["raw_data"]["new_tasks"],
-        json!(["Eggs", "\"Green\" tea"])
+        tasks[1]["title"]["entities"][0]["url"],
+        "https://example.invalid/tea"
     );
     assert_eq!(
         row["text"],
