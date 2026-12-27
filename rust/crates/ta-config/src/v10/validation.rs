@@ -217,7 +217,7 @@ impl Report {
                         self.errors.push(e.to_string());
                     }
                 }
-                "LOG_FORMAT" if !matches!(low.as_str(), "text" | "json") => {
+                "LOG_FORMAT" if !matches!(low.as_str(), "" | "text" | "json") => {
                     self.errors.push("LOG_FORMAT must be text or json.".into());
                 }
                 "ALLOW_ANONYMOUS_VIEWER" | "TRUST_PROXY_HEADERS" | "DB_ECHO" => {
@@ -242,9 +242,12 @@ impl Report {
                 {
                     self.errors.push(format!("{name} must be an integer."));
                 }
-                "HEARTBEAT_MAX_AGE_SECONDS" if !matches!(clean.parse::<i64>(), Ok(1..)) => self
-                    .errors
-                    .push(format!("{name} must be a positive integer.")),
+                "HEARTBEAT_MAX_AGE_SECONDS"
+                    if !clean.is_empty() && !matches!(clean.parse::<i64>(), Ok(1..)) =>
+                {
+                    self.errors
+                        .push(format!("{name} must be a positive integer."))
+                }
                 "STATS_CALCULATION_HOUR" if !clean.is_empty() && clean.parse::<i64>().is_err() => {
                     self.errors
                         .push(format!("{name} must be an integer from 0 to 23."))

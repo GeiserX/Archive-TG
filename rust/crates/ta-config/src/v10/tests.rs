@@ -661,6 +661,10 @@ fn both_roles_accept_json_logs_and_default_to_text() {
             assert!(loaded.config().is_some());
             assert_eq!(loaded.get("LOG_FORMAT").map(String::as_str), Some(format));
         }
+        // Compose passes on an empty value, and that must not stop a container.
+        for blank in ["LOG_FORMAT", "HEARTBEAT_MAX_AGE_SECONDS"] {
+            assert!(read(role, &[(blank, "")]).config().is_some(), "{blank}");
+        }
         let invalid = read(role, &[("LOG_FORMAT", "unknown")]);
         assert!(invalid.config().is_none());
         assert!(
