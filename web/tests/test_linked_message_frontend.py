@@ -160,9 +160,9 @@ def _link_state(html: str) -> str:
 
 
 def _opening_tag(html: str, marker: str) -> str:
-    """The opening ``<div ...>`` tag that contains ``marker``."""
+    """The opening tag that contains ``marker``."""
     at = html.index(marker)
-    start = html.rindex("<div", 0, at)
+    start = html.rindex("<", 0, at)
     return html[start : html.index(">", at) + 1]
 
 
@@ -187,7 +187,7 @@ class TestTheSignInFormStaysMounted(unittest.TestCase):
         tags = {
             "loading": app[app.index("<div", 1) : app.index(">", app.index("<div", 1)) + 1],
             "login": _opening_tag(app, 'class="login-page'),
-            "main": app[app.index("<div", app.index("<!-- Main App -->")) :].split(">", 1)[0] + ">",
+            "main": app[app.index("\n", app.index("<!-- Main App -->")) :].split(">", 1)[0] + ">",
         }
         return "<div>" + "".join(f'<div {_directive(tag)} id="{name}"></div>' for name, tag in tags.items()) + "</div>"
 
@@ -706,6 +706,7 @@ const userRole = ref('')
 const currentUsername = ref('')
 const noDownload = ref(false)
 const loginError = ref('')
+let authChecked = false;
 const authCheckFailed = ref(false)
 const loadingAuth = ref(true)
 const checkingSession = ref(true)
@@ -1575,7 +1576,9 @@ for (const [name, start] of Object.entries(JUMPS)) {
                         for name, done in control.items():
                             chat = "forum" if "forum" in name else "target"
                             self.assertEqual([done["chat"], done["outlined"], done["toasts"]], [chat, True, []], name)
-                            self.assertEqual(done["held"], "link" in name and "t.me" not in name, name)
+                            # A shared link and a search hit hold their target while pictures load.
+                            holds = name == "sidebar search step" or ("link" in name and "t.me" not in name)
+                            self.assertEqual(done["held"], holds, name)
                     elif mode == "window fails":
                         # Left alone, a failed window says so: the guard saw a toast it could stop.
                         for name, done in control.items():

@@ -239,6 +239,55 @@ fn config_check_refuses_a_database_url_the_programs_cannot_parse() {
     }
 }
 
+#[test]
+fn viewer_check_names_the_sqlite_file_and_never_a_database_url() {
+    let dir = tempdir().unwrap();
+    let archive = dir.path().join("wrong-mount");
+    let run = |vars: &[(&str, &str)]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_telegram-archive"))
+            .current_dir(dir.path())
+            .env_clear()
+            .env("TA_CONTAINER_MIGRATE", "1")
+            .env("BACKUP_PATH", &archive)
+            .envs(vars.iter().copied())
+            .args(["viewer", "config", "check"])
+            .output()
+            .unwrap();
+        String::from_utf8(result.stdout).unwrap() + &String::from_utf8(result.stderr).unwrap()
+    };
+    let line = |text: &str, start: &str| {
+        text.lines()
+            .find(|line| line.contains(start))
+            .unwrap_or_else(|| panic!("{text}"))
+            .to_owned()
+    };
+    let unverified = |text: &str| line(text, "The backup database location could not be verified.");
+    let file = archive.join("telegram_backup.db").display().to_string();
+    let text = run(&[]);
+    assert!(
+        line(&text, "Viewer SQLite file not found.").contains(&file),
+        "{text}"
+    );
+    assert!(unverified(&text).contains(&file), "{text}");
+
+    for vars in [
+        &[(
+            "DATABASE_URL",
+            "postgresql://reader:synthetic-private@db.invalid/archive",
+        )][..],
+        &[
+            ("DB_TYPE", "postgresql"),
+            ("POSTGRES_HOST", "db.invalid"),
+            ("POSTGRES_PASSWORD", "synthetic-private"),
+        ],
+    ] {
+        let text = run(vars);
+        assert!(!text.contains("synthetic-private"), "{text}");
+        assert!(!unverified(&text).contains(&file), "{text}");
+        assert!(!unverified(&text).contains("db.invalid"), "{text}");
+    }
+}
+
 // 9.x applies --data-dir to the process environment before it loads the
 // .env file (__main__.py:928-936, config.py:25). A ${BACKUP_PATH} there then
 // names the selected folder, and the selection beats a process BACKUP_PATH.

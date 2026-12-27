@@ -1764,3 +1764,67 @@ async fn postgres_edits_outlast_a_database_that_accepts_no_connections() {
     .await;
     db.close().await;
 }
+
+/// The names a viewer and a link may carry end where the columns end.
+async fn names_fit_their_columns(db: Database) {
+    let app = router(db).layer(Extension(master()));
+    let viewer = |name: String| json!({"username":name,"password":"fixture-password"});
+    let link = |label: String| json!({"label":label,"allowed_chat_refs":["one"]});
+    // Characters count, not bytes.
+    for letter in ["a", "ñ"] {
+        let refused = call(&app, "POST", "viewers", viewer(letter.repeat(256)), 400).await;
+        assert_eq!(refused["detail"], "Username must be at most 255 characters");
+        let longest = letter.repeat(255);
+        let made = call(&app, "POST", "viewers", viewer(longest.clone()), 200).await;
+        assert_eq!(made["username"], longest);
+
+        let refused = call(&app, "POST", "tokens", link(letter.repeat(256)), 400).await;
+        assert_eq!(refused["detail"], "Label must be at most 255 characters");
+        let made = call(&app, "POST", "tokens", link(longest.clone()), 200).await;
+        assert_eq!(made["label"], longest);
+        let path = format!("tokens/{}", made["id"]);
+        let rename = json!({"label":letter.repeat(256)});
+        call(&app, "PUT", &path, rename, 400).await;
+        call(&app, "PUT", &path, json!({"label":longest}), 200).await;
+    }
+
+    // The activity row of a long name holds its start.
+    let name = "é".repeat(200);
+    let made = call(&app, "POST", "viewers", viewer(name.clone()), 200).await;
+    let path = format!("viewers/{}", made["id"]);
+    call(&app, "PUT", &path, json!({"is_active":false}), 200).await;
+    call(&app, "DELETE", &path, Value::Null, 200).await;
+    let rows = get(&app, "audit").await["logs"].clone();
+    for (row, action) in [(0, "viewer_deleted:"), (1, "viewer_updated:")] {
+        let expected: String = format!("{action}{name}").chars().take(100).collect();
+        assert_eq!(rows[row]["action"], expected);
+    }
+}
+
+#[tokio::test]
+async fn sqlite_names_fit_their_columns() {
+    let (pool, _) = setup().await;
+    names_fit_their_columns(Database::Sqlite(pool)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an empty admin_test database on a private PostgreSQL socket"]
+async fn postgres_names_fit_their_columns() {
+    use sqlx::postgres::{PgConnectOptions, PgPool, PgSslMode};
+
+    let options = PgConnectOptions::new()
+        .socket(std::env::var("TA_ADMIN_TEST_SOCKET").unwrap())
+        .port(5432)
+        .username("fixture")
+        .database("admin_test")
+        .ssl_mode(PgSslMode::Disable);
+    let pool = PgPool::connect_with(options).await.unwrap();
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let db = Database::Postgres(pool.clone());
+    db.migrate().await.unwrap();
+    names_fit_their_columns(db).await;
+    pool.close().await;
+}

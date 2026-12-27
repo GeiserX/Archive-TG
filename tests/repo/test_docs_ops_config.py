@@ -7,6 +7,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 UPGRADING = ROOT / "docs" / "operations" / "upgrading.md"
+BACKUP_RESTORE = ROOT / "docs" / "operations" / "backup-and-restore.md"
 TROUBLESHOOTING = ROOT / "docs" / "operations" / "troubleshooting.md"
 CHOOSING_CHATS = ROOT / "docs" / "configuration" / "choosing-chats.md"
 WEBHOOK = ROOT / "docs" / "configuration" / "event-webhook.md"
@@ -258,3 +259,38 @@ def test_the_pages_quote_no_line_that_only_9x_wrote(line):
 
 def test_no_command_page_promises_a_python_traceback():
     assert "traceback" not in CLI.read_text(encoding="utf-8").lower()
+
+
+def test_upgrading_step1_backs_up_before_recording_9x_state():
+    text = UPGRADING.read_text(encoding="utf-8")
+    m = re.search(r"#### 1\. Stop 9\.x.*?\{ #record-100 \}(.*?)#### 2\.", text, re.S)
+    assert m, "Missing #record-100 section"
+    section = m.group(1)
+    backup_pos = section.find("Take a backup")
+    record_pos = section.find("alembic current")
+    assert backup_pos != -1, "Missing Take a backup step in #record-100"
+    assert record_pos != -1, "Missing alembic current in #record-100"
+    assert backup_pos < record_pos, "Take a backup must come before alembic current so the copy keeps the old revision"
+    assert "9.x" in section and "migrat" in section.lower()
+    assert "live database" in section and "snapshot keeps its original revision" in section
+    revoke = text.split("#### Revoke viewer logins", 1)[1].split("--revoke-all", 1)[0]
+    assert "restored copy" in revoke and "revision 044" in revoke and "untouched backup" in revoke
+
+
+def test_backup_and_restore_names_database_identity_marker():
+    text = BACKUP_RESTORE.read_text(encoding="utf-8")
+    where = re.search(r"^## Where everything lives\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    what = re.search(r"^## What to copy\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert where and what
+    assert ".telegram-archive-database.json" in where.group(1)
+    assert ".telegram-archive-database.json" in what.group(1)
+    assert "compar" in what.group(1).lower()
+
+
+def test_cli_repository_scripts_names_generate_dummy_db_and_demo():
+    text = CLI.read_text(encoding="utf-8")
+    m = re.search(r"^## Repository scripts.*?$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert m, "Missing ## Repository scripts section"
+    section = m.group(1)
+    assert "`generate-dummy-db`" in section
+    assert "README.md#quick-start" in section

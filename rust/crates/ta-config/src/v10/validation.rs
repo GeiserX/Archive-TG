@@ -363,7 +363,7 @@ impl Report {
         moved
     }
 
-    fn relationships(&mut self) {
+    fn relationships(&mut self, env: &Env) {
         // CHAT_IDS turns off the other filters of each account that uses it.
         let accounts: BTreeSet<Option<usize>> = self
             .values
@@ -474,22 +474,12 @@ impl Report {
                 && url.is_none()
                 && (self.present("DB_PATH") || self.present("BACKUP_PATH"))
             {
-                let file = self
-                    .values
-                    .get("DB_PATH")
-                    .filter(|v| !v.is_empty())
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| {
-                        std::path::Path::new(
-                            self.values
-                                .get("BACKUP_PATH")
-                                .map(String::as_str)
-                                .unwrap_or("/data/backups"),
-                        )
-                        .join("telegram_backup.db")
-                    });
-                if !file.is_file() {
-                    self.warnings.push("Viewer SQLite file not found. Check the backup database location and the archive mount.".into());
+                // Report::translate has already folded the legacy aliases into DB_PATH.
+                if let Ok(file) = crate::backup_path(env.get("BACKUP_PATH"))
+                    .and_then(|backup| crate::database_path(env, &backup))
+                    && !file.is_file()
+                {
+                    self.warnings.push(format!("Viewer SQLite file not found. Check the backup database location and the archive mount. The viewer looks for {}.", file.display()));
                 }
             }
             let get = |key: &str| self.values.get(key).map_or("", String::as_str);
@@ -534,10 +524,10 @@ impl Report {
 
     pub(super) fn validate(&mut self) -> Option<Config> {
         self.individual();
-        self.relationships();
         // Reuse the typed parsers. Remove invalid inputs from a private
         // diagnostic copy only. A partial configuration is never returned.
         let mut checking = Env(self.values.clone());
+        self.relationships(&checking);
         let moved = self.incomplete_accounts(&mut checking);
         let mut seen = BTreeSet::new();
         loop {

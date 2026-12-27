@@ -4964,6 +4964,16 @@
             .popover-sheet.main-menu {
                 max-height: calc(100vh - 5rem);
             }
+            /* The menu is as wide as the narrowest sidebar, so it opens from the
+               sidebar's start edge. Hung from its button, it ran past the edge
+               of the window. */
+            .sidebar-bar {
+                position: relative;
+            }
+            html .popover-sheet.main-menu {
+                inset-inline-start: 0;
+                inset-inline-end: auto;
+            }
             .popover-sheet .tg-row,
             .popover-sheet .theme-grid .sheet-row {
                 min-height: 40px;
@@ -6412,13 +6422,11 @@
         /* A voice or audio row has no waveform to give it a length, so a run
            of them would take as many widths as their buttons and lines do.
            A floor lines them up; a transcript still widens the bubble up to
-           its usual cap. (0,2,0) over the row's min-w-0. */
-        .message-bubble .voice-row {
-            min-width: 280px;
-        }
-        @media (max-width: 639px) {
+           its usual cap. (0,2,0) over the row's min-w-0. Not on a phone: the
+           floor was wider than the bubble, and the time ran over Download. */
+        @media (min-width: 640px) {
             .message-bubble .voice-row {
-                min-width: 260px;
+                min-width: 280px;
             }
         }
         .poll-track {
@@ -7068,7 +7076,7 @@
         <!-- Login Page -->
         <!-- Drawn from the theme tokens: the pre-paint script has already set the
              palette, so the sign-in card matches the archive behind it. -->
-        <div v-else-if="!isAuthenticated" class="login-page chat-wallpaper w-full h-full flex items-center justify-center p-4">
+        <main v-else-if="!isAuthenticated" class="login-page chat-wallpaper w-full h-full flex items-center justify-center p-4">
             <div
                 class="login-card bg-tg-sidebar rounded-2xl shadow-popup p-10 w-full max-w-md border border-tg-border">
                 <!-- The mark: one disc in the accent with the plane on it. -->
@@ -7132,10 +7140,10 @@
                     </a>
                 </form>
             </div>
-        </div>
+        </main>
 
         <!-- Main App -->
-        <div v-else class="flex w-full h-full bg-tg-header">
+        <main v-else class="flex w-full h-full bg-tg-header">
             <!-- Sidebar - hidden on mobile when chat is selected -->
             <div class="chat-list-pane relative bg-tg-sidebar flex flex-col border-r border-tg-n700 shrink-0"
                 :class="{'hidden md:flex': selectedChat || showChangesFeed}"
@@ -7143,6 +7151,7 @@
                 <!-- Drag to resize (#433); with the keyboard, focus it and use the arrow keys -->
                 <div class="pane-resize-handle hidden lg:block" role="separator" aria-orientation="vertical"
                     :aria-label="t('Resize chat list')" :title="t('Drag to resize')" tabindex="0"
+                    :aria-valuenow="chatListWidth" :aria-valuemin="PANE_LIMITS.chatList.min" :aria-valuemax="PANE_LIMITS.chatList.max"
                     @pointerdown="startPaneResize('chatList', $event)" @keydown="resizePaneByKey('chatList', $event)"></div>
                 <!-- The sidebar header: one bar level with the chat header. The
                      archive's name, and under it its own status (the last backup,
@@ -7191,7 +7200,7 @@
                              wide screen, a bottom sheet on a phone. A page (Theme,
                              Statistics, Archive status) replaces the rows, with a back
                              arrow. Escape closes it; the arrow keys move between rows. -->
-                        <div class="relative shrink-0">
+                        <div class="shrink-0">
                             <button ref="mainMenuButton" @click="toggleMainMenu()" type="button"
                                 class="sidebar-icon-btn" :class="{ 'is-on': mainMenuOpen }"
                                 :title="t('Menu')" :aria-label="t('Main menu')"
@@ -7292,7 +7301,7 @@
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
                                         <span class="tg-row-label">{{ t('Admin settings') }}</span>
                                     </button>
-                                    <button v-if="authRequired && isAuthenticated" type="button" class="tg-row menu-row is-danger" @click="closeMainMenu(false); performLogout()">
+                                    <button v-if="authRequired && isAuthenticated" type="button" class="tg-row menu-row is-danger" @click="closeMainMenu(false); logOut()">
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
                                         <span class="tg-row-label">{{ t('Log out') }}</span>
                                     </button>
@@ -7628,7 +7637,7 @@
                                 <svg class="rtl-flip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
                             </button>
                             <div class="min-w-0 flex-1">
-                                <h3 class="list-back-title truncate">{{ currentNav.filter === 'archived' ? t('Archived Chats') : t('Back') }}</h3>
+                                <h3 class="list-back-title truncate">{{ searchActive ? t('Search results') : (currentNav.filter === 'archived' ? t('Archived Chats') : t('Back')) }}</h3>
                                 <p v-if="currentNav.filter === 'archived' && !searchActive" class="list-back-sub">{{ plural(archivedCount, '{count} chat', '{count} chats') }}</p>
                             </div>
                         </div>
@@ -7645,10 +7654,13 @@
                              empty main list, so the Archived Chats row below must still
                              be reachable; the empty note yields to it. -->
                         <div v-else-if="filteredChats.length === 0 && !chatsError && !searchActive && !showArchivedEntry" class="flex flex-col items-center gap-2 px-6 py-10 text-center" role="status">
-                            <span class="pane-note-plain">{{ currentNav.filter === 'archived' ? t('No archived chats') : t('No chats yet') }}</span>
+                            <!-- A login that may see no chat cannot start a backup: it reads
+                                 whom to ask. With no login at all, the reader may be the owner. -->
+                            <span v-if="currentNav.filter === 'all' && authRequired && userRole !== 'master'" class="pane-note-plain">{{ t('This login has no chats. Ask the person who runs this archive for access.') }}</span>
+                            <span v-else class="pane-note-plain">{{ currentNav.filter === 'archived' ? t('No archived chats') : t('No chats yet') }}</span>
                             <!-- An archive with no backup yet: the first chat appears only
                                  after the backup service signs in to Telegram (#1009). -->
-                            <template v-if="currentNav.filter !== 'archived' && sidebarStatus.kind === 'never'">
+                            <template v-if="currentNav.filter !== 'archived' && sidebarStatus.kind === 'never' && (!authRequired || userRole === 'master')">
                                 <span class="pane-note-plain">{{ t('Sign in to Telegram on the backup service to start the first backup.') }}</span>
                                 <a :href="FIRST_BACKUP_DOCS_URL" target="_blank" rel="noopener noreferrer" class="text-tg-accent-soft underline">{{ t('First backup guide') }}</a>
                             </template>
@@ -8411,7 +8423,7 @@
                                 <div class="media-grid">
                                     <button v-for="item in mediaGalleryItems" :key="item.id" type="button"
                                         @click="openMediaItem(item)"
-                                        :aria-label="(item.type === 'photo' ? t('Open photo') : t('Play video')) + (item.message_date ? ', ' + formatMediaDate(item.message_date) : '') + (item.is_deleted ? t(', deleted in Telegram') : '')"
+                                        :aria-label="(item.type === 'photo' ? t('Open photo') : t('Play video')) + (item.message_date ? ', ' + formatMediaDate(item.message_date) : '') + (item.is_deleted ? t(', deleted in Telegram') : '') + (tileMissingWords(item) ? '. ' + tileMissingWords(item) : '')"
                                         :title="item.is_deleted ? deletedTitle(item) : null"
                                         class="media-open aspect-square relative cursor-pointer group overflow-hidden">
                                         <!-- No loading="lazy" here: a deferred image never fires
@@ -8424,11 +8436,12 @@
                                         <!-- No picture (yet, or at all): the tile keeps its place,
                                              the placeholder's disc in the middle, a play mark for a
                                              clip and a picture mark otherwise. -->
-                                        <div v-else class="w-full h-full bg-tg-n700 flex items-center justify-center">
+                                        <div v-else class="w-full h-full bg-tg-n700 flex flex-col gap-1.5 items-center justify-center">
                                             <span class="media-placeholder-disc gallery-tile-disc" aria-hidden="true">
                                                 <svg v-if="item.type === 'video' || item.type === 'animation' || item.type === 'video_note'" data-glyph="play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                                                 <svg v-else data-glyph="image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
                                             </span>
+                                            <span v-if="tileMissingWords(item)" class="px-1 text-center text-[11px] leading-[14px] text-tg-muted" aria-hidden="true">{{ tileMissingWords(item) }}</span>
                                         </div>
                                         <!-- A clip's length and a kept deletion: dark pills, bottom
                                              left, like the time over a photo in the chat. The button's
@@ -8604,6 +8617,12 @@
                                     isSelectedMessage(msg) || isVersionsPanelOpenFor(msg) ? 'message-info-selected' : '',
                                     isJumpTarget(msg.id) && !isFirstInAlbum(msg, index) ? 'jump-target' : ''
                                 ]">
+                                <!-- In the pinned list: the way to the message in the chat, on
+                                     the free side of the bubble. -->
+                                <button v-if="showPinnedOnly && isOwnMessage(msg)" type="button" @click.stop="showPinnedInChat(msg)"
+                                    class="tg-icon-btn shrink-0" :aria-label="t('Show in chat')" :title="t('Show in chat')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                </button>
                                 <!-- Sender avatar gutter (#229): group + non-own only.
                                      The circle sits on the run's LAST bubble, beside the
                                      tail, as in every Telegram client; an empty gutter keeps
@@ -9491,6 +9510,10 @@
                                     </span>
                                     </div>
                                 </div>
+                                <button v-if="showPinnedOnly && !isOwnMessage(msg)" type="button" @click.stop="showPinnedInChat(msg)"
+                                    class="tg-icon-btn shrink-0" :aria-label="t('Show in chat')" :title="t('Show in chat')">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                </button>
                             </div>
 
                             <!-- Date Separator - rendered AFTER message for flex-col-reverse (appears ABOVE visually).
@@ -9760,6 +9783,7 @@
                 :style="{ '--info-panel-width': infoPanelWidth + 'px' }">
                 <div class="pane-resize-handle hidden lg:block" role="separator" aria-orientation="vertical"
                     :aria-label="t('Resize information panel')" :title="t('Drag to resize')" tabindex="0"
+                    :aria-valuenow="infoPanelWidth" :aria-valuemin="PANE_LIMITS.info.min" :aria-valuemax="PANE_LIMITS.info.max"
                     @pointerdown="startPaneResize('info', $event)" @keydown="resizePaneByKey('info', $event)"></div>
 
                 <!-- The bar every page has (chat-header): the same height as the chat's
@@ -9864,7 +9888,7 @@
                         <div v-if="chatStats">
                             <div class="tg-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/></svg><span class="tg-row-label">{{ t('Messages') }}</span><span class="tg-row-value">{{ formatCount(chatStats.messages) }}</span></div>
                             <div class="tg-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg><span class="tg-row-label" :title="t('Stickers and link previews included')">{{ t('Media files') }}</span><span class="tg-row-value">{{ formatCount(chatStats.media_files) }}</span></div>
-                            <div class="tg-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/></svg><span class="tg-row-label" :title="t('Every media file in this chat, downloaded or not')">{{ t('Media size') }}</span><span class="tg-row-value" :title="formatBytesTitle(chatStats.total_size_bytes)">{{ formatBytes(chatStats.total_size_bytes ?? (chatStats.total_size_mb || 0) * 1048576) }}</span></div>
+                            <div class="tg-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/></svg><span class="tg-row-label" :title="t('Downloaded media files in this chat')">{{ t('Media size') }}</span><span class="tg-row-value" :title="formatBytesTitle(chatStats.total_size_bytes)">{{ formatBytes(chatStats.total_size_bytes ?? (chatStats.total_size_mb || 0) * 1048576) }}</span></div>
                             <!-- What Telegram no longer shows and the archive kept. -->
                             <!-- It opens the chat search in its "Deleted only" mode, as the
                                  chat menu's item does; on a phone this is the way there. -->
@@ -10090,7 +10114,7 @@
                 </div>
             </aside>
 
-        </div>
+        </main>
 
         <!-- Date Picker Modal -->
         <!-- The calendar, as Telegram's: a month with the days that hold messages in
@@ -10421,18 +10445,22 @@
             </button>
 
             <!-- Image -->
-            <img v-if="lightboxMedia && isLightboxImage(lightboxMedia)"
+            <img v-if="lightboxMedia && isLightboxImage(lightboxMedia) && !lightboxFailed"
                 ref="lightboxImage"
                 :src="getMediaUrl(lightboxMedia)"
                 class="max-h-[90vh] max-w-[100vw] sm:max-w-[90vw] object-contain"
                 :style="lightboxImageStyle"
                 draggable="false" @dragstart.prevent
+                @error="failLightboxImage(lightboxMedia)"
                 @click.stop @dblclick.prevent="toggleLightboxZoom"
                 @wheel.prevent="onLightboxWheel"
                 @pointerdown="onLightboxPointerDown"
                 @pointermove="onLightboxPointerMove"
                 @pointerup="onLightboxPointerUp"
                 @pointercancel="onLightboxPointerCancel">
+
+            <!-- What the chat bubble says about a picture that does not show. -->
+            <p v-else-if="lightboxFailed" class="px-6 text-center text-[15px] leading-5 text-tg-on-scrim" role="status">{{ lightboxFailed }}</p>
 
             <!-- GIF: a silent loop with no player bar, as in the Telegram apps -->
             <video v-else-if="lightboxMedia?.media?.type === 'animation'" ref="lightboxVideo"
@@ -10543,21 +10571,31 @@
                                     :placeholder="adminEditingId ? t('New password (empty keeps it)') : t('Password')" :aria-label="t('Password')"
                                     class="admin-field" />
                             </div>
+                            <!-- "All chats" is the null grant, like "All accounts" below;
+                                 any selection, an empty one too, is the explicit list. -->
                             <h4 class="tg-section-title">{{ t('Allowed chats') }}</h4>
+                            <label class="admin-check-row">
+                                <input type="checkbox" v-model="adminViewerAllChats" class="admin-checkbox" />
+                                <span class="flex-1">{{ t('All chats') }}</span>
+                            </label>
                             <div class="admin-checklist" role="group" :aria-label="t('Allowed chats')">
                                 <div class="admin-checklist-head">
                                     <input v-model="adminChatFilter" type="search" :placeholder="t('Filter chats')" :aria-label="t('Filter chats')"
                                         @keydown.enter.prevent class="admin-field w-full h-10 text-base md:text-[15px]" />
-                                    <span class="shrink-0 text-[13px] text-tg-muted tabular-nums">{{ t('{current} of {total} selected', { current: formatCount(adminViewerForm.allowed_chat_refs.length), total: formatCount(adminChats.length) }) }}</span>
+                                    <span v-if="!adminViewerAllChats" class="shrink-0 text-[13px] text-tg-muted tabular-nums">{{ t('{current} of {total} selected', { current: formatCount(adminViewerForm.allowed_chat_refs.length), total: formatCount(adminChats.length) }) }}</span>
                                 </div>
-                                <label v-for="chat in adminFilteredChats" :key="chat.ref" class="admin-check-row">
-                                    <input type="checkbox" :value="chat.ref" v-model="adminViewerForm.allowed_chat_refs" class="admin-checkbox" />
+                                <label v-for="chat in adminFilteredChats" :key="chat.ref" class="admin-check-row"
+                                    :class="{ 'opacity-50': adminViewerAllChats }">
+                                    <input type="checkbox" :value="chat.ref" v-model="adminViewerForm.allowed_chat_refs"
+                                        :disabled="adminViewerAllChats" class="admin-checkbox" />
                                     <span class="admin-chat-disc avatar-initials" :style="{ background: getChatAvatarFill(chat) }" aria-hidden="true"><img v-if="chatAvatarByRef.get(chat.ref)" :src="chatAvatarByRef.get(chat.ref)" alt="" loading="lazy"><template v-else>{{ getInitials(chat) }}</template></span>
                                     <span class="min-w-0 flex-1 truncate" dir="auto">{{ chat.title || chat.id }}</span>
                                     <span v-if="multiAccount" class="account-tag" :style="accountTagStyle(chat.account_id)">{{ accountLabel(chat.account_id) }}</span>
                                 </label>
                             </div>
-                            <p class="tg-note">{{ t('None selected: every chat.') }}</p>
+                            <p v-if="!adminViewerAllChats && !adminViewerForm.allowed_chat_refs.length" class="tg-note !text-tg-warning-fg">
+                                {{ t('No chats selected: this viewer will see no chats.') }}
+                            </p>
                             <!-- Account grant. "All accounts" is the null grant, which is
                                  what an unrestricted viewer carries; any selection is the
                                  explicit id list. Generated from /api/accounts, so it grows
@@ -11819,6 +11857,7 @@
                 const lastBackupTime = ref(null)  // Last backup time from stats
                 const lastBackupTimeSource = ref('metadata')  // Source of last backup time: 'metadata' (UTC) or 'sync_status' (server local)
                 const listenerActive = ref(false)  // Whether real-time listener is active
+                let viewerTimezoneLoaded = false
                 const viewerTimezone = ref('Europe/Madrid')  // Default timezone, will be updated from config
                 const showDatePickerModal = ref(false)
                 const datePickerDialog = ref(null)
@@ -12445,7 +12484,7 @@
                             m.media?.type === 'animation' ||
                             (m.media?.type === 'document' && isImageDocument(m))
                         )
-                    ).sort((a, b) => new Date(a.date) - new Date(b.date))  // Oldest first for intuitive prev/next
+                    ).sort((a, b) => compareMessagesDesc(b, a))  // Oldest first for intuitive prev/next, an album by id
                 })
 
                 // Check if media should show as image in lightbox
@@ -12884,7 +12923,7 @@
                     const jump = ticket || startViewJump()
                     const current = () => jump.current() && searchQuery.value.trim() === query &&
                         (!externalGuard || externalGuard())
-                    const opened = await openNotificationTarget(row.chat.ref, row.id, { jump, guard: current })
+                    const opened = await openNotificationTarget(row.chat.ref, row.id, { jump, guard: current, hold: true })
                     if (!opened || !query || !current()) return
                     if (selectedChat.value?.ref !== row.chat.ref) return
                     // A hit found only in a voice transcript opens that bubble so its
@@ -14353,6 +14392,7 @@
                             // Update timezone from config
                             if (stats.timezone) {
                                 viewerTimezone.value = stats.timezone
+                                viewerTimezoneLoaded = true
                                 if (moment && moment.tz) {
                                     moment.tz.setDefault(viewerTimezone.value)
                                 }
@@ -14885,66 +14925,75 @@
                 // One link is exchanged at a time, so the cookie is the one of the
                 // last exchange. A link pasted meanwhile waits here, and a newer one
                 // takes its place. Resolves true for the one caller that signed in.
+                let authChecked = false
                 let waitingLinkToken = null
                 let exchangingLink = false
                 const signInWithLinkToken = async () => {
-                    if (!isAuthenticated.value && authRequired.value) {
-                        const urlParams = new URLSearchParams(window.location.search)
-                        const hashParams = window.location.hash.startsWith('#')
-                            ? new URLSearchParams(window.location.hash.slice(1))
-                            : new URLSearchParams()
-                        const urlToken = hashParams.get('token') || urlParams.get('token')
-                        if (!urlToken) return false
-                        // Out of the address first, so it never leaks into browser
-                        // history and clearing it cannot drop a newer link.
+                    const urlParams = new URLSearchParams(window.location.search)
+                    const hashParams = window.location.hash.startsWith('#')
+                        ? new URLSearchParams(window.location.hash.slice(1))
+                        : new URLSearchParams()
+                    const urlToken = hashParams.get('token') || urlParams.get('token')
+                    if (!urlToken && !waitingLinkToken) return false
+                    // Out of the address first, so it never leaks into browser
+                    // history and clearing it cannot drop a newer link. Also when
+                    // nobody has to sign in: left there, it would sign the
+                    // browser back in after a sign-out.
+                    if (urlToken) {
                         const cleanUrl = new URL(window.location)
                         cleanUrl.searchParams.delete('token')
                         cleanUrl.hash = ''
-                        window.history.replaceState({}, '', cleanUrl)
+                        window.history.replaceState(window.history.state, '', cleanUrl)
                         waitingLinkToken = urlToken
-                        if (exchangingLink) return false
-                        exchangingLink = true
-                        // The session the cookie holds after the last exchange, and
-                        // what the last refused link said.
-                        let session = null
-                        let refusal = ''
-                        while (waitingLinkToken) {
-                            const token = waitingLinkToken
-                            waitingLinkToken = null
-                            refusal = ''
-                            try {
-                                const tokenRes = await fetch('/auth/token', {
-                                    method: 'POST', credentials: 'include',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ token }),
-                                })
-                                if (tokenRes.ok) {
-                                    const tokenData = await tokenRes.json()
-                                    if (tokenData.success) session = tokenData
-                                } else if (tokenRes.status === 403) {
-                                    refusal = t('Share login is unavailable in this setup')
-                                } else if (tokenRes.status === 401) {
-                                    // The link reached a server that no longer takes it.
-                                    refusal = t('This link has expired or was revoked.')
-                                } else if (tokenRes.status === 429) {
-                                    refusal = t('Too many attempts. Try again later.')
-                                }
-                            } catch (e) { console.error('Token auto-login failed:', e) }
-                        }
-                        exchangingLink = false
-                        if (session) {
-                            startSession(session, 'token')
-                            return true
-                        }
-                        if (refusal) loginError.value = refusal
                     }
+                    // The initial check decides whether the queued link is needed.
+                    if (!authChecked) return false
+                    if (isAuthenticated.value || !authRequired.value) {
+                        waitingLinkToken = null
+                        return false
+                    }
+                    if (exchangingLink) return false
+                    exchangingLink = true
+                    // The session the cookie holds after the last exchange, and
+                    // what the last refused link said.
+                    let session = null
+                    let refusal = ''
+                    while (waitingLinkToken) {
+                        const token = waitingLinkToken
+                        waitingLinkToken = null
+                        refusal = ''
+                        try {
+                            const tokenRes = await fetch('/auth/token', {
+                                method: 'POST', credentials: 'include',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ token }),
+                            })
+                            if (tokenRes.ok) {
+                                const tokenData = await tokenRes.json()
+                                if (tokenData.success) session = tokenData
+                            } else if (tokenRes.status === 403) {
+                                refusal = t('Share login is unavailable in this setup')
+                            } else if (tokenRes.status === 401) {
+                                // The link reached a server that no longer takes it.
+                                refusal = t('This link has expired or was revoked.')
+                            } else if (tokenRes.status === 429) {
+                                refusal = t('Too many attempts. Try again later.')
+                            }
+                        } catch (e) { console.error('Token auto-login failed:', e) }
+                    }
+                    exchangingLink = false
+                    if (session) {
+                        startSession(session, 'token')
+                        return true
+                    }
+                    if (refusal) loginError.value = refusal
                     return false
                 }
 
                 const onLinkTokenHashChange = async () => {
                     const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : ''
-                    if (!new URLSearchParams(hash).get('token') || isAuthenticated.value) return
-                    loginError.value = ''
+                    if (!new URLSearchParams(hash).get('token')) return
+                    if (!isAuthenticated.value) loginError.value = ''
                     if (await signInWithLinkToken()) {
                         await openInitialView()
                         await initNotifications()
@@ -15012,6 +15061,7 @@
                                     loginError.value = {
                                         cancelled: 'Single sign-on was not completed.',
                                         expired: 'Single sign-on session expired, please try again.',
+                                        email_unverified: 'Your email address is not verified at the sign-in provider. Verify it there, then try again.',
                                         invalid_token: 'The single sign-on provider returned an unusable answer.',
                                         refused: 'This account is not allowed to sign in here.',
                                         disabled: 'This account is disabled.',
@@ -15023,6 +15073,7 @@
                                 }
                             }
 
+                            authChecked = true
                             await signInWithLinkToken()
 
                             checkingSession.value = false
@@ -15041,6 +15092,7 @@
                         authCheckFailed.value = true
                         // Show login form so user can try
                     } finally {
+                        authChecked = true
                         // A link or single sign-on error is newer, so it stays.
                         if (sessionEnded && !isAuthenticated.value && !loginError.value) {
                             loginError.value = t('Your session ended. Sign in again.')
@@ -15972,7 +16024,9 @@
                         return
                     }
                     if (!transcriptionState.value.configured) {
-                        transcriptNudgeForced.value = true
+                        // Only the owner can set a server.
+                        if (userRole.value === 'master') transcriptNudgeForced.value = true
+                        else showToast(t('Transcription is not set up on this archive.'))
                         return
                     }
                     const chatRef = selectedChat.value?.ref
@@ -16022,7 +16076,7 @@
                 }
                 const transcriptNudgeVisible = computed(() => {
                     const state = transcriptionState.value
-                    if (!state.enabled || state.configured) return false
+                    if (!state.enabled || state.configured || userRole.value !== 'master') return false
                     if (transcriptNudgeForced.value) return true
                     if (transcriptNudgeDismissed.value) return false
                     return messages.value.some(m => m.media?.type === 'voice')
@@ -16817,6 +16871,11 @@
                                 loginError.value = t(loginMode.value === 'token' ? 'Invalid or expired token' : 'Invalid username or password')
                                 return
                             }
+                            // The server answers 400 to an empty field.
+                            if (res.status === 400) {
+                                loginError.value = t(loginMode.value === 'token' ? 'Enter the share token.' : 'Enter your username and password.')
+                                return
+                            }
                             if (res.status === 429) {
                                 loginError.value = t('Too many attempts. Try again later.')
                                 return
@@ -16894,6 +16953,13 @@
                     userRole.value = ''
                     currentUsername.value = ''
                     showAdminPanel.value = false
+                }
+
+                // The Log out button. The next person to sign in here does not land
+                // on this chat; a session that ends on its own keeps the address.
+                const logOut = () => {
+                    writeChatAddress(null)
+                    return performLogout()
                 }
 
                 // Media Gallery methods (v7.10.0)
@@ -17459,9 +17525,9 @@
                     return gid != null ? String(gid) : null
                 }
 
-                // Every album in the loaded rows, keyed by grouped_id, members in row
-                // order. Built once per change of the rows, so each album lookup below
-                // is a Map read instead of a pass over every loaded message.
+                // Every album in the loaded rows, keyed by grouped_id, members in the
+                // order they were sent. Built once per change of the rows, so each album
+                // lookup below is a Map read instead of a pass over every loaded message.
                 const albumsByGroupedId = computed(() => {
                     const albums = new Map()
                     for (const m of sortedMessages.value) {
@@ -17471,6 +17537,8 @@
                         if (members) members.push(m)
                         else albums.set(gid, [m])
                     }
+                    // The rows run newest first.
+                    for (const members of albums.values()) members.sort((a, b) => compareMessagesDesc(b, a))
                     return albums
                 })
 
@@ -19755,9 +19823,33 @@
                             params.set('players', exportPlayers.value ? 'true' : 'false')
                         }
                     }
-                    // Bare dates: the server includes the whole "to" day (#365 tz contract).
-                    if (exportFromDate.value) params.set('from', exportFromDate.value)
-                    if (exportToDate.value) params.set('to', exportToDate.value)
+                    if ((exportFromDate.value || exportToDate.value) && !viewerTimezoneLoaded) {
+                        const chat = selectedChat.value
+                        exportBusy.value = true
+                        exportError.value = ''
+                        try {
+                            await loadStats()
+                        } finally {
+                            exportBusy.value = false
+                        }
+                        if (selectedChat.value !== chat) return
+                        if (!viewerTimezoneLoaded) {
+                            exportError.value = t('The export failed. Check the connection and try again.')
+                            return
+                        }
+                    }
+                    // The picked days are days in the viewer's time zone, and the server
+                    // reads a bare date as UTC, so both go as instants. A full "to" is
+                    // exclusive: the start of the next day, added before the conversion
+                    // so that a clock change keeps the day whole.
+                    const dayStart = (day, plus = 0) => {
+                        // Find the calendar date first. Some zones skip midnight,
+                        // and carrying that day's 01:00 into tomorrow adds an hour.
+                        const date = moment.utc(day, 'YYYY-MM-DD').add(plus, 'day').toArray()
+                        return moment.tz(date, viewerTimezone.value).toISOString()
+                    }
+                    if (exportFromDate.value) params.set('from', dayStart(exportFromDate.value))
+                    if (exportToDate.value) params.set('to', dayStart(exportToDate.value, 1))
                     const query = params.toString()
                     const url = `/api/chats/${encodeURIComponent(selectedChat.value.ref)}/export${query ? '?' + query : ''}`
                     exportError.value = ''
@@ -21642,6 +21734,32 @@
                     flagFailedMedia(msg)
                 }
 
+                // The media viewer's picture did not load: only a 404 says the file is
+                // gone. An answer that comes after Next is about another picture.
+                let lightboxSelectionSeq = 0
+                const lightboxFailed = ref('')
+                watch(lightboxMedia, () => { lightboxFailed.value = '' })
+                const failLightboxImage = async (msg) => {
+                    const selection = lightboxSelectionSeq
+                    const gone = !msg.isAvatar && await fileIsGone(getMediaUrl(msg))
+                    if (selection !== lightboxSelectionSeq || lightboxMedia.value !== msg) return
+                    lightboxFailed.value = gone ? mediaMissingWords({ ...msg, mediaLoadFailed: true }) : t('Could not open the file')
+                }
+                // A gallery tile without its small picture: the file may still be there.
+                const missingTiles = ref(new Set())
+                watch(failedThumbs, (failed, before) => {
+                    for (const item of mediaGalleryItems.value) {
+                        if (failed.has(item.id) && !before.has(item.id)) noteMissingTile(item)
+                    }
+                })
+                const noteMissingTile = async (item) => {
+                    // Replaced, not mutated: a Set mutated in place is not a reactive read.
+                    if (item.media_url && await fileIsGone(item.media_url)) missingTiles.value = new Set([...missingTiles.value, item.media_url])
+                }
+                const tileMissingWords = (item) => missingTiles.value.has(item.media_url)
+                    ? mediaMissingWords({ media: { file_path: item.file_path }, mediaLoadFailed: true })
+                    : ''
+
                 const openMedia = (msg) => {
                     if (msg.media?.type === 'photo' || msg.media?.type === 'video' || msg.media?.type === 'animation' ||
                         (msg.media?.type === 'document' && isImageDocument(msg))) {
@@ -21661,6 +21779,7 @@
                 const lightboxCloseBtn = ref(null)
                 let lightboxTrigger = null
                 const showLightbox = () => {
+                    lightboxSelectionSeq++
                     resetLightboxZoom()
                     if (!lightboxOpen.value) {
                         lightboxTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -21682,6 +21801,7 @@
                     else video?.pause()
                 }
                 const closeLightbox = (restoreFocus = true) => {
+                    lightboxSelectionSeq++
                     lightboxOpen.value = false
                     lightboxMedia.value = null
                     lightboxList.value = []
@@ -21706,6 +21826,7 @@
                     const list = lightboxList.value.length > 0 ? lightboxList.value : mediaMessages.value
                     if (lightboxIndex.value > 0) {
                         lightboxIndex.value--
+                        lightboxSelectionSeq++
                         lightboxMedia.value = list[lightboxIndex.value]
                         resetLightboxZoom()
                     }
@@ -21720,6 +21841,7 @@
                     const list = lightboxList.value.length > 0 ? lightboxList.value : mediaMessages.value
                     if (lightboxIndex.value < list.length - 1) {
                         lightboxIndex.value++
+                        lightboxSelectionSeq++
                         lightboxMedia.value = list[lightboxIndex.value]
                         resetLightboxZoom()
                         return
@@ -21743,6 +21865,7 @@
                     }
                     lightboxList.value = longer
                     lightboxIndex.value++
+                    lightboxSelectionSeq++
                     lightboxMedia.value = longer[lightboxIndex.value]
                     resetLightboxZoom()
                 }
@@ -21756,7 +21879,7 @@
                 const lightboxZoom = ref(1)
                 const lightboxPanX = ref(0)
                 const lightboxPanY = ref(0)
-                const lightboxCanZoom = computed(() => !!lightboxMedia.value && isLightboxImage(lightboxMedia.value))
+                const lightboxCanZoom = computed(() => !!lightboxMedia.value && !lightboxFailed.value && isLightboxImage(lightboxMedia.value))
                 const lightboxZoomLabel = computed(() => `${Math.round(lightboxZoom.value * 100)}%`)
                 const lightboxImageStyle = computed(() => ({
                     transform: `translate3d(${lightboxPanX.value}px, ${lightboxPanY.value}px, 0) scale(${lightboxZoom.value})`,
@@ -22248,9 +22371,9 @@
                             el = findMessageElement(msgId) || el
                         }
                         markJumpTarget(msgId)
-                        // A shared link (hold) lands at once, with no smooth scroll, and
-                        // holds its target centered while the page settles. Other jumps
-                        // keep their smooth scroll.
+                        // A shared link or a sidebar search hit (hold) lands at once, with
+                        // no smooth scroll, and holds its target centered while the page
+                        // settles. Other jumps keep their smooth scroll.
                         if (hold) {
                             holdJumpTarget(msgId)
                             return true
@@ -22294,6 +22417,7 @@
                 let messageMenuSuppressClickUntil = 0
 
                 const MESSAGE_MENU_ICONS = {
+                    chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
                     copy: 'M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M16 17H7a2 2 0 0 1-2-2V7',
                     link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
                     media: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 15l4-4 3 3 3-3 2 2',
@@ -22317,10 +22441,24 @@
                     a.remove()
                 }
 
+                // Out of the pinned list, to the message in the chat around it.
+                const showPinnedInChat = async (msg) => {
+                    // A jump: a jump or a link still on its way stops here.
+                    startViewJump()
+                    closePinnedView()
+                    await loadMessagesAroundDate(msg.id, msg.date)
+                }
+
                 const messageMenuActions = computed(() => {
                     const msg = messageMenu.value?.msg
                     if (!msg) return []
                     const actions = []
+                    if (showPinnedOnly.value) {
+                        actions.push({
+                            id: 'showInChat', label: t('Show in chat'), icon: MESSAGE_MENU_ICONS.chat,
+                            run: () => showPinnedInChat(msg),
+                        })
+                    }
                     if (msg.text) {
                         actions.push({
                             id: 'copy', label: t('Copy text'), icon: MESSAGE_MENU_ICONS.copy,
@@ -23894,15 +24032,16 @@
                     selectedDate.value = moment.utc(first).tz(viewerTimezone.value).locale('en').format('YYYY-MM-DD')
                     jumpToDate()
                 }
-                // An export day as a person reads it: "Aug 16, 2026".
+                // An export day as a person reads it: "Aug 16, 2026". A calendar day has
+                // no time zone, so it is read and written in the same one.
                 const formatDayValue = (dateStr) => {
                     if (!dateStr) return ''
                     try {
                         return new Intl.DateTimeFormat(bcp47For(currentLocale.value), {
-                            month: 'short', day: 'numeric', year: 'numeric',
-                        }).format(moment(dateStr, 'YYYY-MM-DD').toDate())
+                            month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+                        }).format(moment.utc(dateStr, 'YYYY-MM-DD').toDate())
                     } catch (e) {
-                        return moment(dateStr, 'YYYY-MM-DD').locale('en').format('MMM D, YYYY')
+                        return moment.utc(dateStr, 'YYYY-MM-DD').locale('en').format('MMM D, YYYY')
                     }
                 }
 
@@ -24018,6 +24157,8 @@
                 // (unrestricted), unchecked sends the id list — and an unchecked box
                 // with nothing selected sends [], which denies every chat.
                 const adminViewerAllAccounts = ref(true)
+                // The chat grant has the same three states.
+                const adminViewerAllChats = ref(true)
                 const emptyViewerForm = () => ({
                     username: '', password: '', allowed_chat_refs: [], allowed_accounts: [],
                     is_active: true, no_download: false
@@ -24035,6 +24176,7 @@
                 const adminTokenForm = ref({ label: '', allowed_chat_refs: [], no_download: false, expires_at: '' })
                 const adminTokenError = ref('')
                 const adminNewToken = ref('')
+                let adminNewTokenId = null
                 const adminNewTokenUrl = computed(() => {
                     if (!adminNewToken.value) return ''
                     const url = new URL(window.location.href)
@@ -24139,14 +24281,14 @@
                 }
                 const tokenExpired = (token) => !!token.expires_at && moment.utc(token.expires_at).isBefore(moment.utc())
                 const tokenState = (token) => token.is_revoked ? t('Revoked') : (tokenExpired(token) ? t('Expired') : '')
-                // "2 chats · used 5 times · last used yesterday · expires Oct 12"
+                // "2 chats · used 5 times · last used yesterday · expires Oct 12, 2026 at 18:00"
                 const tokenLine = (token) => {
                     const refs = token.allowed_chat_refs || []
                     const uses = Number(token.use_count) || 0
                     const parts = [plural(refs.length, '{count} chat', '{count} chats')]
                     parts.push(uses ? plural(uses, 'used {count} time', 'used {count} times') : t('not used yet'))
                     if (token.last_used_at) parts.push(t('last used {time}', { time: formatAgo(token.last_used_at) }))
-                    if (token.expires_at) parts.push(t(tokenExpired(token) ? 'expired {date}' : 'expires {date}', { date: formatShortDate(token.expires_at) }))
+                    if (token.expires_at) parts.push(t(tokenExpired(token) ? 'expired {date}' : 'expires {date}', { date: formatLightboxDate(token.expires_at) }))
                     if (token.no_download) parts.push(t('downloads off'))
                     return parts.join(' · ')
                 }
@@ -24163,11 +24305,13 @@
                     viewer_created: 'Viewer created', viewer_updated: 'Viewer changed', viewer_deleted: 'Viewer deleted',
                     token_created: 'Share token created', token_updated: 'Share token changed', token_deleted: 'Share token deleted',
                     setting_updated: 'Setting changed', sessions_ended_all: 'Every session ended',
+                    'sessions_ended_all:kept_current': 'Every other session ended',
                 }
                 // An action carries its subject after a colon ("viewer_updated:ana");
-                // the words come from the part before it.
+                // the words come from the part before it, or from the whole
+                // action when that has words of its own.
                 const auditAction = (action) => String(action || '').split(':')[0]
-                const auditWords = (action) => t(AUDIT_WORDS[auditAction(action)] || auditAction(action).replace(/_/g, ' '))
+                const auditWords = (action) => t(AUDIT_WORDS[action] || AUDIT_WORDS[auditAction(action)] || auditAction(action).replace(/_/g, ' '))
                 // What a change was about (#972): a viewer's username, a setting's
                 // key, or a share token, which reads as its label while the token
                 // still exists and as its id after. An archived name: never
@@ -24297,7 +24441,7 @@
                         // null = unrestricted, a list = exactly those. An empty list is
                         // sent as an empty list on purpose: it is a real grant meaning
                         // "nothing", not an unset field.
-                        allowed_chat_refs: (chatRefs && chatRefs.length > 0) ? chatRefs : null,
+                        allowed_chat_refs: adminViewerAllChats.value ? null : chatRefs,
                         allowed_accounts: adminViewerAllAccounts.value ? null : [...accounts].sort((a, b) => a - b),
                         is_active: adminViewerForm.value.is_active ? 1 : 0,
                         no_download: adminViewerForm.value.no_download ? 1 : 0
@@ -24328,6 +24472,7 @@
                         }
                         adminViewerForm.value = emptyViewerForm()
                         adminViewerAllAccounts.value = true
+                        adminViewerAllChats.value = true
                         adminEditingId.value = null
                         adminFormOpen.value = false
                         await loadAdminViewers()
@@ -24339,14 +24484,15 @@
                     adminViewerForm.value = {
                         username: viewer.username,
                         password: '',
-                        allowed_chat_refs: viewer.allowed_chat_refs ? [...viewer.allowed_chat_refs] : [],
                         // null is the unrestricted grant; [] is the enforced empty one,
                         // and the two must not collapse into the same form state.
+                        allowed_chat_refs: viewer.allowed_chat_refs ? [...viewer.allowed_chat_refs] : [],
                         allowed_accounts: viewer.allowed_accounts ? [...viewer.allowed_accounts] : [],
                         is_active: !!viewer.is_active,
                         no_download: !!viewer.no_download
                     }
                     adminViewerAllAccounts.value = viewer.allowed_accounts == null
+                    adminViewerAllChats.value = viewer.allowed_chat_refs == null
                     adminError.value = ''
                     adminFormOpen.value = true
                 }
@@ -24371,6 +24517,7 @@
                     adminEditingId.value = null
                     adminViewerForm.value = emptyViewerForm()
                     adminViewerAllAccounts.value = true
+                    adminViewerAllChats.value = true
                     adminError.value = ''
                 }
 
@@ -24440,12 +24587,17 @@
                         }
                         const data = await res.json()
                         adminNewToken.value = data.token
+                        adminNewTokenId = data.id
                         adminTokenForm.value = { label: '', allowed_chat_refs: [], no_download: false, expires_at: '' }
                         adminTokenFormOpen.value = false
                         await loadAdminTokens()
                     } catch (e) { adminTokenError.value = t('Network error') }
                 }
 
+                // The box to copy the new link goes with its token.
+                const dropNewToken = (res, token) => {
+                    if (res.ok && token.id === adminNewTokenId) adminNewToken.value = ''
+                }
                 const revokeToken = async (token) => {
                     const sure = await askConfirm({ title: t('Revoke share token'), body: t('Revoke {name}? The link stops working; the token stays in the list.', { name: token.label || t('token {id}', { id: token.id }) }), action: t('Revoke') })
                     if (!sure) return
@@ -24459,6 +24611,7 @@
                             adminTokenError.value = t('Your session ended. Sign in again.')
                             return
                         }
+                        dropNewToken(res, token)
                         await loadAdminTokens()
                     } catch (e) { console.error('Failed to revoke token:', e) }
                 }
@@ -24474,6 +24627,7 @@
                             adminTokenError.value = t('Your session ended. Sign in again.')
                             return
                         }
+                        dropNewToken(res, token)
                         await loadAdminTokens()
                     } catch (e) { console.error('Failed to delete token:', e) }
                 }
@@ -24510,6 +24664,7 @@
                         const data = await res.json()
                         if (data.current_session_ended) {
                             forgetChatPositions()
+                            writeChatAddress(null)
                             // Only now, so a refused or failed request leaves push as it was.
                             // The server already deleted this user's push channels; this
                             // drops the browser side, and push_enabled must go or the next
@@ -24795,6 +24950,7 @@
                     launchMedia,
                     chatListWidth,
                     infoPanelWidth,
+                    PANE_LIMITS,
                     startPaneResize,
                     resizePaneByKey,
                     messages,
@@ -24914,6 +25070,7 @@
                     handlePinnedClick,
                     openPinnedView,
                     closePinnedView,
+                    showPinnedInChat,
                     // Media Gallery (v7.10.0)
                     showMediaGallery,
                     mediaGalleryTab,
@@ -24928,6 +25085,7 @@
                     thumbFailed,
                     settleThumb,
                     failThumb,
+                    tileMissingWords,
                     mediaTabs,
                     loadMediaGallery,
                     loadMediaCounts,
@@ -25024,6 +25182,8 @@
                     lightboxIndex,
                     lightboxList,
                     mediaMessages,
+                    lightboxFailed,
+                    failLightboxImage,
                     closeLightbox,
                     lightboxDialog,
                     lightboxCloseBtn,
@@ -25103,7 +25263,7 @@
                     showAdminPanel,
                     chatAvatarByRef,
                     adminHeading,
-                    performLogout,
+                    logOut,
                     loginMode,
                     tokenInput,
                     adminViewers,
@@ -25112,6 +25272,7 @@
                     adminAuditCapped,
                     adminViewerForm,
                     adminViewerAllAccounts,
+                    adminViewerAllChats,
                     adminEditingId,
                     adminError,
                     adminActiveTab,

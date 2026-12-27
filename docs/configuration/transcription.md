@@ -4,7 +4,7 @@ The archive can send voice messages and other audio to a transcription server an
 
 ## Overview and privacy
 
-Transcription is on by default, but it does nothing until `TRANSCRIPTION_URL` is set. Until then the viewer shows a dismissible banner above voice messages: "Voice messages can be transcribed automatically. Point TRANSCRIPTION_URL at an akou server."
+Transcription is on by default, but it does nothing until `TRANSCRIPTION_URL` is set. Until then the master login sees a dismissible banner above voice messages: "Voice messages can be transcribed automatically. Point TRANSCRIPTION_URL at an akou server." Other logins do not see this banner, and pressing **Transcribe** tells them "Transcription is not set up on this archive."
 
 Only the backup container talks to the transcription server. The viewer never contacts it. The viewer only reports whether a URL is set.
 

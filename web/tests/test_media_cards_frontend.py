@@ -191,3 +191,13 @@ class TestCapabilityFlags(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         # assertTrue, not assertIn: a failure must not print the whole page.
         self.assertTrue("__VIEWER_MEDIA_OPEN__" in html, "the template does not declare __VIEWER_MEDIA_OPEN__")
+
+
+def test_a_voice_row_has_no_width_floor_on_a_phone():
+    """A 260px row did not fit a phone's bubble, and the time ran over Download."""
+    import re
+
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", html[: html.index('<div id="app"')], flags=re.S)
+    floors = re.findall(r"(@media [^{]*\{)?\s*\.message-bubble \.voice-row \{\s*min-width: ([^;]+);", css)
+    assert floors == [("@media (min-width: 640px) {", "280px")], floors

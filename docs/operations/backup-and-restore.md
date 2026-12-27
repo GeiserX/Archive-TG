@@ -27,6 +27,7 @@ data/
     ├── telegram_backup.db-wal                # recent commits not yet folded into the .db
     ├── telegram_backup.db-shm                # WAL index
     ├── .push-secret                          # secret shared by the backup and the viewer on SQLite
+    ├── .telegram-archive-database.json       # database location marker written by the backup
     └── media/
         ├── <chat_id>/                        # one folder per chat: files, or relative symlinks into _shared/
         ├── _shared/
@@ -52,6 +53,7 @@ The database holds more than messages. Viewer accounts, login sessions, share to
 | `./data/session/` | Without it you have to log in to Telegram again. Treat it like a password. |
 | The database | On SQLite, `telegram_backup.db` with its `-wal` and `-shm` files. On PostgreSQL, a `pg_dump`. |
 | `data/backups/.push-secret` | Keeps real-time updates between the two containers working on SQLite. The containers create a new one if it is missing. |
+| `data/backups/.telegram-archive-database.json` | Records which database the backup uses. The viewer compares its own database with this file at start and warns if they differ. |
 | `data/backups/media/` | Every downloaded file, including `_shared/`. Keep its `.sharded` and `.repaired-175-v2` marker files. |
 | `.env`, `telegram.env` if present, `docker-compose.yml` and secret files | Your credentials, filters and database settings. |
 

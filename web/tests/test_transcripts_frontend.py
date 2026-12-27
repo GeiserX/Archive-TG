@@ -252,6 +252,7 @@ const messages = ref([]);
 const messageHighlight = ref(null);
 const mediaGalleryItems = ref([]);
 const selectedChat = ref({ ref: 'refA' });
+const userRole = ref('master');
 const toasts = [];
 const showToast = message => toasts.push(message);
 const t = (key, params) => key.replace(/\{(\w+)\}/g, (match, name) => params && params[name] != null ? String(params[name]) : match);
@@ -545,6 +546,24 @@ def test_the_nudge_shows_for_a_voice_message_and_the_button_reopens_it() -> None
             stored={"transcriptNudgeDismissed": "1"},
         )
     )
+
+
+def test_only_the_owner_is_told_how_to_set_transcription_up() -> None:
+    for role in ("viewer", "token", ""):
+        _run_node(
+            _script(
+                f"""
+                userRole.value = {json.dumps(role)}
+                transcriptionState.value = {{ enabled: true, configured: false }}
+                messages.value = [voice(1, [])]
+                assert.equal(transcriptNudgeVisible.value, false, 'the setup banner is for the owner')
+                await pressTranscript(messages.value[0])
+                assert.equal(transcriptNudgeVisible.value, false, 'a press opened the setup banner')
+                assert.deepEqual(toasts, ['Transcription is not set up on this archive.'])
+                assert.equal(requests.length, 0)
+                """
+            )
+        )
 
 
 def test_attribution_picker_and_settings_row() -> None:

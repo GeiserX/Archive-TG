@@ -32,12 +32,12 @@ console.error = () => {}
 """
 
 
-def _login_error(mode: str) -> str:
+def _login_error(mode: str, status: int = 403) -> str:
     html = INDEX_HTML.read_text(encoding="utf-8")
     return _run_setup_program(
         html,
         ("const performLogin = async () =>",),
-        f"const MODE = {json.dumps(mode)}\n" + _LOGIN_PRELUDE,
+        f"const MODE = {json.dumps(mode)}\n" + _LOGIN_PRELUDE.replace("status: 403", f"status: {status}"),
         "performLogin().then(() => console.log(JSON.stringify(loginError.value)))",
     )
 
@@ -50,6 +50,11 @@ def test_password_form_keeps_its_generic_error_on_403() -> None:
     assert _login_error("password") == "Unexpected error, please try again"
 
 
+def test_an_empty_form_says_what_to_fill_in() -> None:
+    assert _login_error("password", 400) == "Enter your username and password."
+    assert _login_error("token", 400) == "Enter the share token."
+
+
 def test_token_link_explains_a_refused_share_login() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     sign_in = _extract_const_arrow_function(html, "signInWithLinkToken", asynchronous=True)
@@ -58,6 +63,7 @@ const ref = (value) => ({ value })
 const isAuthenticated = ref(false)
 const authRequired = ref(true)
 const loginError = ref('')
+let authChecked = true
 let waitingLinkToken = null
 let exchangingLink = false
 const CLEANED = []
@@ -123,3 +129,11 @@ def test_password_form_translates_known_503_details_and_keeps_unknown_verbatim()
             "performLogin().then(() => console.log(JSON.stringify(loginError.value)))",
         )
         assert out == expected, f"detail={detail!r}: got {out!r}, want {expected!r}"
+
+
+def test_an_unverified_address_says_what_to_do() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    codes = html[html.index("cancelled: 'Single sign-on was not completed.'") :]
+    codes = codes[: codes.index("}[ssoError]")]
+    said = "Your email address is not verified at the sign-in provider. Verify it there, then try again."
+    assert f"email_unverified: '{said}'" in codes

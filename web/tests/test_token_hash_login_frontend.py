@@ -19,6 +19,9 @@ const assert = require('node:assert/strict');
 const console = { error: () => {}, log: () => {}, warn: () => {} };
 const ref = (value) => ({ value });
 let MOUNT = null;
+let authChecked = false;
+let finishCheck;
+let check = Promise.resolve();
 const onMounted = (fn) => { MOUNT = fn; };
 const navigator = {};
 let notificationClickReady = false;
@@ -38,7 +41,7 @@ const LISTENERS = {};
 const window = {
     location: new URL('https://archive.example/'),
     addEventListener(type, fn) { (LISTENERS[type] = LISTENERS[type] || []).push(fn); },
-    history: { replaceState(_s, _t, url) { window.location = new URL(String(url)); } },
+    history: { state: { tgAppGuard: true }, replaceState(s, _t, url) { this.state = s; window.location = new URL(String(url)); } },
 };
 const history = window.history;
 let VIEWS = 0;
@@ -49,8 +52,10 @@ const flushPendingNotificationClick = async () => {};
 const finishInitialization = () => {};
 const takeSessionEndedNotice = () => false;
 const POSTS = [];
+let SIGNED_IN = false, AUTH_REQUIRED = true;
 const fetch = async (url, options = {}) => {
-    if (url === '/api/auth/check') return { ok: true, json: async () => ({ authenticated: false, auth_required: true }) };
+    if (url === '/api/auth/check') await check;
+    if (url === '/api/auth/check') return { ok: true, json: async () => ({ authenticated: SIGNED_IN, auth_required: AUTH_REQUIRED, role: SIGNED_IN ? 'viewer' : '' }) };
     if (url === '/auth/token') {
         POSTS.push(JSON.parse(options.body).token);
         return { ok: true, status: 200, json: async () => ({ success: true, role: 'token', username: '' }) };
@@ -93,6 +98,34 @@ def test_a_token_hash_on_an_open_sign_in_page_signs_in() -> None:
             assert.equal(isAuthenticated.value, true);
             assert.equal(VIEWS, 1, 'the signed-in view did not open');
             assert.equal(window.location.hash, '', 'the token stayed in the address');
+            """
+        )
+    )
+
+
+@pytest.mark.parametrize("address", ["/?theme=night#token=", "/?theme=night&token="])
+@pytest.mark.parametrize("state", ["SIGNED_IN = true", "AUTH_REQUIRED = false"])
+def test_a_token_leaves_the_address_when_nobody_has_to_sign_in(state: str, address: str) -> None:
+    """The open session stays, and the link does not sign the next person in
+    after a sign-out."""
+    _run_node(
+        _program(
+            f"""
+            {state};
+            window.location = new URL('{address}{TOKEN}', window.location);
+            await MOUNT();
+            assert.equal(window.location.href, 'https://archive.example/?theme=night', 'the token stayed in the address');
+            assert.deepEqual(window.history.state, {{ tgAppGuard: true }}, 'the Back guard lost its state');
+            loginError.value = 'kept';
+            window.location.hash = '#token={TOKEN}';
+            await fire('hashchange');
+            assert.equal(window.location.hash, '', 'a pasted token stayed in the address');
+            assert.deepEqual(POSTS, [], 'a token was exchanged over the open session');
+            assert.equal(isAuthenticated.value, SIGNED_IN);
+            // Signed out, and the page loads again.
+            SIGNED_IN = false; AUTH_REQUIRED = true; isAuthenticated.value = false;
+            await MOUNT();
+            assert.deepEqual(POSTS, [], 'the link signed the browser back in');
             """
         )
     )
@@ -264,6 +297,27 @@ def test_a_link_that_replaces_a_password_session_gets_its_own_socket() -> None:
             assert.equal(COOKIE, 'linkA');
             assert.deepEqual(openSockets(), ['linkA'], 'the page kept the socket of the replaced session');
             assert.equal(currentUsername.value, 'linkA');
+            """
+        )
+    )
+
+
+@pytest.mark.parametrize("state", ["", "SIGNED_IN = true", "AUTH_REQUIRED = false"])
+def test_link_arrives_during_initial_auth_check(state: str) -> None:
+    _run_node(
+        _program(
+            f"""
+            {state};
+            check = new Promise(resolve => {{ finishCheck = resolve; }});
+            const mounting = MOUNT();
+            window.location.hash = '#token={TOKEN}';
+            await fire('hashchange');
+            assert.deepEqual(POSTS, []);
+            assert.equal(window.location.hash, '');
+            finishCheck();
+            await mounting;
+            assert.deepEqual(POSTS, SIGNED_IN || !AUTH_REQUIRED ? [] : ['{TOKEN}']);
+            assert.equal(window.location.hash, '');
             """
         )
     )

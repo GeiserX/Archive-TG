@@ -132,3 +132,72 @@ def test_api_by_date_fallback_and_notifications_settings_shapes():
     notif_row = [line for line in text.splitlines() if line.startswith("| `GET /api/notifications/settings` |")]
     assert notif_row
     assert "reason" in notif_row[0]
+
+
+def test_api_authentication_lists_four_modes_including_sso():
+    text = API.read_text(encoding="utf-8")
+    m = re.search(r"^## Authentication\s*\n(.*?)(?=^### |\Z)", text, re.M | re.S)
+    assert m, "Missing ## Authentication intro"
+    intro = m.group(1)
+    assert "four login modes" in intro.lower()
+    assert "sso" in intro.lower() or "single sign-on" in intro.lower()
+    assert "/api/oidc/login" in intro
+    assert "/api/oidc/callback" in intro
+
+
+def test_api_login_examples_fail_on_http_error():
+    text = API.read_text(encoding="utf-8")
+    for heading in ("### Log in with a password", "### Log in with a share token"):
+        m = re.search(rf"^{re.escape(heading)}\s*\n(.*?)(?=^### |\Z)", text, re.M | re.S)
+        assert m, f"Missing {heading}"
+        section = m.group(1)
+        assert "curl -fsS" in section, f"{heading} must use curl -fsS"
+        assert not re.search(r"\bcurl\s+-s\b", section), f"{heading} still uses plain curl -s"
+
+
+def test_api_chats_row_states_archived_default():
+    text = API.read_text(encoding="utf-8")
+    chats_row = [line for line in text.splitlines() if line.startswith("| `GET /api/chats` |")]
+    assert chats_row
+    row = chats_row[0].lower()
+    assert "archived=true" in row
+    assert "archived=false" in row
+    assert "includes both archived and unarchived chats by default" in row
+
+
+def test_api_stats_routes_specify_downloaded_media():
+    text = API.read_text(encoding="utf-8")
+    stats_m = re.search(r"`GET /api/stats` answers(.*?)(?=`GET /api/status`)", text, re.S)
+    assert stats_m, "Missing GET /api/stats description"
+    assert "downloaded" in stats_m.group(1).lower()
+    assert "five minutes" in stats_m.group(1) and "256" in stats_m.group(1)
+    assert "caps the reported size at the archive total" in stats_m.group(1)
+    assert "on disk" in stats_m.group(1).lower() and "SQLite" in stats_m.group(1)
+    chat_stats_row = [line for line in text.splitlines() if line.startswith("| `GET /api/chats/{chat_ref}/stats` |")]
+    assert chat_stats_row
+    assert "downloaded" in chat_stats_row[0].lower()
+
+
+def test_api_admin_name_and_label_max_length_255():
+    text = API.read_text(encoding="utf-8")
+    user_row = [line for line in text.splitlines() if line.startswith("| `username` |")]
+    assert user_row
+    assert "3 to 255 characters" in user_row[0]
+    tokens_m = re.search(r"^### Share tokens\s*\n(.*?)(?=^### |\Z)", text, re.M | re.S)
+    assert tokens_m, "Missing ### Share tokens section"
+    assert "255" in tokens_m.group(1)
+
+
+def test_api_errors_table_covers_invalid_dates_and_retry_guidance():
+    text = API.read_text(encoding="utf-8")
+    m = re.search(r"## Errors and headers\n(.*)", text, re.S)
+    assert m, "Missing ## Errors and headers"
+    section = m.group(1)
+    row_400 = [line for line in section.splitlines() if line.startswith("| 400 |")]
+    row_401 = [line for line in section.splitlines() if line.startswith("| 401 |")]
+    row_503 = [line for line in section.splitlines() if line.startswith("| 503 |")]
+    assert row_400 and row_401 and row_503
+    assert "date" in row_400[0].lower()
+    assert "sign in again" in row_401[0].lower()
+    assert "do not repeat" in row_401[0].lower() or "do not retry" in row_401[0].lower()
+    assert "retry" in row_503[0].lower() and ("pause" in row_503[0].lower() or "backoff" in row_503[0].lower())

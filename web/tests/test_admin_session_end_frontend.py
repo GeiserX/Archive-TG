@@ -28,6 +28,7 @@ const adminEditingId = ref(null);
 const adminFormOpen = ref(true);
 const adminTokenFormOpen = ref(true);
 const adminViewerAllAccounts = ref(true);
+const adminViewerAllChats = ref(true);
 const emptyViewerForm = () => ({ username: '', password: '', allowed_chat_refs: [], allowed_accounts: [], is_active: true, no_download: false });
 const adminViewerForm = ref({ username: 'viewer123', password: 'example-password-123', allowed_chat_refs: ['123456789'], allowed_accounts: [], is_active: true, no_download: false });
 const adminTokenForm = ref({ label: 'test-token', allowed_chat_refs: ['123456789'], no_download: false, expires_at: '' });
@@ -44,7 +45,8 @@ const adminAuditFilter = ref('all');
 let STATUS = 401;
 let DETAIL = 'Unauthorized';
 let FETCH = async () => ({ ok: STATUS < 300, status: STATUS, json: async () => ({ detail: DETAIL }) });
-const fetch = (url) => FETCH(url);
+let REQUEST = () => {};
+const fetch = (url, init) => { REQUEST(url, init); return FETCH(url); };
 """
 
 HANDLERS = ("saveViewer", "createToken", "deleteViewer", "revokeToken", "deleteToken")
@@ -190,3 +192,67 @@ def test_a_failed_activity_request_keeps_the_rows_and_the_session() -> None:
         """,
         extra=_loader("loadAdminAudit"),
     )
+
+
+def _form(epilogue: str) -> None:
+    """The viewer form's own functions, with every request body kept in SENT."""
+    _run(
+        "STATUS = 200;\nconst SENT = [];\nREQUEST = (url, init) => { SENT.push(JSON.parse(init.body)); };\n" + epilogue,
+        extra="\n".join(
+            _extract_const_arrow_function(HTML, name, asynchronous=False)
+            for name in ("startNewViewer", "editViewer", "cancelEdit")
+        ),
+    )
+
+
+def test_saving_a_viewer_with_no_chats_keeps_it_at_no_chats() -> None:
+    """An empty stored grant means no chats: Save must not turn it into every chat."""
+    _form(
+        """
+        editViewer({ id: 7, username: 'reader', allowed_chat_refs: [], allowed_accounts: null, is_active: 1, no_download: 0 });
+        const opened = adminViewerAllChats.value;
+        await saveViewer();
+        assert.deepEqual(SENT[0].allowed_chat_refs, [], 'an unchanged Save granted every chat');
+        assert.equal(opened, false, 'an empty grant opened as All chats');
+        assert.equal(adminViewerAllChats.value, true, 'the next new viewer starts with All chats');
+        """
+    )
+
+
+def test_all_chats_is_its_own_choice_in_the_viewer_form() -> None:
+    _form(
+        """
+        editViewer({ id: 7, username: 'reader', allowed_chat_refs: null, allowed_accounts: null, is_active: 1, no_download: 0 });
+        assert.equal(adminViewerAllChats.value, true);
+        await saveViewer();
+        assert.equal(SENT[0].allowed_chat_refs, null, 'an unrestricted viewer stays unrestricted');
+
+        // Unticked: the list says which chats, down to none.
+        editViewer({ id: 7, username: 'reader', allowed_chat_refs: ['a'], allowed_accounts: null, is_active: 1, no_download: 0 });
+        assert.equal(adminViewerAllChats.value, false);
+        await saveViewer();
+        assert.deepEqual(SENT[1].allowed_chat_refs, ['a']);
+
+        // Cancel leaves nothing of an edit behind for the next new viewer.
+        editViewer({ id: 7, username: 'reader', allowed_chat_refs: [], allowed_accounts: null, is_active: 1, no_download: 0 });
+        cancelEdit();
+        assert.equal(adminViewerAllChats.value, true);
+        startNewViewer();
+        await saveViewer();
+        assert.equal(SENT[2].allowed_chat_refs, null, 'a new viewer sees every chat, as before');
+
+        adminViewerForm.value.allowed_chat_refs = ['a'];
+        adminViewerAllChats.value = true;
+        await saveViewer();
+        assert.equal(SENT[3].allowed_chat_refs, null, 'the ticked box wins over the list under it');
+        """
+    )
+
+
+def test_the_viewer_form_says_what_no_chat_selected_means() -> None:
+    form = HTML[HTML.index('<form v-else class="admin-form" @submit.prevent="saveViewer">') :]
+    form = form[: form.index("</form>")]
+    assert "None selected: every chat." not in form, "the note says every chat, also once a chat is ticked"
+    assert 'type="checkbox" v-model="adminViewerAllChats"' in form
+    assert 'v-if="!adminViewerAllChats && !adminViewerForm.allowed_chat_refs.length"' in form
+    assert "t('No chats selected: this viewer will see no chats.')" in form

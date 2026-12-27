@@ -5,7 +5,7 @@ use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 use ta_db::{Database, begin_viewer_write};
 
-use crate::{Admin, Error, Result, Revocation, bad, grants, integer, now, timestamp};
+use crate::{Admin, Error, Result, Revocation, bad, grants, integer, now, timestamp, too_long};
 
 #[derive(sqlx::FromRow)]
 struct Token {
@@ -45,8 +45,12 @@ pub async fn list(admin: Admin) -> Result {
     Ok(Json(json!({"tokens":tokens})))
 }
 
-fn label(value: &Value) -> Option<&str> {
-    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+fn label(value: &Value) -> Result<Option<&str>> {
+    let label = value.as_str().map(str::trim).filter(|s| !s.is_empty());
+    if label.is_some_and(too_long) {
+        return Err(bad("Label must be at most 255 characters"));
+    }
+    Ok(label)
 }
 
 fn expiry(v: &Value) -> Result<Option<NaiveDateTime>> {
@@ -67,7 +71,7 @@ fn required_refs(v: &Value, msg: &str) -> Result<String> {
 
 pub async fn create(admin: Admin, body: Bytes) -> Result {
     let data = grants::payload(&body)?;
-    let label = label(&data["label"]);
+    let label = label(&data["label"])?;
     let no_download = grants::flag(&data["no_download"]);
     let expires_at = expiry(&data["expires_at"])?;
     // A link that has already expired could never sign in. 9.15.1 created it
@@ -129,7 +133,7 @@ const DELETE_SESSIONS: &str =
 pub async fn update(admin: Admin, Path(raw): Path<String>, body: Bytes) -> Result {
     let id = integer(&raw, "path", "token_id")?;
     let data = grants::payload(&body)?;
-    let new_label = data.get("label").map(label);
+    let new_label = data.get("label").map(label).transpose()?;
     let refs = data
         .get("allowed_chat_refs")
         .map(|v| required_refs(v, "allowed_chat_refs must be a non-empty list"))

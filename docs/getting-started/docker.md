@@ -213,10 +213,10 @@ To remove the archive data, configuration files and downloaded images as well:
 
 ```bash
 sudo rm -rf data
-rm -f .env telegram.env
+rm -f .env telegram.env viewer.env
 docker image rm drumsergio/telegram-archive:10.1.0 drumsergio/telegram-archive-viewer:10.1.0
 ```
 
-`sudo` is needed on Linux because `./data` is owned by UID 1000 (the Colima setup in step 3 does not need `sudo`). `.env` and `telegram.env` hold the viewer password and Telegram API settings, so remove them if you are retiring the host.
+`sudo` is needed on Linux because `./data` is owned by UID 1000 (the Colima setup in step 3 does not need `sudo`). `.env`, `telegram.env` and `viewer.env` hold the viewer password and Telegram API settings, so remove them if you are retiring the host.
 
 To move the archive to another machine instead, copy `./data/backups`, `./data/session`, `.env`, `telegram.env` if present, secret files, `docker-compose.yml` and any PostgreSQL dump as described in [Backing up the archive](../operations/backup-and-restore.md), and never run both machines at once.

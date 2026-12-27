@@ -143,6 +143,7 @@ def test_the_tablet_scrim_is_for_touch_only() -> None:
 
 
 LIGHTBOX_STUBS = r"""
+const lightboxFailed = ref('');
 const lightboxMedia = ref({ id: 1 });
 const isLightboxImage = () => true;
 const lightboxImage = ref(null);
@@ -203,7 +204,7 @@ assert.equal(lightboxZoom.value, 1, 'never below 100%');
 
 def test_the_template_keeps_tap_zones_off_a_zoomed_picture_and_the_mouse_drag_ours() -> None:
     html = _html()
-    image = _between(html, '<img v-if="lightboxMedia && isLightboxImage(lightboxMedia)"', ">")
+    image = _between(html, '<img v-if="lightboxMedia && isLightboxImage(lightboxMedia)', ">")
     assert 'draggable="false"' in image and "@dragstart.prevent" in image, "a native image drag cancels the pan"
     assert 'ref="lightboxImage"' in image, "without the ref the pan has no edges to stop at, so it never moves"
     zones = re.findall(r'<div v-if="[^"]*" class="lightbox-tap [\s\S]*?></div>', html)
@@ -252,6 +253,11 @@ const openForwardOrigin = () => {};
 const toggleMessageVersions = () => {};
 const openSenderInfo = () => {};
 const openMessageInfo = () => {};
+const showPinnedOnly = ref(false);
+const jumps = [];
+const startViewJump = () => jumps.push('jump');
+const closePinnedView = () => { showPinnedOnly.value = false; };
+const loadMessagesAroundDate = async (id, date) => { jumps.push([id, date, showPinnedOnly.value]); };
 const row = { isConnected: true, focus() {} };
 const otherRow = { isConnected: true, focus() {} };
 // An element with a tag, attributes and a parent; closest() matches a tag
@@ -879,3 +885,28 @@ def test_archive_history_surfaces_stay_in_the_message_renderer() -> None:
         "getMediaUrl(msg)",
     ):
         assert marker in html, marker
+
+
+def test_a_pinned_row_leads_to_its_message_in_the_chat() -> None:
+    _run_node(
+        _menu_program(r"""
+const action = () => messageMenuActions.value.find(a => a.id === 'showInChat');
+openMessageMenu(msgA, rightClick());
+assert.equal(action(), undefined, 'the timeline is already the chat');
+closeMessageMenu(false);
+now += 2000;
+showPinnedOnly.value = true;
+openMessageMenu(msgA, rightClick());
+assert.ok(action(), 'the pinned list has no way to the message in the chat');
+assert.equal(action().label, 'Show in chat');
+action().run();
+assert.equal(showPinnedOnly.value, false, 'the pinned list stayed open over the chat');
+assert.deepEqual(jumps, ['jump', [msgA.id, msgA.date, false]]);
+""")
+    )
+    html = _html()
+    row = _between(html, 'class="message-row flex items-end"', "<!-- The message body: the text, the link card")
+    buttons = re.findall(r"<button[^>]*showPinnedInChat\(msg\)[^>]*>", row)
+    assert buttons, "a pinned row shows no button to its message"
+    for button in buttons:
+        assert "showPinnedOnly" in button and ":aria-label=\"t('Show in chat')\"" in button, button

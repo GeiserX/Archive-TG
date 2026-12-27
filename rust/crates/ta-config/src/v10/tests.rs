@@ -1324,6 +1324,28 @@ fn viewer_ignores_empty_session_dir_and_warns_on_non_empty() {
 }
 
 #[test]
+fn a_missing_viewer_database_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let backups = dir.path().join("no-such-mount");
+    let picked = dir.path().join("picked.db");
+    for (key, value, file) in [
+        ("BACKUP_PATH", &backups, &backups.join("telegram_backup.db")),
+        ("DB_PATH", &picked, &picked),
+    ] {
+        let warnings = read(Role::Viewer, &[(key, value.to_str().unwrap())])
+            .report
+            .warnings;
+        let named = format!("The viewer looks for {}.", file.display());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("Viewer SQLite file not found.") && w.ends_with(&named)),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
 fn padded_db_type_is_rejected_without_trimming() {
     let loaded = read(Role::Backup, &[("DB_TYPE", " postgresql")]);
     assert!(
@@ -1698,4 +1720,33 @@ fn the_probe_reads_the_auth_switch_without_opening_credential_files() {
             .config()
             .is_none()
     );
+}
+
+#[test]
+fn viewer_checks_the_normalized_database_path_after_alias_translation() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("absent/..");
+    let file = nested.join("chosen.db");
+    let keys = [
+        ("DATABASE_PATH", file.to_str().unwrap()),
+        ("DATABASE_DIR", nested.to_str().unwrap()),
+        ("DB_PATH", file.to_str().unwrap()),
+        ("BACKUP_PATH", nested.to_str().unwrap()),
+    ];
+    for start in 0..keys.len() {
+        let loaded = read(Role::Viewer, &keys[start..]);
+        let path = &loaded.config().unwrap().database_path;
+        let warning = format!("The viewer looks for {}.", path.display());
+        assert!(loaded.report.warnings.iter().any(|w| w.ends_with(&warning)));
+        std::fs::write(path, []).unwrap();
+        let loaded = read(Role::Viewer, &keys[start..]);
+        assert!(
+            !loaded
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("Viewer SQLite file not found."))
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 }

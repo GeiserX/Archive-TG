@@ -2432,3 +2432,29 @@ assert.deepEqual([chatSearchHitsHasMore.value, chatSearchHitsLoading.value, mess
     chatSearchHitsSeq, messageSearchNavSeq, messageSearchCountSeq], {json.dumps(expected)})
 """
     )
+
+
+def test_a_search_hit_is_held_in_place_while_its_pictures_load() -> None:
+    """A picture that loads above the hit must not push it off the screen: the
+    jump holds its target, as a shared link does."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    _run_node(
+        """
+"use strict";
+const assert = require('node:assert/strict');
+const ref = value => ({ value });
+const searchQuery = ref('summit');
+const selectedChat = ref({ ref: 'r1' });
+const messageHighlight = ref(null);
+const startViewJump = () => ({ current: () => true });
+const asked = [];
+const openNotificationTarget = async (chat, id, options) => { asked.push([chat, id, options.hold]); return true; };
+"""
+        + _functions(html, (("openMessageSearchResult", True),))
+        + """
+(async () => {
+    await openMessageSearchResult({ chat: { ref: 'r1' }, id: 11 });
+    assert.deepEqual(asked, [['r1', 11, true]], 'the hit is not held');
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+    )

@@ -586,14 +586,18 @@ async fn invalid_claims_never_create_sessions() {
         json!({"nonce":"wrong"}),
         json!({"nonce":null}),
         json!({"exp":1}),
-        json!({"email_verified":false}),
-        json!({"email_verified":"false"}),
         json!({"email":"a\u{200b}b"}),
         json!({"email":"x".repeat(255)}),
+        json!({"email_verified":"false"}),
         json!({"bad_signature":true}),
     ] {
         failed(&finish(&a, &p, claims, false).await, "invalid_token");
     }
+    // The one refusal its owner can end: it gets a code of its own.
+    failed(
+        &finish(&a, &p, json!({"email_verified":false}), false).await,
+        "email_unverified",
+    );
     assert_eq!(count!(&db, "SELECT COUNT(*) FROM viewer_sessions"), 0);
     assert_eq!(count!(&db, "SELECT COUNT(*) FROM viewer_accounts"), 0);
     assert_eq!(

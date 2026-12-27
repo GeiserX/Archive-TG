@@ -865,3 +865,20 @@ def test_the_field_watcher_is_wired_to_the_drop() -> None:
     """The behaviour above only reaches the user if the field actually drives it."""
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert "watch(() => searchQuery.value.trim(), dropHitHighlight)" in html
+
+
+def test_a_search_inside_the_archived_chats_is_headed_as_a_search() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    end = html.index("t('Archived Chats') : t('Back')")
+    heading = html[html.rindex("{{", 0, end) + 2 : html.index("}}", end)]
+    _run_node(
+        f"""
+const assert = require('node:assert/strict');
+const t = (key) => key;
+const heading = (searchActive, filter) => {{ const currentNav = {{ filter }}; return ({heading}); }};
+assert.equal(heading(true, 'archived'), 'Search results', 'every chat is searched, not the archived ones');
+assert.equal(heading(true, {{ folderId: 1 }}), 'Search results');
+assert.equal(heading(false, 'archived'), 'Archived Chats');
+assert.equal(heading(false, {{ folderId: 1 }}), 'Back');
+"""
+    )

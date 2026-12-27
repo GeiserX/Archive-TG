@@ -592,7 +592,7 @@ Most of them find the database through the same variables as the application. `m
 | `migrate_media_paths.py` | Renames old media folders of groups and channels to their marked ids and updates the database paths. | `--dry-run`, `--media-path PATH` (default `$MEDIA_PATH` or `/data/backups/media`), `--db-url URL` |
 | `healthcheck_backup.py`, `healthcheck_viewer.py` | The container health checks described above. | none |
 | `fix_reactions_sequence.sql`, `migrate_to_marked_ids.sql`, `migrate_to_marked_ids_sqlite.sql` | SQL helpers. Run them with `sqlite3` or `psql` outside the image. | none |
-| `generate_dummy_db.py` | A development tool that builds a demo archive. | `--data-dir`, `--force` |
+| `generate_dummy_db.py` | A development tool that builds a demo archive. The 10.0 backup image includes this tool as `generate-dummy-db` (see the [README demo](https://github.com/GeiserX/Archive-TG/blob/main/README.md#quick-start)). | `--data-dir`, `--force` |
 | `fix_media_sizes.py` | Broken. It fails with `ImportError`. | none |
 
 [Import and maintenance tasks](../operations/maintenance.md) explains when and how to run the maintenance scripts.

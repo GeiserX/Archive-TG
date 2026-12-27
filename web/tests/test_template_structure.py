@@ -307,3 +307,58 @@ def test_the_video_bubble_is_named_play_video():
             f"const msg = {{ is_deleted: {json.dumps(deleted)}, media: {{ type: 'video' }} }};\n"
             f"require('node:assert/strict').equal(({expression}), {json.dumps(name)});\n"
         )
+
+
+class _LandmarkAuditor(HTMLParser):
+    """The ``<main>`` landmarks and the screens of ``#app``."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.mains = []
+        self.separators = []
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "main":
+            self.mains.append(next((k for k in ("v-if", "v-else-if", "v-else") if k in attributes), None))
+        if attributes.get("role") == "separator" and "tabindex" in attributes:
+            self.separators.append(attributes)
+
+
+def _landmarks() -> _LandmarkAuditor:
+    auditor = _LandmarkAuditor()
+    auditor.feed(TEMPLATE.read_text(encoding="utf-8"))
+    return auditor
+
+
+def test_the_sign_in_page_and_the_archive_each_have_one_main_landmark():
+    # Two branches of one v-if chain: never both in the page.
+    assert _landmarks().mains == ["v-else-if", "v-else"]
+    html = TEMPLATE.read_text(encoding="utf-8")
+    assert re.search(r'<main v-else-if="!isAuthenticated"', html)
+    assert re.search(r"<!-- Main App -->\s*<main v-else ", html)
+
+
+def test_the_resize_handles_say_their_width():
+    handles = _landmarks().separators
+    assert len(handles) == 2
+    for handle, (width, pane) in zip(handles, (("chatListWidth", "chatList"), ("infoPanelWidth", "info")), strict=True):
+        assert handle.get(":aria-valuenow") == width, "a focusable separator has no value"
+        assert handle.get(":aria-valuemin") == f"PANE_LIMITS.{pane}.min"
+        assert handle.get(":aria-valuemax") == f"PANE_LIMITS.{pane}.max"
+    html = TEMPLATE.read_text(encoding="utf-8")
+    assert "                    PANE_LIMITS,\n" in html[html.rindex("                return {") :]
+
+
+def test_the_main_menu_opens_from_the_start_of_the_sidebar_on_a_wide_screen():
+    """Anchored to its button, the 320px menu ran past the window's edge."""
+    html = TEMPLATE.read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", html[: html.index('<div id="app"')], flags=re.S)
+    wide = "".join(block for block in re.findall(r"@media \(min-width: 768px\) \{(.*?)\n        \}", css, flags=re.S))
+    rule = re.search(r"html \.popover-sheet\.main-menu \{([^}]*)\}", wide)
+    assert rule, "no wide-screen rule places the menu"
+    # Logical sides, so Arabic opens from the right edge.
+    assert "inset-inline-start: 0;" in rule[1] and "inset-inline-end: auto;" in rule[1]
+    assert re.search(r"\.sidebar-bar \{[^}]*position: relative;", wide)
+    # The bar is the nearest positioned box: the button's own wrapper has no position.
+    assert re.search(r'<div class="shrink-0">\s*<button ref="mainMenuButton"', html)

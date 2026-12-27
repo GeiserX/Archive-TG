@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from page import CRATES, INDEX_HTML, NODE
+from page import CRATES, INDEX_HTML, NODE, STATIC
 from test_frontend_audit_fixes import _search_predicates, _window_cursors, with_i18n_stubs
 
 
@@ -5150,8 +5150,12 @@ def test_disk_use_has_one_home():
     assert html.count("{{ t('Total on disk') }}") == 1
     assert "formatBytesTitle(Math.round(statsData.total_size_mb" not in html
     assert "formatBytesTitle(statusDiskTotal)" not in html
-    # The chat's figure sums every media row, downloaded or not: never "on disk".
-    assert ":title=\"t('Every media file in this chat, downloaded or not')\"" in html
+    key = "Downloaded media files in this chat"
+    assert f":title=\"t('{key}')\"" in html
+    locales = [
+        json.loads((STATIC / "i18n" / f"{lang}.json").read_text()) for lang in ("en", "es", "ar", "zh-hans", "zh-hant")
+    ]
+    assert all(locale.keys() == locales[0].keys() and locale[key] for locale in locales)
     assert "{{ t('Media size') }}" in html
 
 

@@ -127,3 +127,38 @@ def test_the_expiry_messages_are_in_every_dictionary() -> None:
     for code in ("en", "es", "ar", "zh-hans", "zh-hant"):
         entries = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
         assert PAST in entries and PARTIAL in entries, code
+
+
+def test_the_copy_box_goes_with_its_token() -> None:
+    """After the new token is revoked or deleted, its link opens nothing."""
+    for name in ("revokeToken", "deleteToken"):
+        body = "\n;".join(
+            _extract_const_arrow_function(HTML, function, asynchronous=True) for function in ("createToken", name)
+        )
+        state = ""
+        if "const dropNewToken = " in HTML:
+            state = "let adminNewTokenId = null;\n" + _extract_const_arrow_function(
+                HTML, "dropNewToken", asynchronous=False
+            )
+        _run_node(
+            PRELUDE.replace("const fetch = ", "const refuse = ")
+            + state
+            + "\n;const askConfirm = async () => true;\nlet ok = true;\n"
+            + "const localDateTimeNow = () => '';\n"
+            + "const fetch = async () => ({ ok, status: ok ? 200 : 500, json: async () => ({ id: 7, token: 'made-up' }) });\n"
+            + body
+            + f"""
+;(async () => {{
+    await createToken();
+    assert.equal(adminNewToken.value, 'made-up');
+    await {name}({{ id: 6 }});
+    assert.equal(adminNewToken.value, 'made-up', 'another token took the box away');
+    ok = false;
+    await {name}({{ id: 7 }});
+    assert.equal(adminNewToken.value, 'made-up', 'the server refused, so the link still works');
+    ok = true;
+    await {name}({{ id: 7 }});
+    assert.equal(adminNewToken.value, '', 'the box still offers a link that opens nothing');
+}})().catch((e) => {{ process.stderr.write(String(e && e.stack || e)); process.exit(1); }});
+"""
+        )

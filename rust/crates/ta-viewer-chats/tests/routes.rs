@@ -27,7 +27,7 @@ const FIXTURE: &str = r#"
     INSERT INTO message_versions (account_id,chat_id,message_id,date,change_hash)
     VALUES (1,7,1,'2024-01-02','before'),(2,7,1,'2024-01-01 00:00:00','v1'),(2,7,1,'2024-01-01 00:00:00','v2');
     INSERT INTO media (account_id,id,message_id,chat_id,type,file_size,downloaded)
-    VALUES (1,'image',1,7,'photo',1048576,1),(1,'file',2,7,'file',NULL,0);
+    VALUES (1,'image',1,7,'photo',1048576,1),(1,'file',2,7,'file',2048,0);
     INSERT INTO avatar_history (account_id,chat_id,photo_id,seen_at)
     VALUES (2,7,9,'2024-01-01 00:00:00'),(2,7,NULL,'2024-01-01 00:00:00');
     INSERT INTO forum_topics (account_id,id,chat_id,title,is_pinned)
@@ -180,10 +180,11 @@ async fn check_routes(db: Database) {
         topics["topics"][1]["last_message_date"],
         "2024-01-03T12:00:00.012000"
     );
+    // Only the downloaded file counts, in number and in size.
     assert_eq!(
         get(&all, "/api/chats/sample-room/stats").await,
         json!({
-        "chat_id":7,"messages":2,"media_files":2,"total_size_bytes":1048576,"total_size_mb":1.0,
+        "chat_id":7,"messages":2,"media_files":1,"total_size_bytes":1048576,"total_size_mb":1.0,
         "first_message_date":"2024-01-02T12:00:00","last_message_date":"2024-01-03T12:00:00.012000",
         "edited_messages":1,"deleted_messages":1})
     );

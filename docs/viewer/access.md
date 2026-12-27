@@ -118,7 +118,7 @@ The master login manages accounts in the viewer itself. Open the main menu, **Ad
 |-------|---------|
 | Username | At least 3 characters. It cannot match the master username, in any letter case. |
 | Password | At least 8 characters. When editing, leave it empty to keep the current one. |
-| Allowed chats | The chats this user may open, as a list with a filter field on top and a count of the chats you ticked. |
+| Allowed chats | **All chats**, or only the chats you tick, with a filter field on top and a count of the chats you ticked. Unticking **All chats** with no chats ticked grants no chats. |
 | Allowed accounts | **All accounts**, or only the Telegram accounts you tick. Ticking none means the user sees no chats. |
 | Active | Switch it off to block the account without deleting it. A switched-off account cannot sign in: password sign-in shows "Invalid username or password" (HTTP 401 `Invalid credentials`), the same as a wrong password, so the message does not reveal that the account exists. A proxy identity whose viewer account is switched off receives HTTP 403 `Account disabled`. |
 | Allow downloads | Switch it off to make this a [no-download login](#no-download-logins). |
@@ -126,9 +126,6 @@ The master login manages accounts in the viewer itself. Open the main menu, **Ad
 ![Admin settings with the viewer accounts](../images/screenshots/admin-settings.png)
 
 Saving a change to a viewer account, or deleting it, ends all of its sessions, closes its live connections and deletes its push subscriptions. The user has to log in again. A second viewer on the same database refuses those sessions at their next request. See [A second viewer](#a-second-viewer).
-
-!!! warning "No chats ticked means all chats"
-    The form sends an empty **Allowed chats** list as "all chats", and says so under the list. Viewer accounts created through proxy identity start with no chats at all. If you edit one of them and tick nothing, you widen it to every chat. Always tick the chats you mean to grant.
 
 ## Share links
 
@@ -147,13 +144,13 @@ Press **Create**. The viewer shows a 64-character hex token and a ready link, ea
 https://archive.example.com/#token=<token>
 ```
 
-When the link opens, the page signs in with the token and removes it from the address bar. Browsers never send the part after `#` to the server, so the token stays out of access logs.
+When the link opens, the page signs in with the token and removes it from the address bar. When you are already signed in, the token is removed and your session stays. Browsers never send the part after `#` to the server, so the token stays out of access logs.
 
 You can also paste the token into the **Share Token** mode of the login page. A hand-made `?token=` link works too, but it reaches server access logs.
 
 The session is named `token:<label>`, and it sees only the chats of the token. A token with no label is named `token:token:<id>`, where `<id>` is its number in the token list. Tokens have no account grant; the chat list is the whole scope.
 
-Each token in the list shows a line such as `2 chats · used 5 times · last used yesterday · expires Oct 12`, and "Revoked" or "Expired" when it no longer opens. A revoked token stays in the list, dimmed.
+Each token in the list shows a line such as `2 chats · used 5 times · last used yesterday · expires October 12, 2026 at 14:30`, and "Revoked" or "Expired" when it no longer opens. A revoked token stays in the list, dimmed.
 
 ![A share-link session: one chat, placeholders where downloads are off, and the menu naming the session "Shared link"](../images/screenshots/share-view.png)
 
@@ -212,7 +209,7 @@ Three rules apply to every request, in this order:
 
 If you write a bare positive chat id in `DISPLAY_CHAT_IDS` without any other form of the same number (neither its negative id nor its `-100` prefixed id) in the list, and the bare id is absent from the archive while exactly one other form (either its negative group id or its `-100` channel id) is archived, the viewer corrects it at start; if both other forms are archived, it keeps the id as written. The viewer drops live updates for chats outside the list.
 
-A grant that is not set means no restriction. A grant set to an empty list denies everything. See [No chats ticked means all chats](#viewer-accounts) for how the **Admin settings** form saves an empty **Allowed chats** list. A chat you may not see answers the same 404 `Chat not found` as a chat that does not exist, so a restricted user cannot probe for chats.
+A grant that is not set means no restriction. A grant set to an empty list denies everything. See [Viewer accounts](#viewer-accounts) for how the **All chats** box in **Admin settings** works. A chat you may not see answers the same 404 `Chat not found` as a chat that does not exist, so a restricted user cannot probe for chats.
 
 A restricted user never learns about accounts outside its grant. The account list and the account tags on messages hide them, and the statistics are recomputed from that user's own chats.
 
@@ -236,7 +233,7 @@ With `AUTH_PROXY_HEADER` set, the viewer takes the username from that request he
 | `AUTH_PROXY_ADMIN_USERS` | unset | Comma-separated usernames that get the master role. Exact match. |
 | `AUTH_PROXY_DEFAULT_ACCESS` | `none` | `all` gives new proxy users every chat. Any other value gives them no chats until the master login grants some. |
 
-On first visit, the viewer creates a viewer account for each proxy user who is not an admin. That account lives in the database, so these requests get HTTP 503 if the database is unreachable. The master login edits its grants in **Viewers**, the same as any other account. Read the warning in [Viewer accounts](#viewer-accounts) first. A disabled account gets HTTP 403.
+On first visit, the viewer creates a viewer account for each proxy user who is not an admin. That account lives in the database, so these requests get HTTP 503 if the database is unreachable. The master login edits its grants in **Viewers**, the same as any other account. A disabled account gets HTTP 403.
 
 A request without the header falls back to the session cookie, so password logins keep working next to the proxy when the master login is also set.
 
@@ -264,7 +261,7 @@ The `X-Viewer-Only: true` rule applies here too: a single sign-on that would giv
 
 **Sign out** ends the viewer session as before. When the provider's discovery document has an `end_session_endpoint`, the browser then goes there to end the provider's session too, with `client_id` and a `post_logout_redirect_uri` of the viewer's root (`OIDC_REDIRECT_URI` without `/api/oidc/callback`, for example `https://viewer.example/`). Register that address as a post-logout redirect URI at the provider, or the provider shows its own error page after sign-out. Without an `end_session_endpoint` the provider's session stays open, and on a shared browser the next **Sign in with single sign-on** signs the same person straight back in.
 
-With the `email` claim, an address is refused only when the provider sends `email_verified` as false. A token with no `email_verified` claim is accepted, because some providers, Cloudflare Access among them, never send it. Authentik's default email scope sends `email_verified: false`, so add Authentik's documented custom scope mapping that sets it true, or every login is refused.
+With the `email` claim, an address is refused only when the provider sends `email_verified` as false. The refused person sees "Your email address is not verified at the sign-in provider. Verify it there, then try again." A token with no `email_verified` claim is accepted, because some providers, Cloudflare Access among them, never send it. Authentik's default email scope sends `email_verified: false`, so add Authentik's documented custom scope mapping that sets it true, or every login is refused.
 
 !!! danger "Pick a claim users cannot edit"
     `OIDC_ADMIN_USERS` and `OIDC_USER_MAP` are matched against whatever claim `OIDC_USERNAME_CLAIM` names, and the viewer trusts that value as the provider sends it. Choose a claim the provider keeps unique and that users and tenant admins cannot change. On Microsoft Entra ID set `OIDC_USERNAME_CLAIM=oid` (or `sub`): Entra's `email`, `preferred_username` and `upn` can be changed, and Entra sends no `email_verified`.
