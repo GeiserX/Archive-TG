@@ -15091,6 +15091,11 @@
                     }
                 }
 
+                // A socket that closed has missed frames. `resubscribedRef` is the
+                // chat that the next socket subscribes again, until the server
+                // acknowledges it: from then on no pin change can be missed.
+                let liveFramesMissed = false
+                let resubscribedRef = null
                 const initWebSocket = () => {
                     stopWebSocket()
                     // The server refuses /ws/updates before sign-in, so the
@@ -15108,6 +15113,8 @@
                         socket.onopen = () => {
                             opened = true
                             console.log('[WS] Connected to real-time updates')
+                            resubscribedRef = liveFramesMissed ? selectedChat.value?.ref ?? null : null
+                            liveFramesMissed = false
                             // Subscribe to current chat if selected
                             if (selectedChat.value) {
                                 socket.send(JSON.stringify({
@@ -15128,6 +15135,7 @@
 
                         socket.onclose = async () => {
                             if (ws !== socket) return
+                            liveFramesMissed = true
                             if (!opened && !(await sessionStillLive())) return
                             if (ws !== socket || !isAuthenticated.value) return
                             console.log('[WS] Connection closed, reconnecting in 5s...')
@@ -15312,6 +15320,10 @@
                             if (data.chat_ref != null && selectedChat.value?.ref !== data.chat_ref) {
                                 break
                             }
+                            // The pinned list holds its own copy of the row, and an answer
+                            // to a pins request under way may still hold it too.
+                            pinDeletions.set(data.message_id, data)
+                            applyPinDeletion(data)
                             if (data.deletion_mode === 'soft') {
                                 const deleteMsg = messages.value.find(m => m.id === data.message_id)
                                 if (deleteMsg) {
@@ -15338,6 +15350,10 @@
                             // Keep the event, drop the chat id: it is PII, and the console
                             // buffer leaves the device in screenshots and bug reports.
                             console.log('[WS] Subscribed to a chat')
+                            if (resubscribedRef === data.chat_ref) {
+                                resubscribedRef = null
+                                if (selectedChat.value?.ref === data.chat_ref) loadPinnedMessages(data.chat_ref, true)
+                            }
                             break
                         case 'subscribe_denied':
                             console.warn('[WS] Subscription denied for a chat')
@@ -17726,15 +17742,34 @@
                 // reopens before its next request starts.
                 let statsRequestSeq = 0
                 let pinsRequestSeq = 0
+                // The deletions since the latest pins request began, by message id.
+                const pinDeletions = new Map()
+                const applyPinDeletion = (data) => {
+                    const at = pinnedMessages.value.findIndex(m => m.id === data.message_id)
+                    if (at === -1) return
+                    if (data.deletion_mode === 'soft') {
+                        // The server lists a soft-deleted pin too, so it stays.
+                        Object.assign(pinnedMessages.value[at], { is_deleted: 1, deleted_at: data.deleted_at })
+                        return
+                    }
+                    pinnedMessages.value.splice(at, 1)
+                    // The banner stays on the pin it shows, unless that one is gone.
+                    if (at < currentPinnedIndex.value) currentPinnedIndex.value--
+                    currentPinnedIndex.value = Math.max(0, Math.min(currentPinnedIndex.value, pinnedMessages.value.length - 1))
+                }
                 watch(() => selectedChat.value?.ref, () => {
                     statsRequestSeq++
                     pinsRequestSeq++
                 }, { flush: 'sync' })
 
-                // Load all pinned messages for a chat
-                const loadPinnedMessages = async (chatRef) => {
+                // Load all pinned messages for a chat. An open topic shows no pins:
+                // these are the chat's. `keepOnFailure` is for the refresh after a
+                // reconnect, when a server that has just started often fails once.
+                const loadPinnedMessages = async (chatRef, keepOnFailure = false) => {
+                    if (selectedPaneTopic.value) return
                     const request = ++pinsRequestSeq
-                    const current = () => request === pinsRequestSeq && selectedChat.value?.ref === chatRef
+                    pinDeletions.clear()
+                    const current = () => request === pinsRequestSeq && selectedChat.value?.ref === chatRef && !selectedPaneTopic.value
                     try {
                         const res = await fetch(`/api/chats/${encodeURIComponent(chatRef)}/pinned`, {
                             credentials: 'include'
@@ -17748,18 +17783,19 @@
                             if (!current()) return
                             pinnedMessages.value = Array.isArray(data) ? data : []
                             currentPinnedIndex.value = 0  // Start with newest
+                            pinDeletions.forEach(applyPinDeletion)
                         } else {
-                            if (!current()) return
+                            if (!current() || keepOnFailure) return
                             pinnedMessages.value = []
                         }
                     } catch (e) {
                         console.error('Failed to load pinned messages:', e)
-                        if (!current()) return
+                        if (!current() || keepOnFailure) return
                         pinnedMessages.value = []
                     }
                 }
 
-                // Handle click on pinned message content: scroll to message and cycle to next
+                // Handle click on pinned message content: open the message and cycle to next
                 const handlePinnedClick = () => {
                     if (!pinnedMessage.value) return
 
@@ -17769,8 +17805,9 @@
                         return
                     }
 
-                    // Scroll to the current pinned message
-                    scrollToMessage(pinnedMessage.value.id)
+                    // Open the current pinned message, loaded or not. Not awaited:
+                    // a second quick click asks for the next pin, and the later wins.
+                    jumpToReply(pinnedMessage.value.id)
 
                     // Cycle to next pinned message (wrap around)
                     if (pinnedMessages.value.length > 1) {
