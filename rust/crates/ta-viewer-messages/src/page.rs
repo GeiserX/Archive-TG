@@ -1071,7 +1071,7 @@ SELECT account_id,chat_id,id,date,'h' || chat_id || '-' || id,'old',date FROM me
             assert!(
                 reads.len() > 1
                     && reads.iter().all(|line| line
-                        .contains("INDEX idx_messages_chat_date_desc (chat_id=? AND date")
+                        .contains("INDEX idx_messages_account_chat_date_desc (account_id=? AND chat_id=? AND date")
                         || line.ends_with("(account_id=? AND chat_id=? AND id=?)")),
                 "{plan:?}"
             );
@@ -1155,6 +1155,114 @@ SELECT account_id,chat_id,id,date,'h' || chat_id || '-' || id,'old',date FROM me
         for kind in METADATA_ONLY_MEDIA_TYPES {
             assert!(!clause.contains(kind));
         }
+    }
+
+    // #1075: when another account holds thousands of newer messages in the
+    // same chat, SQLite must seek directly into this account's messages via
+    // idx_messages_account_chat_date_desc rather than walking the other account.
+    #[tokio::test]
+    async fn sqlite_page_skips_newer_messages_of_another_account() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let db = tied().await;
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        let steps = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut one = pool.acquire().await.unwrap();
+        sqlx::raw_sql(
+            "DELETE FROM message_versions; DELETE FROM messages;
+             INSERT OR IGNORE INTO accounts(id,label) VALUES (2,'second');
+             INSERT OR IGNORE INTO chats(account_id,id,ref,type,title,last_synced_message_id)
+                 VALUES (2,10,'b10','group','Shared',0);
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<199)
+             INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned)
+             SELECT 1,10,i+1,datetime('2025-01-01',(i*10) || ' seconds'),0,0 FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<4999)
+             INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned)
+             SELECT 2,10,i+1,datetime('2025-01-02',(i*10) || ' seconds'),0,0 FROM n;",
+        )
+        .execute(&mut *one)
+        .await
+        .unwrap();
+        let counter = steps.clone();
+        one.lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        drop(one);
+
+        let after_a = NaiveDateTime::parse_from_str("2025-01-01 00:33:10", "%F %T").unwrap();
+        let measure = |cursor: Option<(NaiveDateTime, Option<i64>)>, forward: bool| {
+            let db = db.clone();
+            let steps = steps.clone();
+            async move {
+                let mut plan_args = Args::default();
+                let plan_pred = format!(
+                    "m.account_id={} AND m.chat_id={}",
+                    plan_args.id(1),
+                    plan_args.id(10)
+                );
+                let plan_clause = sqlite_page(&mut plan_args, &plan_pred, 50, 0, cursor, forward);
+                let plan_sql = format!(
+                    "EXPLAIN QUERY PLAN SELECT m.id FROM messages m WHERE {plan_pred}{plan_clause}"
+                );
+                let plan: Vec<String> = plan_args
+                    .rows(&db, plan_sql)
+                    .await
+                    .ok()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|row| row["detail"].as_str().map(str::to_owned))
+                    .collect();
+                let mut args = Args::default();
+                let predicate =
+                    format!("m.account_id={} AND m.chat_id={}", args.id(1), args.id(10));
+                let clause = sqlite_page(&mut args, &predicate, 50, 0, cursor, forward);
+                let sql = format!("SELECT m.id FROM messages m WHERE {predicate}{clause}");
+                steps.store(0, Ordering::Relaxed);
+                let rows = args.rows(&db, sql).await.ok().unwrap();
+                (rows.len(), steps.load(Ordering::Relaxed), plan)
+            }
+        };
+
+        let (newest_len, newest_with_idx, newest_plan) = measure(None, false).await;
+        assert_eq!(newest_len, 50);
+        assert!(
+            newest_plan
+                .iter()
+                .any(|l| l.contains("INDEX idx_messages_account_chat_date_desc")),
+            "{newest_plan:?}"
+        );
+        let (after_len, after_with_idx, after_plan) = measure(Some((after_a, None)), true).await;
+        assert_eq!(after_len, 0);
+        assert!(
+            after_plan
+                .iter()
+                .any(|l| l.contains("INDEX idx_messages_account_chat_date_desc")),
+            "{after_plan:?}"
+        );
+        assert!(newest_with_idx < 10_000, "newest_with_idx={newest_with_idx}");
+        assert!(after_with_idx < 2_000, "after_with_idx={after_with_idx}");
+
+        // Positive control: without the composite index, SQLite walks Account 2's 5,000 newer rows.
+        sqlx::query("DROP INDEX idx_messages_account_chat_date_desc")
+            .execute(pool)
+            .await
+            .unwrap();
+        let (_, newest_without_idx, _) = measure(None, false).await;
+        let (_, after_without_idx, _) = measure(Some((after_a, None)), true).await;
+        assert!(
+            newest_without_idx > newest_with_idx * 3,
+            "expected big step drop: with={newest_with_idx}, without={newest_without_idx}"
+        );
+        assert!(
+            after_without_idx > after_with_idx * 5,
+            "expected big step drop: with={after_with_idx}, without={after_without_idx}"
+        );
     }
 
     #[test]

@@ -609,6 +609,34 @@ impl Session<'_> {
                     self.fill_folder_refs(true).await?;
                 }
             }
+            // Add the per-account message date index on SQLite archives
+            // already stamped at HEAD so multi-account chat paging does not
+            // walk another account's newer messages (#1075). Read-only
+            // archives keep working without it.
+            if let Self::Sqlite(c) = self
+                && before.has_table("messages")
+                && before.has_column("messages", "account_id")
+                && before.has_column("messages", "chat_id")
+                && before.has_column("messages", "date")
+            {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name='idx_messages_account_chat_date_desc' COLLATE NOCASE)",
+                )
+                .fetch_one(&mut **c)
+                .await?;
+                if !exists {
+                    match sqlx::raw_sql(
+                        "CREATE INDEX IF NOT EXISTS idx_messages_account_chat_date_desc ON messages (account_id, chat_id, date DESC)",
+                    )
+                    .execute(&mut **c)
+                    .await
+                    {
+                        Ok(_) => {}
+                        Err(error) if read_only(&error) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
             // At the head only the optional indexes can be missing, so a
             // read-only archive keeps working without them, as on 9.x.
             return if sqlite {
@@ -1307,5 +1335,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn sqlite_head_migrate_adds_account_chat_date_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = crate::sqlite_url(&dir.path().join("archive.db")).unwrap();
+        let db = crate::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        sqlx::query("DROP INDEX idx_messages_account_chat_date_desc")
+            .execute(pool)
+            .await
+            .unwrap();
+        async fn present(pool: &sqlx::SqlitePool) -> bool {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name='idx_messages_account_chat_date_desc')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+        assert!(!present(pool).await);
+        db.migrate().await.unwrap();
+        assert!(present(pool).await);
     }
 }

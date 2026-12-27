@@ -40,6 +40,8 @@ CREATE INDEX IF NOT EXISTS idx_forum_topics_chat ON forum_topics (chat_id);
 
 CREATE INDEX IF NOT EXISTS idx_messages_account_msgid ON messages (account_id, id);
 
+CREATE INDEX IF NOT EXISTS idx_messages_account_chat_date_desc ON messages (account_id, chat_id, date DESC);
+
 CREATE INDEX IF NOT EXISTS idx_messages_chat_date_desc ON messages (chat_id, date DESC);
 
 CREATE INDEX IF NOT EXISTS idx_messages_chat_id_id ON messages (chat_id, id);
