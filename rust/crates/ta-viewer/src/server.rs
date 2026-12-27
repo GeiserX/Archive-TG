@@ -180,15 +180,7 @@ async fn start() -> Result<(TcpListener, axum::Router, Stopping), String> {
         })
         .await?
     {
-        match matched {
-            Some(true) => (),
-            Some(false) => ta_db::viewer_log::warn(
-                "Viewer and backup database locations or revisions differ. Check DATABASE_URL, DB_TYPE and the archive mount.",
-            ),
-            None => ta_db::viewer_log::warn(
-                "The backup database location could not be verified. Check the viewer and backup select the same archive.",
-            ),
-        }
+        log_backup_database_match(matched);
     }
     // Resolve router settings and bind before consuming the clean-stop record.
     // Nothing is served until the check has committed.
@@ -259,6 +251,18 @@ async fn start() -> Result<(TcpListener, axum::Router, Stopping), String> {
             .merge(transcript_callback.layer(axum::Extension(changes))),
     );
     Ok((listener, app, Stopping { db, delivery }))
+}
+
+fn log_backup_database_match(matched: Option<bool>) {
+    match matched {
+        Some(true) => (),
+        Some(false) => ta_db::viewer_log::warn(
+            "Viewer and backup database locations or revisions differ. Check DATABASE_URL, DB_TYPE and the archive mount.",
+        ),
+        None => ta_db::viewer_log::warn(
+            "The backup database location could not be verified. Check the viewer and backup select the same archive. This is normal until the first 10.0 backup or migrate has run.",
+        ),
+    }
 }
 
 async fn start_statistics(
@@ -417,5 +421,36 @@ mod tests {
         .await
         .expect("daily statistics did not commit at the configured hour");
         busy.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backup_database_match_explains_unverified_is_normal_before_first_v10_run() {
+        let lines = ta_db::viewer_log::capture(|| async {
+            log_backup_database_match(Some(true));
+        })
+        .await;
+        assert!(lines.is_empty(), "expected no warning on match: {lines:?}");
+
+        let lines = ta_db::viewer_log::capture(|| async {
+            log_backup_database_match(None);
+        })
+        .await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("The backup database location could not be verified.")
+                && lines[0]
+                    .contains("This is normal until the first 10.0 backup or migrate has run."),
+            "{lines:?}"
+        );
+
+        let lines = ta_db::viewer_log::capture(|| async {
+            log_backup_database_match(Some(false));
+        })
+        .await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("Viewer and backup database locations or revisions differ."),
+            "{lines:?}"
+        );
     }
 }
