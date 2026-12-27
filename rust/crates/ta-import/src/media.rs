@@ -2,6 +2,7 @@
 //! account and chat, and never infer either from an export path or media id.
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Component, Path, PathBuf};
 
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
@@ -479,6 +480,46 @@ fn interrupted_copy(input: &mut File, root: &Path, row: &Media) -> bool {
         && verify_media(input.take(meta.len()), existing, meta.len()).is_ok()
 }
 
+
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Signal any in-progress media copy in this process to stop promptly so its
+/// staging `.part` file is closed and unlinked by `NamedTempFile::drop`.
+pub fn request_stop() {
+    STOPPING.store(true, Ordering::Relaxed);
+}
+
+fn copy_interruptible(
+    input: &mut impl Read,
+    output: &mut impl io::Write,
+    stop: &AtomicBool,
+) -> io::Result<u64> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "import interrupted",
+            ));
+        }
+        let n = match input.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if stop.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "import interrupted",
+            ));
+        }
+        output.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
 const STAGING_PREFIX: &str = ".ta-import-v1-";
 const RANDOM_BYTES: usize = 20;
 
@@ -540,7 +581,7 @@ fn copy_media(input: &mut File, root: &Path, dir: &Path, row: &Media) -> io::Res
         .tempfile_in(root)?;
     // Where locking is unavailable, collection also refuses to unlink.
     let _ = tmp.as_file().try_lock();
-    if io::copy(input, &mut tmp)? != row.file_size {
+    if copy_interruptible(input, &mut tmp, &STOPPING)? != row.file_size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     tmp.as_file().sync_all()?;
@@ -681,6 +722,67 @@ fn header_size(file: &File) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
     use crate::MemoryStore;
+
+    #[test]
+    fn interrupted_copy_removes_only_its_own_part_file_and_preserves_locked_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let chat_dir = root.join("4");
+        fs::create_dir_all(&chat_dir).unwrap();
+
+        // Another import's locked .part file must remain untouched.
+        let other = root.join(format!("{STAGING_PREFIX}12345678901234567890.part"));
+        let peer_file = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&other)
+            .unwrap();
+        peer_file.try_lock().unwrap();
+
+        // Source file larger than one 64 KiB chunk.
+        let src_path = root.join("source.bin");
+        let payload = vec![0xABu8; 128 * 1024];
+        fs::write(&src_path, &payload).unwrap();
+        let mut input = File::open(&src_path).unwrap();
+
+        let row = Media {
+            id: "1".into(),
+            message_id: 1,
+            kind: "document".into(),
+            file_name: "item.bin".into(),
+            file_path: "4/item.bin".into(),
+            file_size: payload.len() as u64,
+            mime_type: None,
+            width: None,
+            height: None,
+            duration: None,
+            downloaded: true,
+            download_date: None,
+            content_hash: None,
+        };
+
+        STOPPING.store(true, Ordering::Relaxed);
+        let err = copy_media(&mut input, root, &chat_dir, &row).unwrap_err();
+        STOPPING.store(false, Ordering::Relaxed);
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+
+        // Only the peer's locked .part file remains; this process's .part was unlinked.
+        let parts: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(parts, vec![other.clone()]);
+        assert!(!chat_dir.join("item.bin").exists());
+
+        // A second copy completes cleanly and still leaves the peer's locked .part file.
+        assert!(copy_media(&mut input, root, &chat_dir, &row).unwrap().is_some());
+        assert_eq!(fs::read(chat_dir.join("item.bin")).unwrap(), payload);
+        assert!(other.exists());
+        drop(peer_file);
+    }
 
     #[test]
     fn a_new_link_over_a_row_removed_since_it_was_read_is_undone() {

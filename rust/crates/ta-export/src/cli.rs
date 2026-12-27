@@ -15,6 +15,7 @@ use std::{
     fs,
     io::{self, BufWriter, Seek, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub enum Lookup<'a> {
@@ -121,8 +122,20 @@ fn existing(path: &Path) -> io::Result<fs::File> {
 /// export that fails before them leaves the old content.
 struct Output<'a>(Option<fs::File>, &'a Path);
 
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Signal any in-progress export write in this process to stop promptly so its
+/// staging `.part` file is closed and unlinked by `NamedTempFile::drop`.
+pub fn request_stop() {
+    STOPPING.store(true, Ordering::Relaxed);
+}
+
 impl Write for Output<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if STOPPING.load(Ordering::Relaxed) {
+            // Avoid ErrorKind::Interrupted because BufWriter retries EINTR forever.
+            return Err(io::Error::other("export interrupted"));
+        }
         match &mut self.0 {
             Some(file) => file,
             none => none.insert(
@@ -656,5 +669,34 @@ mod tests {
                 "expected regular path: {path}"
             );
         }
+    }
+
+    #[test]
+    fn interrupted_atomic_export_deletes_only_its_own_part_file() {
+        use super::{STOPPING, atomic};
+        use std::{fs, io::Write, sync::atomic::Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let other_part = dir.path().join(".export-other.part");
+        fs::write(&other_part, b"in-use-by-other").unwrap();
+        let target = dir.path().join("backup.json");
+
+        let res = atomic(&target, true, true, |out| {
+            out.write_all(b"partial")?;
+            STOPPING.store(true, Ordering::Relaxed);
+            out.flush()
+        });
+        STOPPING.store(false, Ordering::Relaxed);
+
+        let Err(err) = res else { panic!("expected interrupted error"); };
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(!target.exists());
+        let parts: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(parts, vec![other_part]);
     }
 }

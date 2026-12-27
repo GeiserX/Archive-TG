@@ -236,7 +236,7 @@ fn main() -> ExitCode {
             return ta_viewer::serve();
         }
         // Services shut down cleanly on Ctrl+C. A login deletes its new store.
-        use ta_command::Command::{Auth, BackfillTopics, Backup, ExportChat, FillGaps, Schedule};
+        use ta_command::Command::{Auth, BackfillTopics, Backup, Export, ExportChat, FillGaps, Import, Schedule};
         let module = ta_cli::entry_point().unwrap_or_default();
         let handled = matches!(command, Some(Schedule | Auth { action: None, .. }))
             || module.ends_with(".scheduler")
@@ -245,8 +245,16 @@ fn main() -> ExitCode {
         // Ctrl+C lets a sweep close first and drops the work with its files.
         cleans = matches!(
             command,
-            Some(Backup | BackfillTopics { .. } | FillGaps { .. } | ExportChat(_))
-        ) || module.ends_with(".telegram_backup");
+            Some(
+                Backup
+                    | BackfillTopics { .. }
+                    | FillGaps { .. }
+                    | Export(_)
+                    | ExportChat(_)
+                    | Import(_)
+            )
+        ) || module.ends_with(".telegram_backup")
+            || module.ends_with(".export_backup");
         if !handled {
             end_on_interrupt(cleans);
         }
@@ -268,6 +276,9 @@ fn main() -> ExitCode {
         }
     });
     code.unwrap_or_else(|| {
+        // Stop any blocking import/export copy so its NamedTempFile drops cleanly.
+        ta_import::request_stop();
+        ta_export::cli::request_stop();
         // A blocking thread can still hold a temporary file.
         runtime.shutdown_timeout(CLEAN_UP);
         ExitCode::from(130)
