@@ -1,8 +1,6 @@
 use chrono::NaiveDateTime;
-use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use ta_transcription::real_speaker_label;
+use ta_transcription::turns;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Record {
@@ -78,48 +76,4 @@ impl Record {
         }
         row
     }
-}
-
-#[derive(Serialize)]
-struct Turn {
-    speaker: usize,
-    text: String,
-}
-
-fn turns(segments: &[Value]) -> Option<Vec<Turn>> {
-    let mut numbers = HashMap::new();
-    let mut turns = Vec::<Turn>::new();
-    let mut leading = Vec::new();
-    for segment in segments {
-        let Some(text) = segment["text"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let speaker = segment["speaker"]
-            .as_str()
-            .and_then(real_speaker_label)
-            .map(|name| {
-                let next = numbers.len() + 1;
-                *numbers.entry(name).or_insert(next)
-            });
-        if let Some(previous) = turns.last_mut()
-            && speaker.is_none_or(|n| n == previous.speaker)
-        {
-            previous.text.push(' ');
-            previous.text.push_str(text);
-        } else {
-            leading.push(text);
-            if let Some(speaker) = speaker {
-                turns.push(Turn {
-                    speaker,
-                    text: leading.join(" "),
-                });
-                leading.clear();
-            }
-        }
-    }
-    (numbers.len() > 1).then_some(turns)
 }

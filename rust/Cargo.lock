@@ -4932,6 +4932,7 @@ dependencies = [
  "ta-say",
  "ta-scope",
  "ta-thumbnails",
+ "ta-transcription",
  "tempfile",
  "tokio",
  "tower",
@@ -4951,6 +4952,7 @@ dependencies = [
  "ta-db",
  "ta-scope",
  "ta-search",
+ "ta-transcription",
  "tokio",
  "tower",
 ]

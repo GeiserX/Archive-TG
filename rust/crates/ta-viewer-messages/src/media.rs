@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
+use ta_transcription::turns;
 
 pub fn document_ids(entities: &mut Value) {
     if let Some(items) = entities.as_array_mut() {
@@ -310,47 +311,6 @@ pub async fn senders(chat: &Chat, rows: &mut [Value], source: ta_db::SenderSourc
     Ok(())
 }
 
-fn turns(segments: Value) -> Value {
-    let mut numbers = HashMap::new();
-    let mut turns: Vec<Value> = vec![];
-    let mut leading = vec![];
-    for segment in segments.as_array().into_iter().flatten() {
-        let Some(text) = segment["text"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let label = segment["speaker"].as_str().map(str::trim).filter(|s| {
-            !s.is_empty()
-                && !s.contains('?')
-                && !matches!(s.to_ascii_lowercase().as_str(), "unknown" | "none" | "null")
-        });
-        let next = numbers.len() + 1;
-        let speaker = label.map(|s| *numbers.entry(s).or_insert(next));
-        if let Some(last) = turns.last_mut()
-            && speaker.is_none_or(|n| last["speaker"] == n)
-        {
-            last["text"] = json!(format!(
-                "{} {text}",
-                last["text"].as_str().unwrap_or_default()
-            ));
-        } else {
-            leading.push(text);
-            if let Some(n) = speaker {
-                turns.push(json!({"speaker":n,"text":leading.join(" ")}));
-                leading.clear();
-            }
-        }
-    }
-    if numbers.len() > 1 {
-        Value::Array(turns)
-    } else {
-        Value::Null
-    }
-}
-
 fn direct_transcripts_sql(media_ids: &str) -> String {
     format!(
         "SELECT t.media_id AS owner_id,t.id,t.status,t.error,t.text,t.language,t.source,
@@ -394,7 +354,8 @@ fn shape_transcript(t: &mut Value) {
         .unwrap()
         .remove("segments")
         .unwrap_or_default();
-    t["turns"] = turns(decode(&segments));
+    let segments = decode(&segments);
+    t["turns"] = json!(turns(segments.as_array().map_or(&[], Vec::as_slice)));
     let models = decode(&t["models"]);
     t["models"] = if models.is_array() { models } else { json!([]) };
 }

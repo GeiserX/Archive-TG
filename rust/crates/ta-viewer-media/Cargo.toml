@@ -11,6 +11,7 @@ ta-db = { path = "../ta-db" }
 ta-export = { path = "../ta-export" }
 ta-scope = { path = "../ta-scope" }
 ta-thumbnails = { path = "../ta-thumbnails" }
+ta-transcription = { path = "../ta-transcription" }
 async-stream = "0.3"
 axum = "0.8"
 chrono = "0.4"

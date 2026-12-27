@@ -1,5 +1,6 @@
 use super::*;
 use sqlx::AssertSqlSafe;
+use ta_transcription::turns;
 
 pub(super) async fn counts(
     State(app): State<Shared>,
@@ -275,45 +276,6 @@ fn list(raw: Option<&str>) -> Vec<Value> {
     raw.and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default()
 }
-fn turns(segments: Vec<Value>) -> Value {
-    let mut labels = HashMap::new();
-    let mut turns: Vec<(usize, String)> = Vec::new();
-    let mut leading = String::new();
-    for seg in &segments {
-        let Some(text) = seg["text"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let speaker = seg["speaker"].as_str().map(str::trim).filter(|s| {
-            !s.contains('?')
-                && !matches!(s.to_lowercase().as_str(), "" | "none" | "null" | "unknown")
-        });
-        if let Some(label) = speaker {
-            let n = labels.len() + 1;
-            let id = *labels.entry(label).or_insert(n);
-            if turns.last().is_none_or(|(last, _)| *last != id) {
-                turns.push((id, std::mem::take(&mut leading)))
-            }
-        }
-        let body = turns.last_mut().map(|(_, s)| s).unwrap_or(&mut leading);
-        if !body.is_empty() {
-            body.push(' ')
-        }
-        body.push_str(text)
-    }
-    if labels.len() < 2 {
-        return Value::Null;
-    }
-    Value::Array(
-        turns
-            .into_iter()
-            .map(|(speaker, text)| json!({"speaker":speaker,"text":text}))
-            .collect(),
-    )
-}
 
 // The media row under this account and chat is the entitlement. A matching
 // same-account recording is used only when the row has no transcripts of its own,
@@ -369,7 +331,7 @@ async fn transcripts(app: &App, chat: &Chat, rows: &[Item]) -> Result<HashMap<St
             "id":t.id,"status":t.status,"error":t.error,"text":t.text,"language":t.language,
             "source":t.source,"engine_name":t.engine_name,"engine_version":t.engine_version,"preset":t.preset,
             "models":list(t.models.as_deref()),"confidence":t.confidence,"duration_s":t.duration_s,
-            "requested_at":iso(t.requested_at),"completed_at":t.completed_at.map(iso),"turns":turns(list(t.segments.as_deref()))
+            "requested_at":iso(t.requested_at),"completed_at":t.completed_at.map(iso),"turns":turns(&list(t.segments.as_deref()))
         }))
     }
     Ok(views)

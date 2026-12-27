@@ -16,6 +16,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 ta-db = { path = "../ta-db" }
 ta-scope = { path = "../ta-scope" }
 ta-search = { path = "../ta-search" }
+ta-transcription = { path = "../ta-transcription" }
 tokio = { version = "1", features = ["fs", "sync"] }
 
 [dev-dependencies]
