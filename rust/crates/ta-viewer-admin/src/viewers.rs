@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use axum::{Json, body::Bytes, extract::Path, http::StatusCode};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
-use ta_db::Database;
+use ta_db::{Database, begin_viewer_write};
 
-use crate::{Admin, Error, Result, Revocation, bad, grants, integer, now, timestamp};
+use crate::{Admin, Error, Result, Revocation, bad, grants, integer, now, retry, timestamp};
 
 #[derive(sqlx::FromRow)]
 struct Viewer {
@@ -86,10 +86,12 @@ pub async fn create(admin: Admin, body: Bytes) -> Result {
     let exists: bool = with_pool!(
         admin.db,
         pool,
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM viewer_accounts WHERE username = $1)")
-            .bind(username)
-            .fetch_one(pool)
-            .await?
+        retry(|| {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM viewer_accounts WHERE username = $1)")
+                .bind(username)
+                .fetch_one(pool)
+        })
+        .await?
     );
     if exists {
         return Err(duplicate());
@@ -105,7 +107,7 @@ pub async fn create(admin: Admin, body: Bytes) -> Result {
     // configured principal removed at a restart for one, go in the same
     // transaction: they never reach the new account.
     let id: i32 = with_pool!(admin.db, pool, {
-        let mut tx = pool.begin().await?;
+        let mut tx = begin_viewer_write(pool).await?;
         let id: i32 = sqlx::query_scalar(
             "INSERT INTO viewer_accounts (username, password_hash, salt,
             allowed_chat_ids, allowed_accounts, allowed_chat_refs, is_active, no_download,
@@ -145,10 +147,12 @@ pub async fn update(admin: Admin, Path(raw): Path<String>, body: Bytes) -> Resul
     let exists: bool = with_pool!(
         admin.db,
         pool,
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM viewer_accounts WHERE id = $1)")
-            .bind(id)
-            .fetch_one(pool)
-            .await?
+        retry(|| {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM viewer_accounts WHERE id = $1)")
+                .bind(id)
+                .fetch_one(pool)
+        })
+        .await?
     );
     if !exists {
         return Err(missing());
@@ -179,7 +183,7 @@ pub async fn update(admin: Admin, Path(raw): Path<String>, body: Bytes) -> Resul
         (None, None)
     };
     let viewer = with_pool!(admin.db, pool, {
-        let mut tx = pool.begin().await?;
+        let mut tx = begin_viewer_write(pool).await?;
         // NULL clears a grant. Compute the rollback marker from both final
         // columns in this statement, including any concurrent partial edit.
         let row = sqlx::query_as::<_, Viewer>(
@@ -232,7 +236,7 @@ pub async fn update(admin: Admin, Path(raw): Path<String>, body: Bytes) -> Resul
 pub async fn delete(admin: Admin, Path(raw): Path<String>) -> Result {
     let id = integer(&raw, "path", "viewer_id")?;
     let username: String = with_pool!(admin.db, pool, {
-        let mut tx = pool.begin().await?;
+        let mut tx = begin_viewer_write(pool).await?;
         let name: String =
             sqlx::query_scalar("DELETE FROM viewer_accounts WHERE id = $1 RETURNING username")
                 .bind(id)

@@ -4,7 +4,7 @@ use super::{Config, Failure, Identity, RequestInfo, log, now};
 
 use sqlx::{ConnectOptions, Connection, Error};
 use std::time::Duration;
-use ta_db::Database;
+use ta_db::{Database, WRITE_RETRY, begin_viewer_write};
 use tokio::time::{Instant, timeout};
 
 macro_rules! on_pool {
@@ -29,6 +29,14 @@ type Viewer = (
 type OidcGrant = (i32, Option<String>, Option<String>, Option<String>, i32);
 type ShareGrant = (Option<String>, Option<String>, Option<String>, String, i32);
 pub(super) type Candidate = (i32, String, String);
+
+/// Repeat `work` while the database refuses it, for about `limit`.
+async fn retry<T, W: Future<Output = Result<T, Error>>>(
+    limit: Duration,
+    work: impl Fn() -> W,
+) -> Result<T, Error> {
+    ta_db::retry_refused(limit, ta_db::is_refused_sqlx_error, work).await
+}
 
 /// The database work of one login. All of it except the COMMIT together takes
 /// at most the time one query waits for a connection. Checking the password
@@ -86,6 +94,7 @@ impl Waits {
         probe: &Probe,
         read: impl Fn() -> W,
     ) -> Result<T, Failure> {
+        let read = || retry(super::LOOKUP_DEADLINE, &read);
         let Database::Postgres(pool) = db else {
             return self.step(read()).await;
         };
@@ -180,7 +189,9 @@ impl Waits {
         endpoint: &str,
     ) {
         let written = self
-            .step(write_audit(db, meta, name, role, action, endpoint))
+            .step(retry(WRITE_RETRY, || {
+                write_audit(db, meta, name, role, action, endpoint)
+            }))
             .await;
         if let Err(e) = written {
             // 9.x also names who signed in. The name stays out of the log here:
@@ -223,7 +234,7 @@ pub(super) async fn proxy(db: &Database, username: &str, all: bool) -> Result<Id
         // configured principal removed at a restart for one, go with the
         // insert. A concurrent login that won the insert purged them.
         on_pool!(db, pool, {
-            let mut tx = pool.begin().await?;
+            let mut tx = begin_viewer_write(pool).await?;
             let created = sqlx::query("INSERT INTO viewer_accounts
                 (username,password_hash,salt,allowed_chat_ids,allowed_chat_refs,created_by,is_active,no_download)
                 VALUES ($1,'','proxy-auth',$2,$2,'proxy-auth',1,0) ON CONFLICT (username) DO NOTHING")
@@ -376,14 +387,14 @@ pub(super) async fn issue(
     }
     let (user, timestamp, pruned, new_account) = match db {
         Database::Sqlite(pool) => {
-            let mut tx = waits.step(pool.begin_with("BEGIN IMMEDIATE")).await?;
+            let mut tx = waits.step(begin_viewer_write(pool)).await?;
             let work = async { insert!(tx, "", sqlite_lock) };
             let stored = waits.limited(work, |_: &Failure| false).await?;
             waits.finish(tx.commit()).await?;
             stored
         }
         Database::Postgres(pool) => {
-            let mut tx = waits.step(pool.begin()).await?;
+            let mut tx = waits.step(begin_viewer_write(pool)).await?;
             let work = async { insert!(tx, " FOR SHARE", postgres_lock) };
             let stored = waits.limited(work, |_: &Failure| false).await?;
             waits.finish(tx.commit()).await?;
@@ -612,10 +623,7 @@ pub async fn end_session(db: &Database, key: &str) -> Result<Option<(String, Str
     // On SQLite, take the write lock up front so the initial SELECT cannot
     // open a deferred read snapshot whose upgrade to DELETE fails with
     // SQLITE_BUSY_SNAPSHOT under a concurrent writer.
-    match db {
-        Database::Sqlite(pool) => run!(pool.begin_with("BEGIN IMMEDIATE").await?),
-        Database::Postgres(pool) => run!(pool.begin().await?),
-    }
+    on_pool!(db, pool, run!(begin_viewer_write(pool).await?))
 }
 
 /// End every session except `keep`, and remove the push channels of every
@@ -712,10 +720,7 @@ pub(super) async fn end_all(
     for _ in 0..END_ALL_ATTEMPTS {
         // On SQLite, take the write lock before the scan, so no login can
         // land between the scan and the DELETE.
-        let done = match db {
-            Database::Sqlite(pool) => attempt!(pool.begin_with("BEGIN IMMEDIATE").await?),
-            Database::Postgres(pool) => attempt!(pool.begin().await?),
-        };
+        let done = on_pool!(db, pool, attempt!(begin_viewer_write(pool).await?));
         if let Some(done) = done {
             return Ok(done);
         }
@@ -731,7 +736,7 @@ const END_ALL_ATTEMPTS: usize = 8;
 /// Remove the push channels of a session owner that has no stored session.
 pub(super) async fn purge(db: &Database, name: &str) -> Result<(), Error> {
     on_pool!(db, pool, {
-        let mut tx = pool.begin().await?;
+        let mut tx = begin_viewer_write(pool).await?;
         ta_db::purge_channels(&mut *tx, name).await?;
         tx.commit().await?;
     });
@@ -799,7 +804,7 @@ async fn write_audit(
 /// Invalidate a viewer after a grant change, disable or deletion.
 pub async fn revoke_viewer(db: &Database, username: &str) -> ta_db::Result<()> {
     on_pool!(db, pool, {
-        let mut tx = pool.begin().await?;
+        let mut tx = begin_viewer_write(pool).await?;
         sqlx::query("DELETE FROM viewer_sessions WHERE username=$1")
             .bind(username)
             .execute(&mut *tx)
@@ -831,10 +836,7 @@ pub async fn revoke_share(db: &Database, source_id: i32) -> ta_db::Result<()> {
     }
     // As in end_session: on SQLite, take the write lock before the name read,
     // so the DELETE never has to upgrade a stale read snapshot.
-    match db {
-        Database::Sqlite(pool) => run!(pool.begin_with("BEGIN IMMEDIATE").await?),
-        Database::Postgres(pool) => run!(pool.begin().await?),
-    }
+    on_pool!(db, pool, run!(begin_viewer_write(pool).await?));
     Ok(())
 }
 

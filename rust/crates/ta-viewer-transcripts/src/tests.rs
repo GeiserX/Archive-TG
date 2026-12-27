@@ -68,6 +68,30 @@ fn settings() -> Settings {
     Settings::read(|_| String::new()).unwrap()
 }
 
+#[test]
+fn stored_transcript_visibility_matches_status() {
+    for url in [
+        "",
+        "not-a-url",
+        "ftp://bad",
+        "https://example.invalid:99999",
+        "https://例子.invalid/",
+    ] {
+        for flag in ["", "yes", "false"] {
+            let get = |key: &str| match key {
+                "TRANSCRIPTION_URL" => url.to_owned(),
+                "TRANSCRIPTION_ENABLED" => flag.to_owned(),
+                _ => String::new(),
+            };
+            let status = Settings::read(get).unwrap();
+            assert_eq!(
+                ta_db::viewer_transcripts_enabled(|k| Some(get(k))),
+                status.enabled
+            );
+        }
+    }
+}
+
 // With the raw flag on, a limit that is not an integer stops startup,
 // even when a bad URL turns transcription off. With the flag off it is
 // never read.
@@ -469,9 +493,8 @@ async fn concurrent_asks_reuse_one_row_and_rate_limit_across_paths() {
 }
 
 /// Another program holds the lock of the archive. One wait of the viewer is
-/// 100 ms here. A person waits for the answer, so a press waits no second time.
-#[tokio::test]
-async fn a_press_returns_after_one_wait_for_a_locked_archive() {
+/// 100 ms here. The first value keeps the folder.
+async fn locked() -> (tempfile::TempDir, sqlx::SqlitePool, Database) {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite:///{}/archive.db", dir.path().display());
     let Database::Sqlite(other) = archive_at(&url).await else {
@@ -480,15 +503,137 @@ async fn a_press_returns_after_one_wait_for_a_locked_archive() {
     let options = other.connect_options().as_ref().clone();
     let options = options.busy_timeout(std::time::Duration::from_millis(100));
     let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
-    let app = protected(Database::Sqlite(pool), settings());
+    (dir, other, Database::Sqlite(pool))
+}
+
+/// How long the lock stays in the tests of a write that outlasts it.
+const HELD: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[tokio::test]
+async fn a_press_outlasts_a_lock_longer_than_one_wait() {
+    let (_dir, other, db) = locked().await;
+    let app = protected(db.clone(), settings());
     let held = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let start = std::time::Instant::now();
-    call(&app, "POST", STORAGE, user(), 503).await;
-    let waited = start.elapsed().as_millis();
-    // Six waits and their pauses take 3.7 seconds.
-    assert!((100..2000).contains(&waited), "{waited} ms");
+    let (_, first, second) = tokio::join!(
+        async {
+            tokio::time::sleep(HELD).await;
+            held.rollback().await.unwrap();
+        },
+        call(&app, "POST", STORAGE, user(), 200),
+        call(&app, "POST", STORAGE, user(), 200),
+    );
+    assert!(start.elapsed() >= HELD);
+    assert_eq!(first["status"], "queued");
+    assert_eq!(first["id"], second["id"]);
+    assert_eq!(db::waiting(&db).await.unwrap(), 1);
+}
+
+/// A person waits for the answer. A second press that waited behind the first
+/// gets no retry time of its own.
+#[tokio::test]
+async fn a_press_gives_up_on_a_lock_that_stays() {
+    let (_dir, other, db) = locked().await;
+    let app = protected(db, settings());
+    let held = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let start = std::time::Instant::now();
+    tokio::join!(
+        call(&app, "POST", STORAGE, user(), 503),
+        call(&app, "POST", STORAGE, user(), 503),
+    );
+    let waited = start.elapsed();
+    let limit = ta_db::WRITE_RETRY;
+    assert!(waited > limit / 2 && waited < limit * 3 / 2, "{waited:?}");
     held.rollback().await.unwrap();
     call(&app, "POST", STORAGE, user(), 200).await;
+}
+
+const OPEN: &str = "INSERT INTO media_transcripts
+    (account_id,media_id,status,job_id,requested_at,created_at)
+    VALUES (1,'shared','queued','job',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)";
+
+/// Deliver one transcript while the database refuses the write for HELD, and
+/// check that it is stored and signalled once.
+async fn delivers_once(db: &Database, back: impl Future<Output = ()>) {
+    let (tx, mut rx) = broadcast::channel::<TranscriptChange>(8);
+    let app = callback::routes(db.clone(), true, &secret()).layer(Extension(tx));
+    let event = json!({"type":"transcription.completed","data":{
+        "job_id":"job","metadata":{"content_hash":"digest"},"text":"sample"}});
+    let start = std::time::Instant::now();
+    tokio::join!(
+        async {
+            tokio::time::sleep(HELD).await;
+            back.await;
+        },
+        send(&app, signed(&event.to_string()), 204),
+    );
+    assert!(start.elapsed() >= HELD);
+    assert_eq!(rx.try_recv().unwrap().status, "done");
+    assert!(rx.try_recv().is_err());
+    // The sender delivers again after a lost answer.
+    send(&app, signed(&event.to_string()), 204).await;
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_delivery_outlasts_a_lock_longer_than_one_wait() {
+    let (_dir, other, db) = locked().await;
+    sql(&db, OPEN).await;
+    let held = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    delivers_once(&db, async { held.rollback().await.unwrap() }).await;
+    let rows = call(&protected(db, settings()), "GET", STORAGE, user(), 200).await;
+    assert_eq!(
+        (&rows[0]["status"], &rows[0]["text"]),
+        (&json!("done"), &json!("sample"))
+    );
+}
+
+/// PostgreSQL runs, but accepts no connection to this database for a while.
+#[tokio::test]
+#[ignore = "requires an empty access_test database on a private PostgreSQL socket"]
+async fn postgres_delivery_outlasts_a_database_that_accepts_no_connections() {
+    let options = sqlx::postgres::PgConnectOptions::new()
+        .socket(std::env::var("TA_ACCESS_TEST_SOCKET").unwrap())
+        .port(5432)
+        .username("viewer_test")
+        .ssl_mode(sqlx::postgres::PgSslMode::Disable);
+    let server = sqlx::PgPool::connect_with(options.clone().database("postgres"))
+        .await
+        .unwrap();
+    let pool = sqlx::PgPool::connect_with(options.database("access_test"))
+        .await
+        .unwrap();
+    let reset = "DROP SCHEMA public CASCADE; CREATE SCHEMA public;";
+    sqlx::raw_sql(reset).execute(&pool).await.unwrap();
+    let db = Database::Postgres(pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO chats (account_id,id,ref,type,last_synced_message_id)
+             VALUES (1,10,'one','private',0);
+         INSERT INTO messages (account_id,chat_id,id,date,is_outgoing,is_pinned)
+             VALUES (1,10,7,CURRENT_TIMESTAMP,0,0);
+         INSERT INTO media (account_id,chat_id,message_id,id,type,downloaded)
+             VALUES (1,10,7,'shared','video_note',1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(OPEN).execute(&pool).await.unwrap();
+    sqlx::query("ALTER DATABASE access_test ALLOW_CONNECTIONS false")
+        .execute(&server)
+        .await
+        .unwrap();
+    let end = "SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
+               WHERE datname='access_test'";
+    sqlx::query(end).execute(&server).await.unwrap();
+    delivers_once(&db, async {
+        sqlx::query("ALTER DATABASE access_test ALLOW_CONNECTIONS true")
+            .execute(&server)
+            .await
+            .unwrap();
+    })
+    .await;
+    db.close().await;
 }
 
 #[tokio::test]

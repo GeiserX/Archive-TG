@@ -62,8 +62,7 @@ fn options(backup: Option<std::ffi::OsString>, var: impl Fn(&str) -> Option<Stri
         thumbnail_cache: ta_config::thumbnail_cache(var("THUMBNAIL_CACHE_DIR").as_deref()),
         open_file: setting("MEDIA_OPEN_CMD"),
         open_path: setting("MEDIA_OPEN_PATH_CMD"),
-        transcription_enabled: setting("TRANSCRIPTION_ENABLED")
-            .is_none_or(|s| matches!(s.to_lowercase().as_str(), "true" | "1" | "yes" | "on")),
+        transcription_enabled: ta_db::viewer_transcripts_enabled(&var),
     }
 }
 
@@ -380,4 +379,42 @@ async fn media(
         files::PRIVATE,
     )
     .await
+}
+
+#[cfg(test)]
+mod transcription_tests {
+    fn eval(pairs: &[(&str, &str)]) -> bool {
+        super::options(None, |k| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| (*v).to_owned())
+        })
+        .transcription_enabled
+    }
+
+    #[test]
+    fn invalid_transcription_url_disables_transcripts() {
+        assert!(eval(&[]));
+        assert!(eval(&[("TRANSCRIPTION_URL", "")]));
+        assert!(eval(&[(
+            "TRANSCRIPTION_URL",
+            "https://example.invalid/api"
+        )]));
+        assert!(eval(&[("TRANSCRIPTION_URL", "http://127.0.0.1:9000")]));
+        assert!(!eval(&[("TRANSCRIPTION_URL", "not-a-url")]));
+        assert!(!eval(&[(
+            "TRANSCRIPTION_URL",
+            "https://example.invalid:99999"
+        )]));
+        assert!(eval(&[("TRANSCRIPTION_URL", "https://例子.invalid/")]));
+
+        assert!(!eval(&[("TRANSCRIPTION_URL", "ftp://bad")]));
+        assert!(!eval(&[("TRANSCRIPTION_URL", "http://")]));
+        assert!(!eval(&[("TRANSCRIPTION_URL", "http://:8080")]));
+        assert!(!eval(&[
+            ("TRANSCRIPTION_ENABLED", "false"),
+            ("TRANSCRIPTION_URL", "https://example.invalid/api"),
+        ]));
+    }
 }

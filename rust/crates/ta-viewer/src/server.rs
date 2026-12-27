@@ -23,14 +23,32 @@ pub fn serve() -> ExitCode {
     }
 }
 
+const CLEAN_STOP_NOT_RECORDED: &str =
+    "Clean stop not recorded: stored push subscriptions will be cleared at the next start";
+const CLEAN_STOP_DELIVERY_TIMEOUT: Duration = Duration::from_millis(500);
+const CLEAN_STOP_RECORD_TIMEOUT: Duration = Duration::from_secs(3);
+
 async fn run() -> Result<(), String> {
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
-    let (listener, app, stopping) = tokio::select! {
+    let prepared = tokio::select! {
         biased;
         result = &mut shutdown => return result.map_err(str::to_owned),
-        result = start() => result?,
+        result = start_before_settle() => result?,
     };
+    let Some(cleared) =
+        settle_or_record_on_shutdown(&prepared.db, &mut shutdown, CLEAN_STOP_RECORD_TIMEOUT)
+            .await?
+    else {
+        return Ok(());
+    };
+    if cleared > 0 {
+        ta_db::viewer_log::info(format_args!(
+            "Cleared {cleared} stored push subscriptions at start. \
+             Browsers subscribe again when the app is opened."
+        ));
+    }
+    let (listener, app, stopping) = finish_start(prepared);
     let address = listener
         .local_addr()
         .map_err(|_| "Cannot determine viewer address")?;
@@ -64,6 +82,62 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// Write the clean-stop record within `timeout`, retrying transient database
+/// lock/unavailability errors so a brief SQLite writer does not clear every
+/// browser's push subscriptions on a normal restart (#1081).
+async fn record_clean_stop(db: &ta_db::Database, timeout: Duration) -> bool {
+    let write = async {
+        loop {
+            match ta_viewer_events::clean_stop::record(db).await {
+                Ok(()) => return Ok(()),
+                Err(err) if ta_db::is_unavailable_sqlx_error(&err) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    };
+    let ok = matches!(tokio::time::timeout(timeout, write).await, Ok(Ok(())));
+    if !ok {
+        ta_db::viewer_log::warn(CLEAN_STOP_NOT_RECORDED);
+    }
+    ok
+}
+
+/// Finish [ta_viewer_events::clean_stop::settle] even if `shutdown` fires while
+/// it is in flight, and rewrite the clean-stop record before exiting so a stop
+/// during startup does not discard push subscriptions (#1081).
+async fn settle_or_record_on_shutdown<F>(
+    db: &ta_db::Database,
+    shutdown: &mut std::pin::Pin<&mut F>,
+    record_timeout: Duration,
+) -> Result<Option<u64>, String>
+where
+    F: std::future::Future<Output = Result<(), &'static str>>,
+{
+    let settle = viewer_startup("Could not check push subscriptions", || {
+        ta_viewer_events::clean_stop::settle(db)
+    });
+    tokio::pin!(settle);
+    tokio::select! {
+        biased;
+        result = &mut *shutdown => result.map_err(str::to_owned)?,
+        result = &mut settle => return result.map(Some),
+    }
+    // Startup retries lock contention indefinitely. Once stopped, give the
+    // in-flight transaction time to finish, but never certify an unsettled DB.
+    match tokio::time::timeout(record_timeout, settle).await {
+        Ok(result) => {
+            result?;
+            record_clean_stop(db, record_timeout).await;
+        }
+        Err(_) => ta_db::viewer_log::warn(
+            "Clean stop not recorded: timed out checking push subscriptions during startup",
+        ),
+    }
+    Ok(None)
+}
+
 /// What a clean stop does once the requests have drained or their time is up.
 /// Anything here that does not finish in time leaves no record, so the next start clears the
 /// stored push subscriptions.
@@ -74,19 +148,11 @@ struct Stopping {
 
 impl Stopping {
     async fn finish(self) {
-        const NOT_RECORDED: &str =
-            "Clean stop not recorded: stored push subscriptions will be cleared at the next start";
-        if !self.delivery.stop(Duration::from_millis(500)).await {
-            ta_db::viewer_log::warn(NOT_RECORDED);
+        if !self.delivery.stop(CLEAN_STOP_DELIVERY_TIMEOUT).await {
+            ta_db::viewer_log::warn(CLEAN_STOP_NOT_RECORDED);
             return;
         }
-        let record = ta_viewer_events::clean_stop::record(&self.db);
-        if !matches!(
-            tokio::time::timeout(Duration::from_millis(500), record).await,
-            Ok(Ok(()))
-        ) {
-            ta_db::viewer_log::warn(NOT_RECORDED);
-        }
+        record_clean_stop(&self.db, CLEAN_STOP_RECORD_TIMEOUT).await;
     }
 }
 
@@ -151,7 +217,17 @@ async fn listen(host: &str, port: u16) -> Result<TcpListener, String> {
     Ok(listener)
 }
 
-async fn start() -> Result<(TcpListener, axum::Router, Stopping), String> {
+struct PreparedStart {
+    listener: TcpListener,
+    config: ViewerConfig,
+    settings: ta_config::Config,
+    db: ta_db::Database,
+    transcripts: axum::Router,
+    transcript_callback: axum::Router,
+    events: ta_viewer_events::Prepared,
+}
+
+async fn start_before_settle() -> Result<PreparedStart, String> {
     ta_config::environment::load().map_err(|_| "Invalid archive settings")?;
     let host = ta_config::environment::var("VIEWER_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     // An empty or blank VIEWER_PORT means not set, as through archive-tg.
@@ -160,7 +236,7 @@ async fn start() -> Result<(TcpListener, axum::Router, Stopping), String> {
         "" => 8000,
         port => port.parse().map_err(|_| "Invalid VIEWER_PORT")?,
     };
-    let mut config = ViewerConfig::from_env()?;
+    let config = ViewerConfig::from_env()?;
     let settings = ta_config::Config::viewer_from_env().map_err(|_| "Invalid archive settings")?;
     let db = viewer_startup("Cannot open archive database", || {
         ta_db::Database::viewer_from_config(&settings)
@@ -180,15 +256,7 @@ async fn start() -> Result<(TcpListener, axum::Router, Stopping), String> {
         })
         .await?
     {
-        match matched {
-            Some(true) => (),
-            Some(false) => ta_db::viewer_log::warn(
-                "Viewer and backup database locations or revisions differ. Check DATABASE_URL, DB_TYPE and the archive mount.",
-            ),
-            None => ta_db::viewer_log::warn(
-                "The backup database location could not be verified. Check the viewer and backup select the same archive.",
-            ),
-        }
+        log_backup_database_match(matched);
     }
     // Resolve router settings and bind before consuming the clean-stop record.
     // Nothing is served until the check has committed.
@@ -196,24 +264,34 @@ async fn start() -> Result<(TcpListener, axum::Router, Stopping), String> {
     let transcript_callback = ta_viewer_transcripts::public_router(db.clone())?;
     let listener = listen(host.trim(), port).await?;
     start_statistics(&db, &settings).await?;
-    let prepared = ta_viewer_events::prepare(db.clone()).await?;
-    // Committed before push delivery starts and before any request is answered.
-    let cleared = viewer_startup("Could not check push subscriptions", || {
-        ta_viewer_events::clean_stop::settle(&db)
+    let events = ta_viewer_events::prepare(db.clone()).await?;
+    Ok(PreparedStart {
+        listener,
+        config,
+        settings,
+        db,
+        transcripts,
+        transcript_callback,
+        events,
     })
-    .await?;
-    if cleared > 0 {
-        ta_db::viewer_log::info(format_args!(
-            "Cleared {cleared} stored push subscriptions at start. \
-             Browsers subscribe again when the app is opened."
-        ));
-    }
+}
+
+fn finish_start(prepared: PreparedStart) -> (TcpListener, axum::Router, Stopping) {
+    let PreparedStart {
+        listener,
+        mut config,
+        settings,
+        db,
+        transcripts,
+        transcript_callback,
+        events,
+    } = prepared;
     config.database = Some(match &db {
         ta_db::Database::Sqlite(pool) => crate::DatabaseProbe::Sqlite(pool.clone()),
         ta_db::Database::Postgres(pool) => crate::DatabaseProbe::Postgres(pool.clone()),
     });
     let (events, internal, push, updates, delivery) =
-        ta_viewer_events::split_routes(prepared, &settings.database_path);
+        ta_viewer_events::split_routes(events, &settings.database_path);
     let (changes, mut incoming) =
         tokio::sync::broadcast::channel::<ta_viewer_transcripts::TranscriptChange>(128);
     tokio::spawn(async move {
@@ -258,7 +336,19 @@ async fn start() -> Result<(TcpListener, axum::Router, Stopping), String> {
             .merge(internal)
             .merge(transcript_callback.layer(axum::Extension(changes))),
     );
-    Ok((listener, app, Stopping { db, delivery }))
+    (listener, app, Stopping { db, delivery })
+}
+
+fn log_backup_database_match(matched: Option<bool>) {
+    match matched {
+        Some(true) => (),
+        Some(false) => ta_db::viewer_log::warn(
+            "Viewer and backup database locations or revisions differ. Check DATABASE_URL, DB_TYPE and the archive mount.",
+        ),
+        None => ta_db::viewer_log::warn(
+            "The backup database location could not be verified. Check the viewer and backup select the same archive. This is normal until the first 10.0 backup or migrate has run.",
+        ),
+    }
 }
 
 async fn start_statistics(
@@ -417,5 +507,184 @@ mod tests {
         .await
         .expect("daily statistics did not commit at the configured hour");
         busy.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backup_database_match_explains_unverified_is_normal_before_first_v10_run() {
+        let lines = ta_db::viewer_log::capture(|| async {
+            log_backup_database_match(Some(true));
+        })
+        .await;
+        assert!(lines.is_empty(), "expected no warning on match: {lines:?}");
+
+        let lines = ta_db::viewer_log::capture(|| async {
+            log_backup_database_match(None);
+        })
+        .await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("The backup database location could not be verified.")
+                && lines[0]
+                    .contains("This is normal until the first 10.0 backup or migrate has run."),
+            "{lines:?}"
+        );
+
+        let lines = ta_db::viewer_log::capture(|| async {
+            log_backup_database_match(Some(false));
+        })
+        .await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("Viewer and backup database locations or revisions differ."),
+            "{lines:?}"
+        );
+    }
+
+    async fn sqlite_with_push_subscription(
+        dir: &tempfile::TempDir,
+    ) -> (ta_db::Database, sqlx::SqlitePool) {
+        let path = dir.path().join("archive.db");
+        let url = ta_db::sqlite_url(&path).unwrap();
+        let db = ta_db::Database::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let ta_db::Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        sqlx::query(
+            "INSERT INTO push_subscriptions (endpoint, p256dh, auth, username)
+             VALUES ('https://push.invalid/sub1', 'k', 'a', 'viewer')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let locker = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        (db, locker)
+    }
+
+    #[tokio::test]
+    async fn clean_stop_record_waits_past_500ms_sqlite_lock_and_keeps_subscriptions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, locker) = sqlite_with_push_subscription(&dir).await;
+        // Hold BEGIN IMMEDIATE for 800 ms (longer than the old 500 ms limit, well within 3 s).
+        let mut lock_conn = locker.acquire().await.unwrap();
+        sqlx::raw_sql("BEGIN IMMEDIATE")
+            .execute(&mut *lock_conn)
+            .await
+            .unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            sqlx::raw_sql("ROLLBACK")
+                .execute(&mut *lock_conn)
+                .await
+                .unwrap();
+        });
+        let lines = ta_db::viewer_log::capture(|| async {
+            assert!(record_clean_stop(&db, CLEAN_STOP_RECORD_TIMEOUT).await);
+        })
+        .await;
+        release.await.unwrap();
+        assert!(lines.is_empty(), "unexpected warning: {lines:?}");
+        assert_eq!(
+            ta_viewer_events::clean_stop::settle(&db).await.unwrap(),
+            0,
+            "subscription must survive a normal restart when SQLite was briefly locked"
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_stop_record_timeout_warns_and_clears_subscriptions_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, locker) = sqlite_with_push_subscription(&dir).await;
+        let mut lock_conn = locker.acquire().await.unwrap();
+        sqlx::raw_sql("BEGIN IMMEDIATE")
+            .execute(&mut *lock_conn)
+            .await
+            .unwrap();
+        let lines = ta_db::viewer_log::capture(|| async {
+            assert!(!record_clean_stop(&db, Duration::from_millis(150)).await);
+        })
+        .await;
+        sqlx::raw_sql("ROLLBACK")
+            .execute(&mut *lock_conn)
+            .await
+            .unwrap();
+        assert!(
+            lines.iter().any(|l| l.contains(CLEAN_STOP_NOT_RECORDED)),
+            "{lines:?}"
+        );
+        assert_eq!(
+            ta_viewer_events::clean_stop::settle(&db).await.unwrap(),
+            1,
+            "without a clean-stop record, the next start must clear stored push subscriptions"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_settle_stops_waiting_for_a_persistent_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, locker) = sqlite_with_push_subscription(&dir).await;
+        let held = locker.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let shutdown = std::future::ready(Ok(()));
+        tokio::pin!(shutdown);
+        let lines = ta_db::viewer_log::capture(|| async {
+            let stop = settle_or_record_on_shutdown(&db, &mut shutdown, Duration::from_millis(150));
+            let result = tokio::time::timeout(Duration::from_secs(1), stop).await;
+            held.rollback().await.unwrap();
+            assert_eq!(
+                result.expect("shutdown must have a deadline").unwrap(),
+                None
+            );
+        })
+        .await;
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("timed out checking push subscriptions"))
+        );
+        assert_eq!(ta_viewer_events::clean_stop::settle(&db).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_settle_finishes_settle_and_records_clean_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, locker) = sqlite_with_push_subscription(&dir).await;
+        // Start from a clean previous stop so the subscription is valid.
+        ta_viewer_events::clean_stop::record(&db).await.unwrap();
+        let mut lock_conn = locker.acquire().await.unwrap();
+        sqlx::raw_sql("BEGIN IMMEDIATE")
+            .execute(&mut *lock_conn)
+            .await
+            .unwrap();
+        let (tx, rx) = oneshot::channel::<()>();
+        let shutdown = async move {
+            let _ = rx.await;
+            Ok::<(), &'static str>(())
+        };
+        tokio::pin!(shutdown);
+        // Trigger shutdown while settle() is blocked on the SQLite write lock,
+        // then release the lock shortly after.
+        let trigger = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = tx.send(());
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            sqlx::raw_sql("ROLLBACK")
+                .execute(&mut *lock_conn)
+                .await
+                .unwrap();
+        });
+        let outcome = settle_or_record_on_shutdown(&db, &mut shutdown, CLEAN_STOP_RECORD_TIMEOUT)
+            .await
+            .unwrap();
+        trigger.await.unwrap();
+        assert_eq!(outcome, None, "must report shutdown instead of continuing");
+        assert_eq!(
+            ta_viewer_events::clean_stop::settle(&db).await.unwrap(),
+            0,
+            "next start must keep stored push subscriptions after stop-during-startup"
+        );
     }
 }

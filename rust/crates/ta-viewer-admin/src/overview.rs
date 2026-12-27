@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use ta_db::Database;
 use ta_scope::Principal;
 
-use crate::{Admin, Params, Result, bad, now, object, timestamp};
+use crate::{Admin, Params, Result, bad, now, object, retry, timestamp};
 
 #[derive(sqlx::FromRow)]
 struct Chat {
@@ -188,15 +188,17 @@ pub async fn set_setting(admin: Admin, Path(key): Path<String>, body: Bytes) -> 
     }
     let value = setting(&data["value"], false);
     with_pool!(admin.db, pool, {
-        sqlx::query(
-            "INSERT INTO app_settings (key, value, updated_at)
-            VALUES ($1, $2, $3) ON CONFLICT(key) DO UPDATE
-            SET value = excluded.value, updated_at = excluded.updated_at",
-        )
-        .bind(&key)
-        .bind(&value)
-        .bind(ta_db::Stamp(now()))
-        .execute(pool)
+        retry(|| {
+            sqlx::query(
+                "INSERT INTO app_settings (key, value, updated_at)
+                VALUES ($1, $2, $3) ON CONFLICT(key) DO UPDATE
+                SET value = excluded.value, updated_at = excluded.updated_at",
+            )
+            .bind(&key)
+            .bind(&value)
+            .bind(ta_db::Stamp(now()))
+            .execute(pool)
+        })
         .await?;
     });
     admin

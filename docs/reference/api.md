@@ -31,7 +31,7 @@ With no mode configured, every protected route answers 503 `Viewer authenticatio
 `POST /api/login` takes `{"username": "...", "password": "..."}`. It checks viewer accounts first, then the master credentials from the environment. On success it sets the `viewer_auth` cookie and answers:
 
 ```json
-{"success": true, "role": "master", "username": "admin"}
+{"success": true, "role": "master", "username": "admin", "no_download": false}
 ```
 
 `role` is `master` or `viewer`.
@@ -200,9 +200,9 @@ All of these need any login.
 | Method and path | Parameters | Response |
 |-----------------|-----------|----------|
 | `GET /api/accounts` | None | `{accounts: [{id, label}]}`. `label` is `TG_ACCOUNT_<N>_LABEL` when set; otherwise `default` for the first account and `account<N>` for the others. |
-| `GET /api/chats` | `limit` default 50, 1 to 1000. `offset`. `search` matches the title, the first or last name, the full "first last" name, or the username with or without a leading `@`. `archived` true or false. `folder` is the `ref` of a folder from `GET /api/folders`. `folder_id` is the older numeric form: add `folder_account_id` when two accounts have a folder with the same id. | `{chats, total, limit, offset, has_more}`, ordered newest `last_message_date` first (chats with no messages last). Each chat carries `ref`, `avatar_url`, `accounts`, `account_deleted_at` and `preview`, its newest message for the list's second line. See [The chat list preview](#the-chat-list-preview) and [Deleted accounts](#deleted-accounts). |
+| `GET /api/chats` | `limit` default 50, 1 to 1000. `offset`. `search` matches the title, the first or last name, the full "first last" name, or the username with or without a leading `@`. `archived` true or false. `folder` is the `ref` of a folder from `GET /api/folders`. `folder_id` is the older numeric form. Two accounts can have a folder with the same id, and `folder_id` alone then lists the chats of both. Add `folder_account_id`, an `id` from `GET /api/accounts`, to choose one account. `folder` names one folder of one account, so it needs neither, and it wins when you send both forms. | `{chats, total, limit, offset, has_more}`, ordered newest `last_message_date` first (chats with no messages last). Each chat carries `ref`, `avatar_url`, `accounts`, `account_deleted_at` and `preview`, its newest message for the list's second line. See [The chat list preview](#the-chat-list-preview) and [Deleted accounts](#deleted-accounts). |
 | `GET /api/chats/{chat_ref}` | None | One chat, with these fields: `ref`, `id`, `account_id`, `accounts`, `type`, `title`, `username`, `first_name`, `last_name`, `phone`, `description`, `participants_count`, `is_forum`, `is_archived`, `avatar_photo_id`, `avatar_url` and `account_deleted_at`. A field with no value is `null`. Four fields of a list row are not here: `last_message_date`, `last_synced_message_id`, `created_at` and `updated_at`. `preview` is not here either |
-| `GET /api/folders` | None | `{folders}` with chat counts limited to what the caller can see |
+| `GET /api/folders` | None | `{folders}`. Each folder has `ref`, `id`, `title`, `emoticon`, `sort_order` and `chat_count`. `ref` is the value for `folder` in `GET /api/chats`. `id` is the value for `folder_id`, and two accounts can use the same one. `chat_count` counts only the chats the caller can see, and a folder without any is left out |
 | `GET /api/archived/count` | None | `{count}` |
 
 ### Deleted accounts
@@ -342,7 +342,9 @@ All of these need any login. Results cover only chats the caller can see.
 | `GET /api/tags/{tag}` | `scope` is `chat`, `mine` or `all`, default `all`. `chat_ref`, required with `scope=chat`. `hide_service` and `hide_pending_media`, default false, only with `scope=chat`. `limit` default 50, up to 200. `offset`. | `{tag, results, has_more, truncated, total, total_capped}` (`total` and `total_capped` appear on the first page, `offset=0`, and are `null` after it) |
 | `GET /api/changes` | `since` ISO, inclusive. `cursor` from `next_cursor`, to page older. `before` ISO, exclusive (older date-only bound). `limit` default 50, up to 200. `chat_ref` for one chat. `reactions=true` adds reactions taken back. | `{changes, next_cursor, next_before}` |
 
-`/api/search/messages` is a word-prefix full-text search across chats, newest first. Each result has `id`, `date`, `text`, `sender_name`, `sender_account_id`, `is_deleted`, `topic_title`, `matched_in` and a `chat` object with `ref`, `title`, `first_name`, `last_name`, `username`, `type`, `is_forum`, `account_deleted_at`, `avatar_url` and `account_id`, the archived account the chat belongs to (the same number `GET /api/chats` gives as `account_id`). 9.x sent no `account_id` in a hit.
+`/api/search/messages` is a word-prefix full-text search across chats, newest first. Each result has `id`, `date`, `text`, `sender_name`, `sender_account_id`, `is_deleted`, `topic_id`, `topic_title`, `matched_in` and a `chat` object with `ref`, `title`, `first_name`, `last_name`, `username`, `type`, `is_forum`, `account_deleted_at`, `avatar_url` and `account_id`, the archived account the chat belongs to (the same number `GET /api/chats` gives as `account_id`). 9.x sent no `account_id` in a hit.
+
+In a forum chat, `topic_id` is the id of the hit's topic. Pass it as `topic_id` to `GET /api/chats/{chat_ref}/messages`, `/messages/by-date` or `/messages/dates` to open the hit in its topic. A message without a topic belongs to General, which has id `1`. `topic_id` and `topic_title` are both `null` in a chat without topics, and when the archive has no record of the topic. Two topics of one chat can have the same title, so use the id as the key.
 
 `/api/tags/{tag}` takes a `#hashtag` or a `$CASHTAG` and answers 400 for anything else. Encode `#` as `%23` in the URL:
 

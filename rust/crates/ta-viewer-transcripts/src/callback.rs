@@ -1,4 +1,4 @@
-use crate::{Error, Result, db};
+use crate::{Error, Result, db, queue::retry};
 use axum::{
     Router,
     body::to_bytes,
@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     routing::post,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 use ta_db::Database;
 use ta_transcription::{
     CALLBACK_MAX_BYTES, Outcome, WebhookError, WebhookKey, job_outcome, metadata_hash,
@@ -96,7 +96,8 @@ async fn callback(
     if metadata_hash(&data).is_none() {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let server = db::server(&db).await?;
+    let begun = Instant::now();
+    let server = retry(begun, || db::server(&db)).await?;
     let version = server
         .version
         .as_deref()
@@ -106,7 +107,7 @@ async fn callback(
     // answers; both wait for the backup's own submission or straggler poll.
     let job = data["job_id"].as_str().filter(|s| !s.is_empty());
     if let (Some(job), Some(outcome)) = (job, job_outcome(&data, version)) {
-        let changes = fill(&db, job, outcome).await?;
+        let changes = retry(begun, || fill(&db, job, &outcome)).await?;
         if let Some(sender) = parts.extensions.get::<Sender<TranscriptChange>>() {
             for change in changes {
                 let _ = sender.send(change);
@@ -145,8 +146,8 @@ type Changed = (i64, i64, String, String);
 // One statement applies the archive-wide replay check and fan-out together.
 // A job can fill several rows that hold it, but never replace recorded fields.
 // The signal targets are read in the same transaction: if that read fails,
-// nothing commits, so the sender's retry fills and signals again.
-async fn fill(db: &Database, job: &str, outcome: Outcome) -> Result<Vec<TranscriptChange>> {
+// nothing commits, so a retry, ours or the sender's, fills and signals again.
+async fn fill(db: &Database, job: &str, outcome: &Outcome) -> Result<Vec<TranscriptChange>> {
     let (status, source, error, engine, version, result) = match outcome {
         Outcome::Done {
             source,
@@ -158,7 +159,7 @@ async fn fill(db: &Database, job: &str, outcome: Outcome) -> Result<Vec<Transcri
             source,
             None,
             Some(engine_name),
-            engine_version,
+            engine_version.as_ref(),
             Some(transcript),
         ),
         Outcome::Failed {
@@ -170,8 +171,8 @@ async fn fill(db: &Database, job: &str, outcome: Outcome) -> Result<Vec<Transcri
             "failed",
             source,
             Some(error),
-            engine_name,
-            engine_version,
+            engine_name.as_ref(),
+            engine_version.as_ref(),
             None,
         ),
     };

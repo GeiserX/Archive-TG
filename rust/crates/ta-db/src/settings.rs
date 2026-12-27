@@ -3,6 +3,19 @@ use crate::{Database, Error, Result};
 use std::path::Path;
 use url::Url;
 
+/// Stored transcripts are visible without a server, but an invalid server
+/// address disables them. Match the transcription status route.
+pub fn viewer_transcripts_enabled(get: impl Fn(&str) -> Option<String>) -> bool {
+    let flag = get("TRANSCRIPTION_ENABLED").unwrap_or_default();
+    let url = get("TRANSCRIPTION_URL").unwrap_or_default();
+    matches!(
+        flag.trim().to_ascii_lowercase().as_str(),
+        "" | "true" | "1" | "on" | "yes"
+    ) && (url.trim().is_empty()
+        || Url::parse(url.trim())
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some()))
+}
+
 impl Database {
     /// DATABASE_URL takes priority over DB_TYPE. The config parser has already
     /// resolved DATABASE_PATH, DATABASE_DIR, DB_PATH and BACKUP_PATH in order.

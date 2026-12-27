@@ -141,7 +141,7 @@ ROUTES: dict[tuple[str, str], tuple[Field, ...]] = {
         "setup_required",
         "oidc_enabled",
     ),
-    ("POST", "/api/login"): _fields(BOOLEAN, "success"),
+    ("POST", "/api/login"): _fields(BOOLEAN, "success", "no_download"),
     ("POST", "/api/logout"): _fields(BOOLEAN, "success"),
     ("POST", "/auth/token"): _fields(BOOLEAN, "success", "no_download"),
     ("GET", "/api/stats"): _fields(UTC_TIME, "stats_calculated_at", "last_backup_time")
@@ -393,12 +393,19 @@ def opaque_ref(value, accounts: set[int]) -> bool:
     return isinstance(value, str) and OPAQUE_REF.fullmatch(value) is not None
 
 
-# Route -> (list field, object inside each row or None for the row itself, {key that
-# object gains in v10: the check the candidate's value must pass}).
+def downloads_allowed(value, accounts: set[int]) -> bool:
+    return value is False
+
+
+# Route -> (list field or None for the answer itself, object inside each row or None for
+# the row itself, {key that object gains in v10: the check the candidate's value must pass}).
 # Ledger row 103: each folder names its account so two accounts' folder 2 stay apart,
 # first as account_id (F047), then as an opaque ref (#882).
 # Ledger row 110: each search hit names the account of its chat (#996).
+# The sign-in answer says if downloads are off (#1100). Both harnesses sign in as the
+# master account, which can always download.
 V10_ADDED = {
+    "/api/login": (None, None, {"no_download": downloads_allowed}),
     "/api/folders": ("folders", None, {"account_id": listed_account, "ref": opaque_ref}),
     "/api/search/messages": ("results", "chat", {"account_id": listed_account}),
 }
@@ -427,11 +434,23 @@ def expect_v10_added(url: str, expected: dict, candidate: dict, accounts: set[in
     body, theirs = expected.get("body"), candidate.get("body")
     if not isinstance(body, dict) or not isinstance(theirs, dict):
         return expected
-    rows, their_rows = body.get(field_name), theirs.get(field_name)
+    updated = copy.deepcopy(body)
+    if field_name is None:
+        rows, their_rows = [updated], [theirs]
+    else:
+        rows, their_rows = updated.get(field_name), theirs.get(field_name)
     if not isinstance(rows, list) or not isinstance(their_rows, list) or len(rows) != len(their_rows):
         return expected
-    updated = copy.deepcopy(body)
-    for row, their_row in zip(updated[field_name], their_rows, strict=True):
+    for row, their_row in zip(rows, their_rows, strict=True):
+        # Search adds topic_id on the hit itself and account_id inside its chat.
+        # The 9.x join returns a non-null title exactly when a topic exists.
+        if url.partition("?")[0] == "/api/search/messages" and isinstance(row, dict) and isinstance(their_row, dict):
+            if "topic_title" in row and "topic_id" not in row:
+                topic = their_row.get("topic_id")
+                if row["topic_title"] is None:
+                    row["topic_id"] = None
+                elif type(topic) is int and topic > 0:
+                    row["topic_id"] = topic
         if inner is not None:
             row = row.get(inner) if isinstance(row, dict) else None
             their_row = their_row.get(inner) if isinstance(their_row, dict) else None

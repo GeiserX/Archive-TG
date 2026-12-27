@@ -192,13 +192,47 @@ pub async fn action(
     }
 }
 
+pub(crate) fn open_connections(app: &App) -> usize {
+    app.settings
+        .connections
+        .min(tokio::sync::Semaphore::MAX_PERMITS)
+        .saturating_sub(app.connections.available_permits())
+}
+
+pub(crate) struct ConnectionGuard<'a> {
+    app: &'a App,
+    permit: Option<tokio::sync::SemaphorePermit<'a>>,
+}
+
+impl Drop for ConnectionGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.permit.take());
+        log::info(format_args!(
+            "WebSocket disconnected. Total connections: {}",
+            open_connections(self.app)
+        ));
+    }
+}
+
+pub(crate) fn track_connection(app: &App) -> Option<ConnectionGuard<'_>> {
+    let permit = app.connections.try_acquire().ok()?;
+    log::info(format_args!(
+        "WebSocket connected. Total connections: {}",
+        open_connections(app)
+    ));
+    Some(ConnectionGuard {
+        app,
+        permit: Some(permit),
+    })
+}
+
 async fn run(
     mut socket: WebSocket,
     app: Arc<App>,
     identity: Identity,
     mut ended: Option<watch::Receiver<()>>,
 ) {
-    let Ok(_permit) = app.connections.try_acquire() else {
+    let Some(_connection) = track_connection(&app) else {
         log::warn(format_args!(
             "WebSocket refused: connection cap reached ({})",
             app.settings.connections

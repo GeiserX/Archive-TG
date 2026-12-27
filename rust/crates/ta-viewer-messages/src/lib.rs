@@ -59,11 +59,8 @@ impl ViewerSettings {
                     .unwrap_or_else(|| "/data/backups".into()),
             )
             .join("media"),
-            transcripts: ta_config::environment::var("TRANSCRIPTION_ENABLED").map_or(true, |s| {
-                matches!(
-                    s.trim().to_ascii_lowercase().as_str(),
-                    "" | "1" | "true" | "yes" | "on"
-                )
+            transcripts: ta_db::viewer_transcripts_enabled(|key| {
+                ta_config::environment::var(key).ok()
             }),
             attempts: ta_config::environment::var("MEDIA_MAX_DOWNLOAD_ATTEMPTS")
                 .ok()

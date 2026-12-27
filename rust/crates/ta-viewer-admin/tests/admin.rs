@@ -1582,3 +1582,176 @@ async fn audit_log_query_validation_matches_9x_table() {
         }
     }
 }
+
+/// Every edit of a share link and an account while the database refuses writes
+/// for a while, which `refuse` starts and ends. Each works and is stored once.
+async fn edits_outlast_a_refusal(db: &Database, refuse: impl AsyncFn(bool)) {
+    use std::time::{Duration, Instant};
+    const OUTAGE: Duration = Duration::from_secs(3);
+
+    let app = router(db.clone()).layer(Extension(master()));
+    let link = |label| json!({"label": label, "allowed_chat_refs": ["one"]});
+    let account = |name| json!({"username": name, "password": "synthetic-password"});
+    let mut ids = Vec::new();
+    for (path, body) in [
+        ("tokens", link("edited")),
+        ("tokens", link("deleted")),
+        ("viewers", account("edited")),
+        ("viewers", account("deleted")),
+    ] {
+        ids.push(call(&app, "POST", path, body, 200).await["id"].clone());
+    }
+    macro_rules! fetch {
+        ($sql:expr) => {
+            match db {
+                Database::Sqlite(pool) => sqlx::query_scalar($sql).fetch_all(pool).await.unwrap(),
+                Database::Postgres(pool) => sqlx::query_scalar($sql).fetch_all(pool).await.unwrap(),
+            }
+        };
+    }
+    let earlier: Vec<String> = fetch!("SELECT action FROM viewer_audit_log");
+
+    refuse(true).await;
+    let begun = Instant::now();
+    let edit = async |method, path: String, body| {
+        let answer = call(&app, method, &path, body, 200).await;
+        let took = begun.elapsed();
+        // Positive control: each of them met the refusal.
+        assert!(took >= OUTAGE, "{method} {path}: {took:?}");
+        answer
+    };
+    let (_, new_link, new_account, ..) = tokio::join!(
+        async {
+            tokio::time::sleep(OUTAGE).await;
+            refuse(false).await;
+        },
+        edit("POST", "tokens".into(), link("new")),
+        edit("POST", "viewers".into(), account("newcomer")),
+        edit(
+            "PUT",
+            format!("tokens/{}", ids[0]),
+            json!({"no_download": true})
+        ),
+        edit("DELETE", format!("tokens/{}", ids[1]), Value::Null),
+        edit(
+            "PUT",
+            format!("viewers/{}", ids[2]),
+            json!({"is_active": 0})
+        ),
+        edit("DELETE", format!("viewers/{}", ids[3]), Value::Null),
+        edit("PUT", "settings/sample".into(), json!({"value": "on"})),
+    );
+    assert_eq!(new_link["token"].as_str().map(str::len), Some(64));
+
+    let links: Vec<String> = fetch!(
+        "SELECT label FROM viewer_tokens WHERE label <> 'edited' OR no_download = 1 ORDER BY label"
+    );
+    assert_eq!(links, ["edited", "new"]);
+    let accounts: Vec<String> = fetch!(
+        "SELECT username FROM viewer_accounts WHERE username <> 'edited' OR is_active = 0 ORDER BY username"
+    );
+    assert_eq!(accounts, ["edited", "newcomer"]);
+    assert!(new_account["id"].is_number());
+    let settings: Vec<String> = fetch!("SELECT value FROM app_settings WHERE key = 'sample'");
+    assert_eq!(settings.len(), 1);
+    let mut recorded: Vec<String> = fetch!("SELECT action FROM viewer_audit_log ORDER BY id");
+    let mut recorded = recorded.split_off(earlier.len());
+    recorded.sort();
+    let mut expected = [
+        format!("token_created:{}", new_link["id"]),
+        "viewer_created".into(),
+        format!("token_updated:{}", ids[0]),
+        format!("token_deleted:{}", ids[1]),
+        "viewer_updated:edited".into(),
+        "viewer_deleted:deleted".into(),
+        "setting_updated:sample".into(),
+    ];
+    expected.sort();
+    assert_eq!(recorded, expected, "each edit is recorded once");
+}
+
+/// Another program holds the write lock longer than one wait of the viewer.
+#[tokio::test]
+async fn edits_outlast_a_sqlite_lock_longer_than_one_wait() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let dir = std::env::temp_dir().join(format!(
+        "ta-admin-lock-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(dir.join("archive.db"))
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let pool = SqlitePoolOptions::new()
+        .connect_with(options.clone().busy_timeout(Duration::from_millis(100)))
+        .await
+        .unwrap();
+    let db = Database::Sqlite(pool.clone());
+    db.migrate().await.unwrap();
+    let other = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let held = tokio::sync::Mutex::new(None);
+    edits_outlast_a_refusal(&db, async |refuse| {
+        let lock = match refuse {
+            true => Some(other.begin_with("BEGIN IMMEDIATE").await.unwrap()),
+            false => None,
+        };
+        if let Some(held) = std::mem::replace(&mut *held.lock().await, lock) {
+            held.rollback().await.unwrap();
+        }
+    })
+    .await;
+    pool.close().await;
+    other.close().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// PostgreSQL runs, but accepts no connection to this database for a while.
+#[tokio::test]
+#[ignore = "requires an empty admin_test database on a private PostgreSQL socket"]
+async fn postgres_edits_outlast_a_database_that_accepts_no_connections() {
+    use sqlx::postgres::{PgConnectOptions, PgPool, PgSslMode};
+
+    let options = PgConnectOptions::new()
+        .socket(std::env::var("TA_ADMIN_TEST_SOCKET").unwrap())
+        .port(5432)
+        .username("fixture")
+        .ssl_mode(PgSslMode::Disable);
+    let server = PgPool::connect_with(options.clone().database("postgres"))
+        .await
+        .unwrap();
+    let pool = PgPool::connect_with(options.database("admin_test"))
+        .await
+        .unwrap();
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let db = Database::Postgres(pool);
+    db.migrate().await.unwrap();
+    edits_outlast_a_refusal(&db, async |refuse| {
+        let statements: &[&'static str] = match refuse {
+            true => &[
+                "ALTER DATABASE admin_test ALLOW_CONNECTIONS false",
+                "SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
+                 WHERE datname='admin_test'",
+            ],
+            false => &["ALTER DATABASE admin_test ALLOW_CONNECTIONS true"],
+        };
+        for statement in statements {
+            sqlx::query(*statement).execute(&server).await.unwrap();
+        }
+    })
+    .await;
+    db.close().await;
+}

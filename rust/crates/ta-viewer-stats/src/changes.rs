@@ -29,17 +29,25 @@ struct Filter {
     limit: usize,
 }
 
-/// The accounts and ids of the few chats a request is about. PostgreSQL reads
-/// their events first instead of walking the newest events of the archive.
-/// The two lists are matched apart, so they can name more chats than that:
-/// the grants and `chat` still decide what the feed shows.
+/// The accounts and ids of the few or quiet chats a request is about.
+/// PostgreSQL reads their events first instead of walking the newest events of
+/// the archive. The two lists are matched apart, so they can name more chats
+/// than that: the grants and `chat` still decide what the feed shows.
 struct Keys {
     accounts: Vec<i64>,
     chats: Vec<i64>,
+    /// Whether a stream starts from these chats, by [Kind].
+    starts: [bool; 4],
 }
 
-/// A login with more chats than this walks the events, newest first.
+/// A login with at most this many chats starts from them, however large they are.
 const FEW: usize = 100;
+
+/// A longer list, or a login limited to accounts, starts a stream from its
+/// chats while these hold at most this many rows the stream would read. With
+/// more, or with more pairs of account and chat than that, it walks the events,
+/// newest first, which fills a page quickly for busy chats.
+const FEW_ROWS: usize = 10_000;
 
 impl Keys {
     async fn of(
@@ -69,9 +77,85 @@ impl Keys {
                     .fetch_one(pool)
                     .await?
             }
-            _ => return Ok(None),
+            (None, _, None) if principal.scope.allowed_accounts().is_none() => return Ok(None),
+            _ => return Self::quiet(pool, principal).await,
         };
-        Ok(Some(Self { accounts, chats }))
+        Ok(Some(Self {
+            accounts,
+            chats,
+            starts: [true; 4],
+        }))
+    }
+
+    // Each count reads the index that the stream itself starts from, and stops
+    // at the limit. The indexes on media and message_versions start with the
+    // chat, so there the rows of every account count.
+    async fn quiet(pool: &sqlx::PgPool, principal: &Principal) -> Result<Option<Self>> {
+        let scope = &principal.scope;
+        let accounts: Option<Vec<i64>> = scope
+            .allowed_accounts()
+            .map(|ids| ids.iter().copied().collect());
+        let refs: Option<Vec<&str>> = scope
+            .allowed_chat_refs()
+            .map(|refs| refs.iter().map(String::as_str).collect());
+        let by_chat = |table: &str| {
+            format!("(SELECT 1 FROM {table} r WHERE r.chat_id=c.id LIMIT {FEW_ROWS}+1)")
+        };
+        let by_pair = |table: &str| {
+            format!(
+                "(SELECT 1 FROM unnest(accounts) a(id) CROSS JOIN LATERAL (
+                     SELECT 1 FROM {table} r WHERE r.account_id=a.id AND r.chat_id=c.id LIMIT {FEW_ROWS}+1
+                 ) r)"
+            )
+        };
+        let few = |rows: &str| {
+            format!(
+                "cardinality(accounts)::bigint*cardinality(chats)<={FEW_ROWS} AND
+                 (SELECT COUNT(*) FROM (SELECT 1 FROM unnest(chats) c(id) CROSS JOIN LATERAL ({rows}) r
+                  LIMIT {FEW_ROWS}+1) n)<={FEW_ROWS}"
+            )
+        };
+        let deleted = few(&by_pair("messages"));
+        let edited = few(&by_chat("message_versions"));
+        let media = [by_chat("media"), by_pair("media_versions")];
+        let transcript = few(&media.join(" UNION ALL "));
+        let reaction = few(&by_pair("reaction_history"));
+        let mut tx = pool.begin().await?;
+        // As for the streams: no parallel workers. JIT would take longer than
+        // the counts. A bitmap scan reads a whole chat before its limit, and
+        // where one chat holds most rows, PostgreSQL would read the whole
+        // table for each quiet one.
+        sqlx::raw_sql(
+            "SET LOCAL max_parallel_workers_per_gather=0; SET LOCAL jit=off;
+             SET LOCAL enable_bitmapscan=off; SET LOCAL enable_seqscan=off",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let (accounts, chats, deleted, edited, transcript, reaction) =
+            sqlx::query_as(AssertSqlSafe(format!(
+                "WITH keys AS MATERIALIZED (
+                     SELECT COALESCE(array_agg(DISTINCT account_id::bigint), '{{}}') AS accounts,
+                            COALESCE(array_agg(DISTINCT id), '{{}}') AS chats
+                     FROM chats WHERE ($1::bigint[] IS NULL OR account_id=ANY($1))
+                                  AND ($2::text[] IS NULL OR ref=ANY($2))
+                 )
+                 SELECT accounts, chats, {deleted}, {edited}, {transcript}, {reaction} FROM keys"
+            )))
+            .bind(accounts)
+            .bind(refs)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let mut starts = [false; 4];
+        starts[Kind::Deleted as usize] = deleted;
+        starts[Kind::Edited as usize] = edited;
+        starts[Kind::Transcript as usize] = transcript;
+        starts[Kind::Reaction as usize] = reaction;
+        Ok(Some(Self {
+            accounts,
+            chats,
+            starts,
+        }))
     }
 }
 
@@ -461,7 +545,8 @@ pub(crate) fn stream_sql(db: &Database, kind: Kind, after: bool, few: bool) -> S
 async fn stream(db: &Database, filter: &Filter, kind: Kind) -> Result<Vec<Event>> {
     let Grants([ids, accounts, refs]) = &filter.grants;
     let after = filter.after.as_ref();
-    let sql = stream_sql(db, kind, after.is_some(), filter.keys.is_some());
+    let keys = filter.keys.as_ref().filter(|k| k.starts[kind as usize]);
+    let sql = stream_sql(db, kind, after.is_some(), keys.is_some());
     let rank = after.map_or(0, |p| kind as i64 - p.kind.0 as i64);
     let [a, b, c] = after.map_or([0; 3], |p| p.keys);
     macro_rules! query {
@@ -486,7 +571,7 @@ async fn stream(db: &Database, filter: &Filter, kind: Kind) -> Result<Vec<Event>
         Database::Sqlite(pool) => query!(ta_db::Stamp).fetch_all(pool).await?,
         Database::Postgres(pool) => {
             let query = query!(std::convert::identity);
-            let Some(keys) = &filter.keys else {
+            let Some(keys) = keys else {
                 return Ok(query.fetch_all(pool).await?);
             };
             let mut tx = pool.begin().await?;

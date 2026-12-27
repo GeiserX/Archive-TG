@@ -34,14 +34,18 @@ def without_v10_additions(diff, rust_side, where):
     if where.startswith("postgresql"):
         key = f"index-only-in-{rust_side}:media_transcripts.ix_media_transcripts_event_at"
         assert diff.pop(key, None), (where, "no PostgreSQL transcript event index")
+    elif where.startswith("sqlite"):
+        key = f"index-only-in-{rust_side}:messages.idx_messages_account_chat_date_desc"
+        assert diff.pop(key, None), (where, "no SQLite chat page index")
     return diff
 
 
 NAMES = ("orm", "alembic", "fresh", "early", "avatar", "partial", "reference")
 # The SQLite indexes v10 may add to a 9.x archive: expression indexes for
-# the change feed. Reflection skips expression indexes, so they are listed by
+# the change feed and the chat page index. Reflection skips expressions, so check by
 # name from sqlite_schema.
 V10_INDEXES = {
+    "idx_messages_account_chat_date_desc",
     "ix_message_versions_event_at",
     "ix_reaction_history_event_at",
     "ix_messages_deleted_event_at",

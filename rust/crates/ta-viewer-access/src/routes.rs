@@ -41,10 +41,8 @@ fn clear(response: &mut Response, cache: bool) {
 }
 
 fn success(auth: &Auth, meta: &RequestInfo, key: &str, user: &Identity) -> Response {
-    let mut body = json!({"success":true,"role":user.role,"username":user.username});
-    if user.role == "token" {
-        body["no_download"] = json!(user.no_download)
-    }
+    let body = json!({"success":true,"role":user.role,"username":user.username,
+        "no_download":user.no_download});
     let mut response = Json(body).into_response();
     set_session(&mut response, auth, meta, key);
     response

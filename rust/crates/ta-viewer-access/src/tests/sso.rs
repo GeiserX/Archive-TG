@@ -102,6 +102,8 @@ struct Provider {
     anonymous: AtomicBool,
     authorization: Mutex<HashMap<String, String>>,
     overrides: Mutex<Value>,
+    // Fields that replace those of the discovery document.
+    metadata: Mutex<HashMap<String, Value>>,
 }
 
 fn mock(db: &Database, mut cfg: Config, post: bool) -> (Router, Arc<Provider>) {
@@ -125,6 +127,8 @@ fn mock(db: &Database, mut cfg: Config, post: bool) -> (Router, Arc<Provider>) {
                     metadata["token_endpoint_auth_methods_supported"] =
                         json!(["client_secret_post"]);
                 }
+                let changed = p.metadata.lock().unwrap().clone();
+                metadata.as_object_mut().unwrap().extend(changed);
                 response(metadata)
             }
             "/keys" => {
@@ -788,6 +792,119 @@ async fn oidc_logging_reports_startup_discovery_and_token_failures_without_secre
     );
 }
 
+/// Start a login at a provider that publishes `metadata` and answers the key
+/// address with `keys`. Returns the log of the refusal.
+async fn refused_discovery(secret: &str, metadata: Value, keys: HttpResponse) -> Vec<String> {
+    let db = memory().await;
+    let mut cfg = settings(&[("OIDC_CLIENT_SECRET", secret)]);
+    cfg.oidc
+        .as_mut()
+        .unwrap()
+        .mock(move |req| match req.uri().path() {
+            "/tenant/.well-known/openid-configuration" => response(metadata.clone()),
+            "/keys" => keys.clone(),
+            other => panic!("unexpected path {other}"),
+        });
+    let a = app(&db, cfg);
+    crate::log::capture(|| async {
+        let reply = request(&a, START, "", &[], 302).await;
+        failed(&reply, "provider_unavailable");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_failed_signing_key_fetch_names_the_http_status() {
+    for status in [503, 404] {
+        let keys = http::Response::builder()
+            .status(status)
+            .body(b"synthetic provider body".to_vec())
+            .unwrap();
+        assert_eq!(
+            refused_discovery("synthetic", document(), keys).await,
+            [format!(
+                "WARNING - OIDC discovery failed: Single sign-on signing key fetch failed (HTTP {status})"
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_unusable_provider_configuration_names_its_cause() {
+    // `None` removes the field.
+    let edited = |edits: &[(&str, Option<Value>)]| {
+        let mut metadata = document();
+        for (name, value) in edits {
+            let fields = metadata.as_object_mut().unwrap();
+            fields.remove(*name);
+            fields.extend(value.clone().map(|value| ((*name).to_owned(), value)));
+        }
+        metadata
+    };
+    const ALGORITHMS: &str = "id_token_signing_alg_values_supported";
+    const SHORT: &str = "short-test-secret";
+    for (secret, metadata, cause) in [
+        (
+            SHORT,
+            edited(&[("token_endpoint", None)]),
+            "The provider's discovery document has no token_endpoint",
+        ),
+        (
+            SHORT,
+            edited(&[("token_endpoint", Some(json!("SYNTHETIC_PROVIDER_VALUE")))]),
+            "The provider's discovery document cannot be read",
+        ),
+        (
+            SHORT,
+            json!("SYNTHETIC_PROVIDER_VALUE"),
+            "The provider's discovery document cannot be read",
+        ),
+        (
+            SHORT,
+            edited(&[(ALGORITHMS, None)]),
+            "The provider has a jwks_uri but no id_token_signing_alg_values_supported",
+        ),
+        (
+            SHORT,
+            edited(&[("jwks_uri", None), (ALGORITHMS, None)]),
+            "The provider has no jwks_uri, so OIDC_CLIENT_SECRET needs at least 32 bytes",
+        ),
+        (
+            SHORT,
+            edited(&[(ALGORITHMS, Some(json!(["ES256K"])))]),
+            "The provider lists no signing method that the viewer knows",
+        ),
+        (
+            CLIENT_SECRET,
+            edited(&[("jwks_uri", None), (ALGORITHMS, Some(json!(["RS256"])))]),
+            "The provider has no jwks_uri and does not list HS256 as a signing method",
+        ),
+        // A longer secret would not help here.
+        (
+            SHORT,
+            edited(&[("jwks_uri", None), (ALGORITHMS, Some(json!(["RS256"])))]),
+            "The provider has no jwks_uri and does not list HS256 as a signing method",
+        ),
+    ] {
+        // The whole line: no secret, no length of it, no value of the provider.
+        assert_eq!(
+            refused_discovery(secret, metadata, response(json!({"keys":[]}))).await,
+            [format!("WARNING - OIDC discovery failed: {cause}")]
+        );
+    }
+    // The last two causes, both corrected: the login starts.
+    let db = memory().await;
+    let mut cfg = settings(&[("OIDC_CLIENT_SECRET", CLIENT_SECRET)]);
+    let usable = edited(&[("jwks_uri", None), (ALGORITHMS, Some(json!(["HS256"])))]);
+    cfg.oidc
+        .as_mut()
+        .unwrap()
+        .mock(move |_| response(usable.clone()));
+    let reply = request(&app(&db, cfg), START, "", &[], 302).await;
+    let location = reply.headers[header::LOCATION].to_str().unwrap();
+    assert!(location.starts_with("https://issuer.example/auth?"));
+}
+
 #[tokio::test]
 async fn oidc_logs_redact_provider_body_credentials_and_untrusted_forwarded_header() {
     let db = memory().await;
@@ -892,6 +1009,40 @@ async fn oidc_logs_redact_provider_body_credentials_and_untrusted_forwarded_head
     }
 }
 
+/// The provider signs with EdDSA here.
+#[tokio::test]
+async fn an_unknown_signing_method_in_the_list_does_not_stop_the_login() {
+    let db = memory().await;
+    for (listed, accepted) in [
+        (json!(["RS256", "ES256K"]), false),
+        (json!(["RS256", "Ed25519"]), false),
+        (json!(["ES256K", "EdDSA", "Ed25519"]), true),
+    ] {
+        let (a, p) = mock(&db, settings(&[]), false);
+        let field = "id_token_signing_alg_values_supported".to_owned();
+        p.metadata.lock().unwrap().insert(field, listed);
+        // The login starts with each list. Only a listed method is accepted.
+        let reply = finish(&a, &p, json!({}), false).await;
+        if accepted {
+            session(&reply);
+        } else {
+            failed(&reply, "invalid_token");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_empty_logout_address_only_skips_the_logout_at_the_provider() {
+    let db = memory().await;
+    let (a, p) = mock(&db, settings(&[]), false);
+    let field = "end_session_endpoint".to_owned();
+    p.metadata.lock().unwrap().insert(field, json!(""));
+    let cookie = session(&finish(&a, &p, json!({}), false).await);
+    let cookie = format!("{cookie}; oidc_session=1");
+    let logout = request(&a, "/api/logout", "", &[("cookie", &cookie)], 200).await;
+    assert_eq!(logout.body, json!({"success":true}));
+}
+
 /// A provider that publishes `keys` and signs its ID token with `secret`. The
 /// token names `algorithm` in its header. The override `signature` cuts or
 /// fills the signature to that many bytes.
@@ -953,6 +1104,7 @@ async fn a_key_document_without_keys_is_an_empty_key_set() {
             ("HS256", "another-client-secret-of-42-characters-xxx"),
             ("RS256", CLIENT_SECRET),
             ("none", CLIENT_SECRET),
+            ("ES256K", CLIENT_SECRET),
         ] {
             let (a, p) = shared_secret(&db, keys.clone(), algorithm, secret);
             failed(&finish(&a, &p, json!({}), false).await, "invalid_token");
@@ -1005,7 +1157,8 @@ async fn a_single_sign_on_waits_once_for_a_locked_database() {
     })
     .await;
     let took = begun.elapsed();
-    assert!(took >= WAIT / 2 && took < WAIT * 2, "{took:?} {lines:?}");
+    let retry = ta_db::WRITE_RETRY;
+    assert!(took >= retry / 2 && took < retry * 2, "{took:?} {lines:?}");
     starts(
         &lines,
         &[

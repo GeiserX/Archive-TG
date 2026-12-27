@@ -118,6 +118,10 @@ const HISTORY: &str = "WITH ranked AS (
 SELECT message_id,emoji,count,previous_count,observed_at,source,total FROM returns
 WHERE newest<=20 OR pos=last_pos OR pos=drop_pos OR pos=back_pos ORDER BY message_id,observed_at,id";
 
+// Deliberate v10 order (#914): live reactions are grouped in a BTreeMap keyed
+// by emoji so every archive returns deterministic UTF-8 byte order on SQLite
+// and across all PostgreSQL locales (musl, glibc, ICU), rather than depending
+// on the database collation.
 fn reactions(row: &mut Value, reactions: &[Value], history: Option<&[Value]>) {
     let mut live = BTreeMap::new();
     let mut removed = BTreeMap::new();

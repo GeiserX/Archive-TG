@@ -737,6 +737,27 @@ def test_v10_search_hit_account_is_expected_only_for_a_listed_account(account, d
     assert "account_id" not in python["body"]["results"][0]["chat"]
 
 
+@pytest.mark.parametrize(
+    ("added", "differs"),
+    [
+        ({"no_download": False}, False),  # #1100: the master account can download
+        ({"no_download": True}, True),
+        ({"no_download": 0}, True),  # v10 sends a boolean
+        ({"role": "master"}, True),  # a key v10 does not add
+    ],
+)
+def test_v10_login_may_say_that_downloads_are_allowed(tmp_path, added, differs):
+    def plant(side, viewer, target, found):
+        if viewer == "native":
+            found[answers.LOGIN] = ok({"success": True, **added})
+        return found
+
+    findings, _ = stage(tmp_path, Stub(plant))
+    urls = {item["url"] for item in findings if item["kind"] == "viewer-differs"}
+    assert urls == ({answers.LOGIN} if differs else set()), findings
+    assert kinds(findings) <= {"viewer-differs"}
+
+
 def test_v10_folder_account_differing_between_copies_is_reported(tmp_path):
     def plant(side, viewer, target, found):
         found["/api/accounts"] = ok({"accounts": [{"id": 1, "label": "account 1"}]})
@@ -751,3 +772,33 @@ def test_v10_folder_account_differing_between_copies_is_reported(tmp_path):
         item["kind"] == "viewer-copies-differ" and item["viewer"] == "native" and item["url"] == "/api/folders"
         for item in findings
     ), findings
+
+
+@pytest.mark.parametrize(
+    ("title", "topic_id", "differs"),
+    [
+        (None, None, False),
+        ("General", 1, False),
+        ("Shared title", 5_000_000_000, False),
+        ("Named", None, True),
+        (None, 1, True),
+        ("Named", True, True),
+        ("Named", 0, True),
+        ("Named", "2", True),
+    ],
+)
+def test_v10_search_hit_topic_matches_the_presence_of_a_title(tmp_path, title, topic_id, differs):
+    url = "/api/search/messages?" + urlencode({"q": "orchard", "limit": 100})
+
+    def plant(side, viewer, target, found):
+        for hit in found[url]["body"]["results"]:
+            hit["topic_title"] = title
+            if viewer == "native":
+                hit["topic_id"] = topic_id
+                hit["chat"]["account_id"] = 1
+        return found
+
+    findings, _ = stage(tmp_path, Stub(plant))
+    urls = {item["url"] for item in findings if item["kind"] == "viewer-differs"}
+    assert urls == ({url} if differs else set()), findings
+    assert kinds(findings) <= {"viewer-differs"}

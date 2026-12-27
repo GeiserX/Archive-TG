@@ -254,7 +254,11 @@ fn build() -> Manifest {
                 ],
             ),
         ),
-        route("POST", "/api/login", fields(Boolean, &["success"])),
+        route(
+            "POST",
+            "/api/login",
+            fields(Boolean, &["success", "no_download"]),
+        ),
         route("POST", "/api/logout", fields(Boolean, &["success"])),
         route(
             "POST",

@@ -443,7 +443,7 @@ async fn indexes(url: &str) -> Vec<String> {
         unreachable!()
     };
     let names = sqlx::query_scalar(
-        "SELECT name FROM sqlite_schema WHERE type='index' AND name LIKE 'ix_%_event_at' ORDER BY name",
+        "SELECT name FROM sqlite_schema WHERE type='index' AND (name LIKE 'ix_%_event_at' OR name='idx_messages_account_chat_date_desc') ORDER BY name",
     )
     .fetch_all(pool)
     .await
@@ -486,7 +486,7 @@ async fn warnings(url: &str) -> ta_db::Result<Vec<String>> {
     report.map(|report| report.warning().into_iter().collect())
 }
 
-const SKIPPED: &str = "read-only archive: skipping 4 optional indexes; queries on the change feed will be slower (ix_message_versions_event_at, ix_reaction_history_event_at, ix_messages_deleted_event_at, ix_media_transcripts_event_at)";
+const SKIPPED: &str = "read-only archive: skipping 5 optional indexes; chat pages or the change feed will be slower (ix_message_versions_event_at, ix_reaction_history_event_at, ix_messages_deleted_event_at, ix_media_transcripts_event_at, idx_messages_account_chat_date_desc)";
 
 #[tokio::test]
 async fn read_only_archive_at_head_skips_only_the_optional_indexes() {
@@ -502,7 +502,7 @@ async fn read_only_archive_at_head_skips_only_the_optional_indexes() {
     assert_eq!(seen, [SKIPPED, SKIPPED]);
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(indexes(&url).await.is_empty());
-    // The same archive, writable, gains all four and warns about nothing.
+    // The same archive, writable, gains all five and warns about nothing.
     assert_eq!(warnings(&url).await.unwrap(), Vec::<String>::new());
     let mut expected = OPTIONAL_INDEXES.map(String::from).to_vec();
     expected.sort();

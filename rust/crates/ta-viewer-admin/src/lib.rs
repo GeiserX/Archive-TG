@@ -141,7 +141,7 @@ impl FromRequestParts<Database> for Admin {
 impl Admin {
     async fn record(&self, action: &str, endpoint: &str) -> Result<()> {
         with_pool!(self.db, pool, {
-            audit!(self, action, endpoint).execute(pool).await?;
+            retry(|| audit!(self, action, endpoint).execute(pool)).await?;
         });
         Ok(())
     }
@@ -149,6 +149,11 @@ impl Admin {
 
 type Result<T = Json<Value>> = std::result::Result<T, Error>;
 type Params = HashMap<String, String>;
+
+/// Repeat a read or one statement while the database refuses it for a moment.
+async fn retry<T, W: Future<Output = sqlx::Result<T>>>(work: impl Fn() -> W) -> sqlx::Result<T> {
+    ta_db::retry_refused(ta_db::WRITE_RETRY, ta_db::is_refused_sqlx_error, work).await
+}
 
 struct Error {
     status: StatusCode,
@@ -245,4 +250,48 @@ fn timestamp(dt: NaiveDateTime) -> String {
         "%FT%T%.6f"
     };
     dt.format(fmt).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool};
+    use std::time::Duration;
+
+    // The edit is already stored when its audit row is written. A lock that
+    // comes between the two must not turn the edit into an error.
+    #[tokio::test]
+    async fn an_audit_row_outlasts_a_lock_after_its_edit() {
+        let dir = std::env::temp_dir().join(format!("ta-admin-record-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.join("archive.db"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_millis(50));
+        let pool = SqlitePool::connect_with(options.clone()).await.unwrap();
+        let db = Database::Sqlite(pool.clone());
+        db.migrate().await.unwrap();
+        let other = SqlitePool::connect_with(options).await.unwrap();
+        let admin = Admin {
+            db,
+            username: "operator".into(),
+            ip: None,
+            live: None,
+        };
+        let held = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let (recorded, ()) = tokio::join!(admin.record("sample", "/sample"), async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            held.rollback().await.unwrap();
+        });
+        assert!(recorded.is_ok());
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM viewer_audit_log")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
+        pool.close().await;
+        other.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

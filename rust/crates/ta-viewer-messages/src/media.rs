@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 pub fn document_ids(entities: &mut Value) {
@@ -167,8 +167,17 @@ struct AvatarIndex {
     ids: AvatarNames,
 }
 
+/// Minimum age a directory's modification time must have at read time before
+/// its listing is cached, so an avatar saved within the same coarse filesystem
+/// timestamp tick is not missed (#1079).
+const AVATAR_CACHE_SETTLE_AGE: Duration = Duration::from_secs(3);
+
 impl Avatars {
     async fn ids(&self, path: &Path) -> std::io::Result<AvatarNames> {
+        self.ids_at(path, SystemTime::now()).await
+    }
+
+    async fn ids_at(&self, path: &Path, now: SystemTime) -> std::io::Result<AvatarNames> {
         let mut listing = self.listing.lock().await;
         let modified = tokio::fs::metadata(&path).await?.modified()?;
         if let Some(old) = listing.as_ref()
@@ -192,10 +201,13 @@ impl Avatars {
             }
         }
         let ids = Arc::new(ids);
-        *listing = Some(AvatarIndex {
-            modified,
-            ids: ids.clone(),
-        });
+        *listing = now
+            .duration_since(modified)
+            .is_ok_and(|age| age >= AVATAR_CACHE_SETTLE_AGE)
+            .then(|| AvatarIndex {
+                modified,
+                ids: ids.clone(),
+            });
         Ok(ids)
     }
 }
@@ -570,5 +582,61 @@ mod tests {
                 .any(|line| line.starts_with("SCAN o") || line.starts_with("SCAN v")),
             "ownership checks must use indexes on media and media_versions, got: {twin_plan:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn avatars_do_not_cache_a_fresh_directory_mtime_tick() {
+        use super::{AVATAR_CACHE_SETTLE_AGE, Avatars};
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("ta-avatar-mtime-tick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("10_1.jpg"), b"a").unwrap();
+        let mtime = std::fs::metadata(&dir).unwrap().modified().unwrap();
+
+        let restore_mtime = || {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_WRITE_ATTRIBUTES and FILE_FLAG_BACKUP_SEMANTICS for a directory.
+                options.access_mode(0x100).custom_flags(0x0200_0000);
+            }
+            options.open(&dir).unwrap().set_modified(mtime).unwrap();
+        };
+        let avatars = Avatars::default();
+        // First read happens in the same timestamp tick as the directory mtime.
+        let first = avatars.ids_at(&dir, mtime).await.unwrap();
+        assert!(first.contains_key(&10));
+        assert!(!first.contains_key(&20));
+
+        // Add a second avatar and reset the folder's mtime back to the same tick.
+        std::fs::write(dir.join("20_1.jpg"), b"b").unwrap();
+        restore_mtime();
+        let second = avatars
+            .ids_at(&dir, mtime + Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(
+            second.contains_key(&10) && second.contains_key(&20),
+            "avatar added in the same mtime tick must be visible on the next read: {second:?}"
+        );
+
+        // Positive control: once the folder's mtime has settled past the threshold,
+        // the listing is cached while mtime is unchanged.
+        let settled_now = mtime + AVATAR_CACHE_SETTLE_AGE + Duration::from_secs(1);
+        let settled = avatars.ids_at(&dir, settled_now).await.unwrap();
+        assert!(settled.contains_key(&20));
+        std::fs::write(dir.join("30_1.jpg"), b"c").unwrap();
+        restore_mtime();
+        let cached = avatars.ids_at(&dir, settled_now).await.unwrap();
+        assert!(
+            !cached.contains_key(&30),
+            "settled directory with unchanged mtime should reuse cached listing"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

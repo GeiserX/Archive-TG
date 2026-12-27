@@ -15,7 +15,7 @@ async fn reopens_an_archive_python_wrote_after_a_rollback() {
     let Database::Sqlite(pool) = &db else {
         unreachable!()
     };
-    // Every index, the four v10 indexes included, holds exactly the rows of
+    // Every index, the five v10 indexes included, holds exactly the rows of
     // its table, the ones Python wrote among them.
     let check: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
         .fetch_all(pool)
@@ -23,6 +23,10 @@ async fn reopens_an_archive_python_wrote_after_a_rollback() {
         .unwrap();
     assert_eq!(check, ["ok"]);
     for (index, rows) in [
+        (
+            "idx_messages_account_chat_date_desc",
+            "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=-100",
+        ),
         (
             "ix_message_versions_event_at",
             "SELECT count(*) FROM message_versions WHERE chat_id=-100",
