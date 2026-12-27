@@ -180,6 +180,11 @@ const SUFFIXED: &[(&str, bool)] = &[
     ("listener_last_rate_limit", false),
 ];
 
+/// Per-account keys that end in the chat id, then `_account_N`. A merge copies
+/// them: the failed attempts of a chat's messages, and the messages that the
+/// database refused, which 9.16.3 records.
+const CHAT_PREFIXES: &[&str] = &["message_failures_", "refused_messages_"];
+
 /// Per-account keys that name the account after this prefix.
 const PREFIXED: &[(&str, bool)] = &[
     // Without it, a later check can take cleared history for single deletions,
@@ -237,7 +242,7 @@ impl<'a> AccountKey<'a> {
         let copied = match SUFFIXED.iter().find(|(known, _)| *known == base) {
             Some(&(_, copied)) => copied,
             None => {
-                let id = base.strip_prefix("message_failures_")?;
+                let id = CHAT_PREFIXES.iter().find_map(|p| base.strip_prefix(p))?;
                 if !digits(id.strip_prefix('-').unwrap_or(id)) {
                     return None;
                 }

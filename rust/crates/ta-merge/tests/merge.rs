@@ -973,6 +973,8 @@ fn paths_and_metadata_follow_the_allowlist() {
     for key in [
         "listener_active_since",
         "message_failures_-",
+        "refused_messages_-",
+        "refused_messages_",
         "import_progress_account_3",
         "cached_stats",
         // The viewer's clean-stop record belongs to its own archive.
@@ -1001,6 +1003,7 @@ fn per_account_keys() -> Vec<(String, Option<String>)> {
         moved(|a| format!("import_progress_account_{a}")),
         moved(|a| format!("import_progress_v10_account_{a}")),
         moved(|a| format!("message_failures_-1009_account_{a}")),
+        moved(|a| format!("refused_messages_-1009_account_{a}")),
         // The next check only searches the messages again.
         (ta_backup::rich_part_scanned_key(2), None),
         // It counts the deletions of one short window.
@@ -1027,6 +1030,7 @@ fn every_per_account_record_is_copied_or_left_out_by_name() {
         ("listener_rich:1:7:0", "listener_rich_account_3:1:7:0"),
         ("listener_away_since", "listener_away_since_account_3"),
         ("held_edit:1:1:1", "held_edit:3:1:1"),
+        ("refused_messages_1", "refused_messages_1_account_3"),
     ] {
         assert_eq!(remap_metadata_key(key, &map).as_deref(), Some(expected));
     }
