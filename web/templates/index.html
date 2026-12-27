@@ -7536,12 +7536,12 @@
                     </div>
                 </div>
 
-                <!-- Database busy: the shared warning row, a sentence in the warning
-                     colour with its icon and Retry as a text button in the same colour. -->
-                <div v-if="chatsError" class="warning-row" role="status">
+                <!-- Keep Retry outside the search listbox and target only the visible list. -->
+                <div v-if="searchActive ? chatSearchFailed : chatsError" class="warning-row" role="status">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-                    <span class="min-w-0 flex-1">{{ chatsError }}</span>
-                    <button type="button" @click="loadChats()" class="warning-row-btn">{{ t('Retry') }}</button>
+                    <span v-if="searchActive" class="min-w-0 flex-1">{{ t('Chats') }} · {{ t('Search failed') }}</span>
+                    <span v-else class="min-w-0 flex-1">{{ chatsError }}</span>
+                    <button type="button" @click="searchActive ? retryChatSearch() : loadChats()" class="warning-row-btn">{{ t('Retry') }}</button>
                 </div>
 
                 <!-- Chat List / Topics View -->
@@ -12024,6 +12024,7 @@
                 // Server-side search
                 const searchResults = ref([])
                 const searchLoading = ref(false)
+                const chatSearchFailed = ref(false)
                 let searchDebounceTimer = null
 
                 // v6.2.0: Navigation stack for folders, archived, topics
@@ -12560,6 +12561,9 @@
                         return
                     }
 
+                    // Invalidate both requests immediately, including during the debounce.
+                    searchGeneration++
+                    chatSearchFailed.value = false
                     searchLoading.value = true
                     // Both sections read as searching from the first keystroke, so the
                     // debounce never shows a "No messages found" that nothing has answered.
@@ -12571,42 +12575,58 @@
                     }, 300) // 300ms debounce
                 }
 
-                // One generation per dispatch, shared by both requests, so a slow answer
-                // for an older query can overwrite neither section.
                 const dispatchSearch = (query) => {
-                    const generation = ++searchGeneration
-                    runChatSearch(query, generation)
-                    runMessageSearch(false, generation)
+                    runChatSearch(query)
+                    runMessageSearch(false)
                 }
 
-                const runChatSearch = async (query, generation) => {
+                const retryChatSearch = () => {
+                    const query = searchQuery.value.trim()
+                    if (!query || !chatSearchFailed.value || searchLoading.value) return
+                    chatSearchFailed.value = false
+                    searchLoading.value = true
+                    return runChatSearch(query)
+                }
+
+                const runChatSearch = async (query) => {
+                    const generation = searchGeneration
+                    const current = () => generation === searchGeneration && query === searchQuery.value.trim()
+                    const replaceChats = (chats) => {
+                        // Chats precede messages in the listbox. Keep the same message
+                        // selected when a retry inserts chats above it.
+                        const messageIndex = searchActiveIndex.value - searchResults.value.length
+                        searchActiveIndex.value = messageIndex < 0 ? -1 : chats.length + messageIndex
+                        searchResults.value = chats
+                    }
                     try {
                         // Search ALL chats server-side (no pagination limit)
                         const res = await fetch(`/api/chats?search=${encodeURIComponent(query)}&limit=1000`, {
                             credentials: 'include'
                         })
-                        if (generation !== searchGeneration) return
+                        if (!current()) return
                         if (res.status === 401) {
-                            searchResults.value = []
+                            replaceChats([])
                             isAuthenticated.value = false
                             return
                         }
-                        // A failed lookup must not leave the previous query's chats on
-                        // show as if they matched this one.
-                        searchResults.value = res.ok ? (await res.json()).chats : []
-                    } catch (e) {
-                        if (generation !== searchGeneration) return
-                        console.error('Search failed:', e)
-                        searchResults.value = []
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                        const data = await res.json()
+                        if (!current()) return
+                        if (!Array.isArray(data?.chats)) throw new Error('Invalid chat search response')
+                        replaceChats(data.chats)
+                    } catch {
+                        if (!current()) return
+                        replaceChats([])
+                        chatSearchFailed.value = true
                     } finally {
-                        if (generation === searchGeneration) searchLoading.value = false
+                        if (current()) searchLoading.value = false
                     }
                 }
 
                 // Message hits across every entitled chat. A generation counter makes a
                 // slow answer for an older query harmless, and the visible rows stay put
                 // until the new set arrives instead of blinking empty on every keystroke.
-                const runMessageSearch = async (append = false, dispatched = null) => {
+                const runMessageSearch = async (append = false) => {
                     const query = searchQuery.value.trim()
                     const state = messageSearch.value
                     if (!query) return
@@ -12617,8 +12637,8 @@
                         state.truncated = true
                         return
                     }
-                    // A dispatch hands its generation in; a scroll-driven append mints its own.
-                    const generation = dispatched ?? ++searchGeneration
+                    // Paging messages and retrying chats belong to the same query.
+                    const generation = searchGeneration
                     state.loading = true
                     state.error = ''
                     try {
@@ -12684,6 +12704,7 @@
                     searchGeneration++
                     searchResults.value = []
                     searchLoading.value = false
+                    chatSearchFailed.value = false
                     searchActiveIndex.value = -1
                     messageSearch.value = { results: [], loading: false, hasMore: false, error: '', truncated: false, indexed: true, total: 0, total_capped: false, index: 0 }
                     if (messageSearchObserver) {
@@ -25092,6 +25113,8 @@
                     // Search
                     searchResults,
                     searchLoading,
+                    chatSearchFailed,
+                    retryChatSearch,
                     onSearchInput,
                     // Loading states
                     loadingChats,

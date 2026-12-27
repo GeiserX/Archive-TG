@@ -26,6 +26,7 @@ let searchGeneration = 0;
 let messageSearchObserver = null;
 const searchResults = ref([]);
 const searchLoading = ref(false);
+const chatSearchFailed = ref(false);
 let searchDebounceTimer = null;
 const isAuthenticated = ref(true);
 const filteredChats = computed(() => searchQuery.value.trim() ? searchResults.value : []);
@@ -73,6 +74,7 @@ FUNCTIONS = (
     "onSearchInput",
     "dispatchSearch",
     "runChatSearch",
+    "retryChatSearch",
     "runMessageSearch",
     "observeMessageSearchSentinel",
     "resetSearchResults",
@@ -98,6 +100,7 @@ def _script(body: str) -> str:
                 "observeMessageSearchSentinel",
                 "resetSearchResults",
                 "dispatchSearch",
+                "retryChatSearch",
                 "clearSearch",
                 "onSearchEscape",
                 "onSearchEnter",
@@ -243,6 +246,87 @@ def test_failures_are_shown_and_an_expired_session_returns_to_login() -> None:
     fail(msgUrl('expired'), 401);
     await settle();
     assert.equal(isAuthenticated.value, false);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_retry_searches_only_chats_and_keeps_the_selected_message() -> None:
+    _run_node(
+        _script("""
+(async () => {
+    searchQuery.value = '  sample  ';
+    onSearchInput();
+    onSearchEnter();
+    fail(chatUrl('sample'), 503);
+    await settle();
+    assert.equal(chatSearchFailed.value, true);
+    assert.equal(searchLoading.value, false);
+    assert.equal(isAuthenticated.value, true);
+    assert.deepEqual(searchResults.value, []);
+
+    // Neither the pending message search nor its next page cancels the retry.
+    retryChatSearch();
+    retryChatSearch();
+    assert.equal(searchLoading.value, true);
+    answer(msgUrl('sample'), { results: [{ id: 9, chat: { ref: 'a' } }], total: 2, has_more: true });
+    await settle();
+    assert.equal(messageSearch.value.loading, false);
+    runMessageSearch(true);
+    assert.deepEqual(requests, [chatUrl('sample'), msgUrl('sample'), chatUrl('sample'), msgUrl('sample', 1)]);
+    answer(msgUrl('sample', 1), { results: [{ id: 8, chat: { ref: 'b' } }], has_more: false });
+    await settle();
+    searchActiveIndex.value = 1;
+    answer(chatUrl('sample'), { chats: [{ ref: 'c' }] });
+    await settle();
+    assert.equal(chatSearchFailed.value, false);
+    assert.equal(searchLoading.value, false);
+    assert.deepEqual(searchResults.value, [{ ref: 'c' }]);
+    assert.deepEqual(messageSearch.value.results.map(row => row.id), [9, 8]);
+    assert.equal(messageSearch.value.total, 2);
+    assert.equal(searchActiveIndex.value, 2);
+    onSearchEnter();
+    await settle();
+    assert.deepEqual(opened, [['message', 'b', 8]]);
+})().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
+""")
+    )
+
+
+def test_chat_search_discards_a_late_body_and_errors_during_the_debounce() -> None:
+    _run_node(
+        _script("""
+(async () => {
+    searchQuery.value = 'first';
+    onSearchInput();
+    onSearchEnter();
+    let finishJson;
+    const respond = pending.get(chatUrl('first'));
+    pending.delete(chatUrl('first'));
+    respond({ ok: true, status: 200, json: () => new Promise(r => { finishJson = r; }) });
+    await settle();
+    searchQuery.value = 'second';
+    onSearchInput();
+    finishJson({ chats: [{ ref: 'old' }] });
+    await settle();
+    assert.deepEqual(searchResults.value, []);
+    assert.equal(searchLoading.value, true);
+    onSearchEnter();
+    fail(chatUrl('second'), 503);
+    await settle();
+    assert.equal(chatSearchFailed.value, true);
+    retryChatSearch();
+    searchQuery.value = 'third';
+    onSearchInput();
+    fail(chatUrl('second'), 503);
+    await settle();
+    assert.equal(chatSearchFailed.value, false);
+    assert.equal(searchLoading.value, true);
+    onSearchEnter();
+    answer(chatUrl('third'), { chats: [] });
+    await settle();
+    assert.equal(chatSearchFailed.value, false);
+    assert.equal(searchLoading.value, false);
 })().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
 """)
     )
@@ -420,6 +504,7 @@ def test_the_chat_half_ignores_stale_answers_and_a_401_clears_its_rows() -> None
     answer(msgUrl('fourthagain'), { results: [], has_more: false });
     await settle();
     assert.deepEqual(searchResults.value, []);
+    assert.equal(chatSearchFailed.value, false);
     assert.equal(isAuthenticated.value, false);
 })().catch(error => { process.stderr.write(`${error.stack}\\n`); process.exitCode = 1; });
 """)
