@@ -28,10 +28,9 @@ impl ViewerConfig {
             "MAX_WS_CONNECTIONS",
             "MAX_WS_SUBSCRIPTIONS_PER_CONNECTION",
         ] {
-            if let Some(raw) = env.get(key)
-                // As the viewer reads it later. An unsigned number takes no -0.
-                && !number(raw.trim()).is_some_and(|n| n.parse::<u32>().is_ok())
-            {
+            let raw = env.trimmed(key);
+            // An empty setting keeps the viewer default. Unsigned values exclude -0.
+            if !raw.is_empty() && !number(raw).is_some_and(|n| n.parse::<u32>().is_ok()) {
                 return Err(crate::ConfigError::invalid(
                     key,
                     "expected a nonnegative integer",

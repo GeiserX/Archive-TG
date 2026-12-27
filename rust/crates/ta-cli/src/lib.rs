@@ -37,11 +37,9 @@ static SWEEP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Ready once Ctrl+C or SIGTERM has arrived and no sweep is still closing.
 /// Returns the exit code. [`run`] must run beside it, and can be dropped after it.
-/// `caught` holds the exit code of a signal that came before the first poll, or 0.
+/// The watchdog stores the signal exit code in `caught`, initially zero.
 pub async fn interrupted(caught: &AtomicUsize) -> u8 {
     let code = tokio::select! {
-        // The first two listen from their first poll on. So the third one, which
-        // looks once, misses no signal from before.
         biased;
         () = ctrl_c() => 130,
         () = terminated() => 143,
@@ -53,11 +51,14 @@ pub async fn interrupted(caught: &AtomicUsize) -> u8 {
     code
 }
 
-/// The code of a signal that came before this process could listen for it.
+/// The watchdog can wake before our listeners start and store the code later.
 async fn earlier(caught: &AtomicUsize) -> u8 {
-    match caught.load(Ordering::Relaxed) {
-        0 => std::future::pending().await,
-        code => code as u8,
+    loop {
+        let code = caught.load(Ordering::Relaxed);
+        if code != 0 {
+            return code as u8;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
 
@@ -437,6 +438,23 @@ mod tests {
     use super::*;
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
     use std::{io::Write, path::Path};
+
+    #[tokio::test(start_paused = true)]
+    async fn earlier_observes_a_signal_stored_after_the_first_poll() {
+        for code in [130, 143] {
+            let caught = AtomicUsize::new(0);
+            let signal = earlier(&caught);
+            tokio::pin!(signal);
+            tokio::select! {
+                biased;
+                _ = &mut signal => panic!("no signal yet"),
+                _ = tokio::task::yield_now() => {}
+            }
+            caught.store(code, Ordering::Relaxed);
+            let exit = tokio::time::timeout(std::time::Duration::from_secs(1), signal).await;
+            assert_eq!(exit.unwrap(), code as u8);
+        }
+    }
 
     /// A stdout whose disk is full, not a reader that went away.
     struct Full;

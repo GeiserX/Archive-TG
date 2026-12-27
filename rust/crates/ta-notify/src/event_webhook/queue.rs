@@ -83,9 +83,9 @@ impl RetryPolicy {
         policy
     }
 
-    /// The wait after this many failed tries.
+    /// The wait after this many failed retries in the queue.
     fn delay(&self, tries: u32) -> Duration {
-        let factor = 1 << tries.saturating_sub(1).min(20);
+        let factor = 1 << tries.min(20);
         self.first_delay.saturating_mul(factor).min(self.max_delay)
     }
 }
@@ -325,7 +325,7 @@ impl Queue {
                 tries: 0,
                 events: events.collect(),
             };
-            self.write(&key, &row, self.policy.first_delay).await?;
+            self.write(&key, &row, self.policy.delay(0)).await?;
         }
         self.counters.pending.fetch_add(count, Relaxed);
         Ok(true)
@@ -451,7 +451,8 @@ impl Queue {
                 self.delete(&key).await?;
                 None
             } else {
-                row.tries = 1;
+                // The next event gets its first attempt now.
+                row.tries = 0;
                 Some(self.reschedule(&key, row).await?)
             };
             // The event ends only now. Until its row has changed it still
@@ -484,5 +485,18 @@ impl Queue {
     fn given_up(&self, event: &str, reason: &str) -> &AtomicU64 {
         log::warn!(target: LOG, "Event webhook given up ({event}: {reason})");
         &self.counters.failed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durable_retry_delay_doubles_after_each_retry_until_the_cap() {
+        let policy = RetryPolicy::default();
+        for (retries, seconds) in [(0, 30), (1, 60), (2, 120), (5, 900), (u32::MAX, 900)] {
+            assert_eq!(policy.delay(retries), Duration::from_secs(seconds));
+        }
     }
 }

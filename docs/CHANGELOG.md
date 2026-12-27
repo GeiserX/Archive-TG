@@ -6,6 +6,77 @@ See [Upgrading](operations/upgrading.md) for the steps for each release.
 
 ## [Unreleased]
 
+## [10.1.0] - 2026-12-27
+
+From 10.0.x, follow [the routine upgrade](operations/upgrading.md#the-routine-upgrade). The database stays at revision 044. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).
+
+**Check numeric settings before upgrading.** The backup, viewer and health check now accept digit separators such as `1_000`. Invalid numbers such as `1__0` or `abc` now stop startup with an error that names the setting. Some settings previously fell back to their defaults without a warning. Empty values keep their previous meaning. (#1057, [#1166](https://github.com/GeiserX/Archive-TG/pull/1166))
+
+### Added
+
+- The viewer [remembers where you stopped reading](viewer/using-the-viewer.md#return-to-where-you-left-off) in each chat and forum topic. The browser keeps the last 200 positions per login. It saves a scroll just before a search. Signing out clears the positions and stops other tabs from saving them. ([#1142](https://github.com/GeiserX/Archive-TG/pull/1142), #1166)
+- The lightbox keeps the browser's native video controls. Space or K plays or pauses. J and L move back or forward 10 seconds. M toggles sound and F toggles fullscreen. GIFs loop silently. On phones, swipe down to close a video or GIF. Thanks to @alkaid-ops for reporting these gaps. (#1143, #1166)
+- [Event webhooks](configuration/event-webhook.md) survive outages and restarts. After three attempts fail with a network error, HTTP 429 or a 5xx response, the backup stores the event in the archive database. It retries for up to 24 hours. Retries start after 30 seconds, then wait 60 seconds, then 120. The delay doubles up to `EVENT_WEBHOOK_RETRY_MAX_SECONDS` (900 by default). Set `EVENT_WEBHOOK_RETRY_HOURS` to change the retry window. Setting it to `0` also discards pending events. `PUT /api/admin/settings/{key}` rejects queue keys. (#1074, #1166)
+- The viewer reports pending, failed and dropped webhook counts at `/api/health`. Set `HEALTHCHECK_REQUIRE_AUTH=true` to fail the backup health check when an account loses its Telegram login. By default the check still reads only the heartbeat. (#1074, #1078, #1166)
+- Set `LOG_FORMAT=json` for one JSON object per log line in the backup, scheduler, listener and viewer. Text remains the default. (#1096, #1166)
+- `GET /api/search/messages` returns `topic_id` with each result. General has ID `1`. If the archive has no matching topic, both ID and title are null. (#1117, [#1165](https://github.com/GeiserX/Archive-TG/pull/1165))
+
+### Changed
+
+- Webhooks for the same message arrive in order, even if delivery of the original message takes several attempts. Other messages can go ahead. (#1063, #1166)
+- If the listener was offline for at least two minutes, the next backup checks for missed reactions. It covers two to seven days. Backups retry failed chats for up to seven days. Set `LISTEN_REACTIONS=false` to turn this off. (#1082, [#1163](https://github.com/GeiserX/Archive-TG/pull/1163))
+- The listener can transcribe three voice messages per account at once. Up to 32 can run or wait. The scheduled job picks up the rest. (#1062, #1163)
+- The backup container closes accounts in parallel within five seconds, leaving time to close the database before Docker's ten-second deadline. The log lists unfinished steps. Pending reactions carry over to the next start. A second signal ends the wait. (#1084, #1163)
+- If a chat loses more than half its archived messages from the start, `DELETION_MODE=hard` now marks that history as deleted and logs the count. Individual deletions still remove rows. (#1052, #1163)
+- Media downloads flush each file once, then its folder. This reduces disk writes while keeping incomplete downloads out of the archive after an interruption. (#1101, #1163)
+- Single sign-on, webhooks and transcription also trust certificates in `SSL_CERT_DIR` alongside the public roots or `SSL_CERT_FILE`. Set it in the process or container environment. The backup and viewer ignore it in `.env` files. (#1059, #1165)
+- SQLite indexes messages by account, chat and descending date, including on existing revision 044 archives. Chat pages can skip newer messages from other accounts. ([#1075](https://github.com/GeiserX/Archive-TG/issues/1075), #1165)
+- PostgreSQL can start a search in more than 100 permitted chats if they contain at most 50,000 messages. In a test archive of 661,000 messages, a common word in 101 quiet chats took 50 ms instead of 1,025 ms. Loading changes for those chats took 16 ms instead of 961 ms. For a small account, changes took 34 ms instead of 903 ms. (#1114, #1112, #1165)
+
+### Fixed
+
+#### Backups and live updates
+
+- If saving the previous version of a message fails, the archive keeps its text and edit date. It logs the failure and retries the edit on the next backup. No webhook announces an unsaved edit. (#1088, #1163)
+- A PostgreSQL error on a sender, file or reaction list now sets aside only that row and logs the failure. The backup, listener and gap fill shorten oversized search entries so the message still reaches the archive. (#1090, #1163)
+- Each backup retries up to 50 incomplete long messages. The first run also finds partial texts saved by earlier releases. (#1087, #1163)
+- The listener now captures messages that arrive during startup even when Telegram's first response already contains a newer message in the same channel. It also sends `message_new` if a running backup stored the message first and no earlier event exists. (#1131, #1115, #1163)
+- Edits and deletions during a short gap in a channel or supergroup now reach the archive and its webhook. After a restart, the listener still starts at each channel's newest message. If Telegram takes over 30 seconds to return missed updates, the listener warns, continues with other chats and retries later. (#1105, #1106, #1163)
+- A lost PostgreSQL connection during delivery now logs `connection to the archive database lost`. The listener stores the message when the database returns. (#1098, #1163)
+- Telegram waits within `DIALOG_FLOOD_SLEEP_THRESHOLD` or `MEDIA_FLOOD_SLEEP_THRESHOLD` no longer count as retries, even with `MAX_FLOOD_RETRIES=0`. Each request can wait this way five times or `MAX_FLOOD_RETRIES` times, whichever is greater. Longer waits still obey both the retry limit and `MAX_FLOOD_WAIT_SECONDS`. (#1056, #1163)
+- If a media folder with prior downloads disappears or is empty, backups and the listener pause downloads and retain download records. A warning identifies the folder and explains how to restore it. Downloads resume when it returns. (#1033, #1163)
+- Cleanup moves a duplicate audio row's transcript to the matching voice row if it lacks one. The archive also replaces zero-byte map images and saves the active username of users and channels with multiple names. (#1069, #1076, #1039, #1163)
+- With `SYNC_DELETIONS_EDITS_OLDER_PER_RUN`, the log counts older messages checked and chats that still need a full pass. (#1086, #1163)
+
+#### Startup and command line
+
+- The standalone viewer accepts empty `AUTH_SESSION_DAYS`, `MAX_WS_CONNECTIONS` and `MAX_WS_SUBSCRIPTIONS_PER_CONNECTION`. Their defaults remain 30 days, 200 connections and 16 subscriptions per connection. The viewer still rejects `-0`. (#1057, #1166)
+- Settings files warn when they ignore a Compose login name and suggest the correct name without printing its value. `export-chat`, `check-media` and `backfill-details` identify invalid settings without exposing secrets. (#1089, #1080, #1166)
+- If SQLite cannot lock a 9.x session, startup stops before trying an older backup. The error identifies the session file, SQLite error and mount option. The missing-lock warning names the permanent folder. On Windows, importing a session preserves a store folder created during the import. (#1107, #1093, #915, #1163)
+- On filesystems with locks, startup removes temporary files left by interrupted writes to `.telegram-archive-database.json`. Files left by 10.0.0 or earlier stay in place. (#917, [#1140](https://github.com/GeiserX/Archive-TG/pull/1140))
+- Ctrl+C during `import` or `export` removes only that command's unfinished `.part` file. A one-shot command also cleans up on `docker stop`, clears the backup's busy flag and closes the database. The command now catches interrupts during startup. On Windows, a blocked command exits after five seconds. Ctrl+C and Ctrl+Break also reach a program while its launcher starts it. (#1077, #1083, #1113, #1163, #1166)
+- If the database rejects a message, `import` keeps the backup position behind it. The summary counts rejected messages and explains how to retry with `--merge`. Telegram Desktop JSON imports replace a broken half of an emoji with `U+FFFD` and continue. (#1121, #1060, #1166)
+- `merge` identifies damaged or mismatched media files it rejects. On Windows, `export` can write to devices such as `NUL` and `CON`. (#1061, #1110, #1166)
+- Gap fill refreshes statistics if it saved messages before losing a login. It reports incomplete long messages and map images that `backfill-details --apply` can fetch. (#1048, #1166)
+
+#### Viewer and sign-in
+
+- Failed sign-ins run the same password check for every name, including unknown, disabled and single sign-on accounts. The sign-in error links to the current documentation. (#918, [#1139](https://github.com/GeiserX/Archive-TG/pull/1139), #1094, #1165)
+- Single sign-on accepts a supported signing method even if the provider also lists unknown methods. The viewer still verifies each signature. An empty `end_session_endpoint` skips logout at the provider. (#1054, #1165)
+- The log distinguishes four provider configuration errors and reports the HTTP status when the provider fails to return signing keys. It omits the client secret and its length. (#953, #1044, #1165)
+- The viewer retries writes for about ten seconds during brief SQLite locks or PostgreSQL connection failures. This covers sign-in, sign-out, transcript requests and callbacks, share links and viewer accounts. The default SQLite lock wait remains 60 seconds. (#1055, #1165)
+- `POST /api/login` returns `no_download`. The viewer immediately hides "Export chat" and "Expand all transcripts" for accounts without download access. The share form no longer warns about access logs because the token stays in the URL fragment. (#1100, #1165, #1097, #1166)
+- An invalid `TRANSCRIPTION_URL` hides transcripts in messages, the media gallery and search results, consistent with the status route. ([#1058](https://github.com/GeiserX/Archive-TG/issues/1058), #1165, #1166)
+- PostgreSQL search includes replaced files in the media count and stops counting at the limit. (#1119, #1165)
+- The viewer waits until the avatar folder timestamp is three seconds old before caching the contents. New avatars stay visible even on filesystems with coarse timestamps. ([#1079](https://github.com/GeiserX/Archive-TG/issues/1079), #1165)
+- The viewer allows three seconds to record a clean stop and retries brief database locks. Even a stop during startup gives it time to preserve push subscriptions. ([#1081](https://github.com/GeiserX/Archive-TG/issues/1081), #1165)
+
+#### Diagnostics and API documentation
+
+- The viewer explains why it cannot verify the database location before the first 10.0 backup or migration. The PostgreSQL migration logs when it skips the transcript index because another process holds the advisory lock. ([#1095](https://github.com/GeiserX/Archive-TG/issues/1095), [#1085](https://github.com/GeiserX/Archive-TG/issues/1085), #1165)
+- Each connection or disconnection on `/ws/updates` logs the open connection count at INFO level without personal details. ([#1108](https://github.com/GeiserX/Archive-TG/issues/1108), #1165)
+- The API reference lists every field of `GET /api/folders`. It explains how to pass `ref` as `folder` to `GET /api/chats` and when to set `folder_account_id`. It also documents that both databases sort reactions by UTF-8 bytes regardless of locale. (#1099, [#914](https://github.com/GeiserX/Archive-TG/issues/914), #1165)
+
 ## [10.0.1] - 2026-12-26
 
 This release corrects faults of 10.0.0. From 10.0.0, change the image tags or upgrade the package. There is no database migration and no new setting. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).
