@@ -91,6 +91,14 @@ class TestTheDialog:
         """The API reads a bare date as UTC, so messages near midnight fell on the wrong side."""
         assert _export_query(from_day, to_day) == expected
 
+    @pytest.mark.parametrize(
+        ("day", "end"),
+        [("2024-09-07", "2024-09-08T04:00:00.000Z"), ("2024-09-08", "2024-09-09T03:00:00.000Z")],
+    )
+    def test_export_ends_at_the_next_day_when_midnight_is_skipped(self, day, end):
+        # Santiago jumped from 23:59 to 01:00. Only the second day starts at 01:00.
+        assert _export_query("", day, "America/Santiago") == {"to": end}
+
     @pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Pacific/Auckland"])
     @pytest.mark.parametrize("viewer_zone", ["UTC", "Europe/Madrid", "America/New_York"])
     def test_a_picked_day_reads_as_that_day(self, zone, viewer_zone):

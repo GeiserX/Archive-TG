@@ -19816,7 +19816,12 @@
                     // reads a bare date as UTC, so both go as instants. A full "to" is
                     // exclusive: the start of the next day, added before the conversion
                     // so that a clock change keeps the day whole.
-                    const dayStart = (day, plus = 0) => moment.tz(day, 'YYYY-MM-DD', viewerTimezone.value).add(plus, 'day').toISOString()
+                    const dayStart = (day, plus = 0) => {
+                        // Find the calendar date first. Some zones skip midnight,
+                        // and carrying that day's 01:00 into tomorrow adds an hour.
+                        const date = moment.utc(day, 'YYYY-MM-DD').add(plus, 'day').toArray()
+                        return moment.tz(date, viewerTimezone.value).toISOString()
+                    }
                     if (exportFromDate.value) params.set('from', dayStart(exportFromDate.value))
                     if (exportToDate.value) params.set('to', dayStart(exportToDate.value, 1))
                     const query = params.toString()
