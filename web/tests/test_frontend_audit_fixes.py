@@ -1419,6 +1419,7 @@ def _external_subresources(html: str) -> dict[str, str]:
 
 _STALE_PANEL_FETCH_STUB = """
 let statsRequestSeq = 0, pinsRequestSeq = 0;
+const selectedPaneTopic = { value: null };
 const requests = [];
 const fetch = url => new Promise((resolve, reject) => { requests.push({ url, resolve, reject }); });
 const respond = (index, payload) => requests[index].resolve({ ok: true, json: async () => payload });
@@ -1531,6 +1532,17 @@ const console = { error: () => {} };
     _run_node(script)
 
 
+def _pin_functions(html: str) -> str:
+    """The pins loader with the deletions it applies to a late answer."""
+    parts = []
+    declaration = re.search(r"^\s*let pinDeletions = .*$", html, re.MULTILINE)
+    assert declaration
+    parts.append(declaration.group(0).strip())
+    parts.append(_extract_const_arrow_function(html, "applyPinDeletion", asynchronous=False))
+    parts.append(_extract_const_arrow_function(html, "loadPinnedMessages", asynchronous=True))
+    return "\n".join(parts)
+
+
 def test_pinned_messages_response_that_outlived_its_chat_is_discarded() -> None:
     """A pinned banner requested for one chat must never hang in another.
 
@@ -1554,7 +1566,7 @@ const currentPinnedIndex = ref(0);
 const console = { error: () => {} };
 """,
             _STALE_PANEL_FETCH_STUB,
-            _extract_const_arrow_function(html, "loadPinnedMessages", asynchronous=True),
+            _pin_functions(html),
             """
 (async () => {
     loadPinnedMessages('ref-111');
@@ -1631,6 +1643,154 @@ const console = { error: () => {} };
     )
 
     _run_node(script)
+
+
+def _run_pins(body: str) -> None:
+    """Run the page's own frame handler, pins loader and banner click."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    script = [
+        """
+"use strict";
+const assert = require('node:assert/strict');
+const ref = value => ({ value });
+const selectedChat = ref({ ref: 'a' });
+const messages = ref([]);
+const pinnedMessages = ref([]);
+const currentPinnedIndex = ref(0);
+const pinnedMessage = { get value() { return pinnedMessages.value[currentPinnedIndex.value] || null; } };
+const showPinnedOnly = ref(false);
+const console = { error() {}, log() {} };
+let resubscribedRef = null;
+const pins = (...ids) => ids.map(id => ({ id }));
+const shown = () => pinnedMessages.value.map(pin => pin.id);
+const remove = (id, mode = 'hard', chat = 'a') => handleWebSocketMessage(
+    { type: 'delete', chat_ref: chat, message_id: id, deletion_mode: mode, deleted_at: '2026-10-01T10:00:00' });
+// Where a click leads: a loaded row scrolls, another one loads its window.
+const scrolled = [], windows = [];
+const scrollToMessage = id => { scrolled.push(id); };
+const loadMessagesAroundId = async id => { windows.push(id); };
+const findMessageElement = id => messages.value.some(m => m.id === id) ? {} : null;
+""",
+        _STALE_PANEL_FETCH_STUB,
+        _pin_functions(html),
+        _extract_const_arrow_function(html, "handleWebSocketMessage", asynchronous=False),
+        _extract_const_arrow_function(html, "jumpToReply", asynchronous=True),
+        _extract_const_arrow_function(html, "handlePinnedClick", asynchronous=False),
+        "(async () => {",
+        body,
+        "process.stdout.write('DONE');",
+        "})().catch(e => { process.stderr.write(e.stack); process.exit(1); });",
+    ]
+    _run_node("\n".join(script), "DONE")
+
+
+def test_the_banner_opens_a_pin_outside_the_loaded_rows() -> None:
+    _run_pins("""
+    messages.value = pins(90, 89);
+    pinnedMessages.value = pins(20, 10);
+    // Two quick clicks ask for two different pins, in the banner's order.
+    handlePinnedClick();
+    handlePinnedClick();
+    await flush();
+    assert.deepEqual(windows, [20, 10]);
+    assert.equal(currentPinnedIndex.value, 0, 'the banner went round');
+    assert.deepEqual(scrolled, []);
+    """)
+
+
+def test_the_banner_scrolls_to_a_loaded_pin_and_the_pinned_list_never_leaves() -> None:
+    _run_pins("""
+    messages.value = pins(90, 89);
+    pinnedMessages.value = pins(89, 10);
+    handlePinnedClick();
+    await flush();
+    assert.deepEqual([scrolled, windows, currentPinnedIndex.value], [[89], [], 1]);
+    // In the "Pinned messages" list the rows on screen are the pins themselves.
+    showPinnedOnly.value = true;
+    handlePinnedClick();
+    await flush();
+    assert.deepEqual([scrolled, windows, currentPinnedIndex.value], [[89, 10], [], 1]);
+    """)
+
+
+def test_a_hard_deleted_pin_leaves_the_banner_on_the_pin_it_shows() -> None:
+    _run_pins("""
+    // No pin is among the loaded rows.
+    messages.value = pins(90);
+    // [current index, deleted pin, pins left, pin shown after it]
+    for (const [at, gone, left, now] of [
+        [2, 50, [40, 30, 20], 30],
+        [2, 20, [50, 40, 30], 30],
+        [2, 30, [50, 40, 20], 20],
+        [3, 20, [50, 40, 30], 30],
+    ]) {
+        pinnedMessages.value = pins(50, 40, 30, 20);
+        currentPinnedIndex.value = at;
+        remove(gone, 'hard', 'b');
+        assert.equal(shown().length, 4, "another chat's deletion");
+        remove(gone);
+        assert.deepEqual([shown(), pinnedMessage.value.id], [left, now], `at ${at}, without ${gone}`);
+    }
+    pinnedMessages.value = pins(50);
+    currentPinnedIndex.value = 0;
+    remove(50);
+    assert.deepEqual([shown(), currentPinnedIndex.value], [[], 0]);
+    remove(90);
+    assert.deepEqual(messages.value, [], 'a loaded row still goes');
+    """)
+
+
+def test_a_soft_deleted_pin_stays_and_is_marked() -> None:
+    _run_pins("""
+    pinnedMessages.value = pins(50, 40);
+    currentPinnedIndex.value = 1;
+    remove(50, 'soft');
+    assert.deepEqual(pinnedMessages.value, [{ id: 50, is_deleted: 1, deleted_at: '2026-10-01T10:00:00' }, { id: 40 }]);
+    assert.equal(currentPinnedIndex.value, 1);
+    """)
+
+
+def test_a_deletion_during_a_pins_request_applies_to_its_answer() -> None:
+    _run_pins("""
+    const loading = loadPinnedMessages('a');
+    remove(50);
+    remove(40, 'soft');
+    respond(0, pins(50, 40, 30));
+    await loading;
+    assert.deepEqual(shown(), [40, 30]);
+    assert.equal(pinnedMessages.value[0].is_deleted, 1);
+    assert.equal(requests.length, 1, 'a deletion sends no request of its own');
+    // A later answer is newer than those deletions: the message may be back.
+    const again = loadPinnedMessages('a');
+    respond(1, pins(50, 40, 30));
+    await again;
+    assert.deepEqual(pinnedMessages.value, pins(50, 40, 30));
+    """)
+
+
+def test_the_pins_of_a_chat_stay_out_of_its_topics() -> None:
+    _run_pins("""
+    const pin = { type: 'pin', chat_ref: 'a' };
+    // "all" is the pane of every topic. It shows no pins either.
+    for (const id of [7, 'all']) {
+        selectedPaneTopic.value = { id };
+        handleWebSocketMessage(pin);
+        await flush();
+        assert.equal(requests.length, 0, `a pin event in topic ${id} asked for the pins`);
+    }
+    selectedPaneTopic.value = null;
+    handleWebSocketMessage(pin);
+    respond(0, pins(50));
+    await flush();
+    assert.deepEqual(shown(), [50], 'the ordinary chat still loads');
+    // selectTopic empties the banner while a request is under way.
+    handleWebSocketMessage(pin);
+    selectedPaneTopic.value = { id: 7 };
+    pinnedMessages.value = [];
+    respond(1, pins(60, 50));
+    await flush();
+    assert.deepEqual(shown(), [], 'a late answer reached the topic');
+    """)
 
 
 def test_interpolated_fetch_paths_encode_their_segments() -> None:
@@ -1904,7 +2064,9 @@ const console = {error() {}};
 
 @_PANEL_LOADERS
 def test_newer_panel_request_wins_even_after_reopening_the_same_chat(loader: str, field: str) -> None:
-    source = _extract_const_arrow_function(INDEX_HTML.read_text(), loader, asynchronous=True)
+    html = INDEX_HTML.read_text()
+    pins = loader == "loadPinnedMessages"
+    source = _pin_functions(html) if pins else _extract_const_arrow_function(html, loader, asynchronous=True)
     _check_newer_panel_request_wins(loader, field, source)
 
 
@@ -1926,4 +2088,25 @@ def test_fullscreen_video_keeps_arrow_keys_and_swipes() -> None:
         press('f');
         press('ArrowLeft'); swipe(-150, 0);
         assert.deepEqual(steps, ['prev', 'next']);
+    """)
+
+
+def test_only_a_pending_pins_request_retains_deletions() -> None:
+    _run_pins("""
+    const older = loadPinnedMessages('a');
+    const newer = loadPinnedMessages('a');
+    respond(0, pins(50));
+    await older;
+    remove(50);
+    respond(1, pins(50, 40));
+    await newer;
+    assert.deepEqual(shown(), [40]);
+    remove(40);
+    assert.deepEqual(shown(), []);
+    assert.equal(pinDeletions?.size ?? 0, 0, 'completed request retained deletions');
+    const failed = loadPinnedMessages('a');
+    remove(30);
+    requests[2].reject(new Error('offline'));
+    await failed;
+    assert.equal(pinDeletions?.size ?? 0, 0, 'failed request retained deletions');
     """)

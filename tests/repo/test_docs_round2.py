@@ -164,3 +164,34 @@ def test_mover_and_maintenance_docs_match_v9_16_3():
 
     up = UPGRADING.read_text(encoding="utf-8")
     assert "| 9.16.3 |" in up
+
+
+def test_sequence_reset_uses_inclusive_boundary():
+    db = DATABASE.read_text(encoding="utf-8")
+    assert "WHERE id <= 2000000000" in db
+    assert "WHERE id < 2000000000" not in db
+
+
+def test_releases_table_distinguishes_9x_and_10x_upgrade_steps():
+    up = UPGRADING.read_text(encoding="utf-8")
+    assert "Every release needs the routine upgrade." not in up
+    section = up.split("## Releases that need action", 1)[1]
+    intro = section.split("| Release |", 1)[0]
+    assert "[the routine upgrade](#the-routine-upgrade)" in intro
+    assert "[Python releases before 10.0](#python-releases-before-100)" in intro
+    row_9163 = next(line for line in section.splitlines() if line.startswith("| 9.16.3 |"))
+    assert "Follow [Python releases before 10.0](#python-releases-before-100)." in row_9163
+
+
+def test_api_doc_covers_checklist_service_raw_data():
+    api = API.read_text(encoding="utf-8")
+    before_snapshots = api.split("### Poll and link preview snapshots", 1)[0]
+    for token in (
+        "todo_append_tasks",
+        "raw_data.new_tasks",
+        "todo_completions",
+        "raw_data.completed_task_ids",
+        "raw_data.incompleted_task_ids",
+        "MessageEntityTextUrl",
+    ):
+        assert token in before_snapshots, f"api.md missing {token} before snapshots section"

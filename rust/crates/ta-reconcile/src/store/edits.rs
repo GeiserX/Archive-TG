@@ -392,9 +392,13 @@ impl Tx {
         let tree = raw.get("rich_message").filter(|v| v.is_object());
         let mut payload = json!({"chat_id":c,"date":since.format("%FT%T%.6f").to_string(),"message_id":i,"text":text});
         // Python's frozen hash excludes formatting except on a same-text collision.
-        for salted in [false, true] {
-            if salted {
+        // That one is salted with the entities, and the next with the tree too.
+        for level in 0..3 {
+            if level > 0 {
                 payload["entities"] = json!(entities);
+            }
+            if level == 2 {
+                payload["rich_message"] = json!(tree);
             }
             payload.sort_all_objects();
             let hash = hex::encode(Sha256::digest(payload.to_string()));
@@ -413,18 +417,21 @@ impl Tx {
                 entities.map(Value::to_string),
                 tree.map(Value::to_string)
             );
-            if added > 0 || salted {
+            if added > 0 || level == 2 {
                 break;
             }
-            let (prior, source): (Option<String>, Option<String>) = rows!(
+            type Kept = (Option<String>, Option<String>, Option<String>);
+            let (prior, kept, source): Kept = rows!(
                 self,
                 fetch_one,
-                "SELECT entities,source FROM message_versions WHERE account_id=$1 AND change_hash=$2",
+                "SELECT entities,rich_message,source FROM message_versions WHERE account_id=$1 AND change_hash=$2",
                 a,
                 hash
             );
-            let prior = prior.and_then(|s| serde_json::from_str::<Value>(&s).ok());
-            if source.is_none() || prior.as_ref() == entities {
+            let parse = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if source.is_none()
+                || (parse(prior).as_ref() == entities && parse(kept).as_ref() == tree)
+            {
                 break;
             }
         }

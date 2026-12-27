@@ -4357,6 +4357,31 @@ class TestServiceMessageSenderTrigger(unittest.TestCase):
         # Channel service rows have a NULL sender_id: named, but not clickable.
         self.assertIn("msg?.sender_id != null ? getSenderName(msg) : 'Someone'", body)
 
+    def test_the_sender_of_added_checklist_tasks_opens_the_popup(self) -> None:
+        text = f'{_ACTOR_NAME} added to the checklist: "Milk"'
+        row = {
+            "id": 1,
+            "text": text,
+            "sender_id": 7,
+            "sender_name": _ACTOR_NAME,
+            "raw_data": {"service_type": "service", "action_type": "todo_append_tasks"},
+        }
+        rows = [row, row | {"sender_id": None}, row | {"sender_name": "Grace Hopper"}, row | {"text": ""}]
+        views = _run_setup_helpers(
+            self.html, _SERVICE_WORDING_DECLARATIONS, f"{json.dumps(rows)}.map(serviceMessageView)"
+        )
+        plain = {"actor": "", "tail": text, "clickable": False}
+        self.assertEqual(
+            views,
+            [
+                {"actor": _ACTOR_NAME, "tail": text.removeprefix(_ACTOR_NAME), "clickable": True},
+                plain,
+                plain,
+                # The row does not hold a sentence, so the page invents none.
+                {"actor": "", "tail": "", "clickable": False},
+            ],
+        )
+
     def test_prose_is_never_parsed_for_the_name(self) -> None:
         """Only a literal PREFIX match may be split — a display name can contain
         the words around it, so a substring search would mangle the sentence."""

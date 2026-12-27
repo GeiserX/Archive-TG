@@ -299,6 +299,8 @@ In `GET /api/chats/{chat_ref}/messages` each message carries its reactions in tw
 
 In `GET /api/chats/{chat_ref}/messages` each message also carries `snapshots`, the newest state the archive kept of its poll and of its link preview. See [Poll and link preview snapshots](#poll-and-link-preview-snapshots).
 
+Checklist service messages also store task data in `raw_data`. A `todo_append_tasks` message sets `raw_data.new_tasks` to `[{id, title: {_, text, entities}}]`. The `entities` in a task title keep Telegram's own type names, such as `{"_": "MessageEntityTextUrl", offset, length, url}`, instead of the shape used in `raw_data.entities`. A `todo_completions` message sets `raw_data.completed_task_ids` and `raw_data.incompleted_task_ids` to lists of task ids, leaves out an empty list, and has no text.
+
 ### Poll and link preview snapshots
 
 `raw_data.poll` and `raw_data.webpage` hold a poll and a link preview as the archive first captured them, and never change. When a later read shows another state, the archive adds a snapshot: a poll's votes, results or closing, or the preview card's fields. A read that shows the newest kept state adds nothing. The listener writes them from edit events and poll updates, and the backup and the sync from their reads. Live locations are not followed.

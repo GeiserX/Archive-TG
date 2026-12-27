@@ -303,7 +303,7 @@ BEGIN
       AND column_default LIKE 'nextval(%'
   LOOP
     EXECUTE format('SELECT setval(pg_get_serial_sequence(%L, ''id''),
-      COALESCE(max(id), 0) + 1, false) FROM %I WHERE id < 2000000000', t, t);
+      COALESCE(max(id), 0) + 1, false) FROM %I WHERE id <= 2000000000', t, t);
   END LOOP;
 END $$;
 SQL

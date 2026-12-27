@@ -431,3 +431,56 @@ async fn an_edited_checklist_keeps_its_tasks() {
         json!([{"type":"bold","offset":0,"length":4}])
     );
 }
+
+// Two states of a message can differ only in the block tree. Each is a version,
+// and the same state again is none.
+#[tokio::test]
+async fn versions_that_differ_only_in_the_block_tree_are_all_kept() {
+    use sha2::{Digest, Sha256};
+    let (db, p) = fixture().await;
+    let store = Store::new(&db, 1, 10).await.unwrap();
+    let s = Synthetic::default();
+    for _ in 0..2 {
+        for state in 1..=3 {
+            sqlx::query(
+                "UPDATE messages SET text='before',edit_date=NULL,raw_data=$1
+                 WHERE account_id=1 AND chat_id=42 AND id=1",
+            )
+            .bind(format!(
+                r#"{{"entities":[{{"type":"bold"}}],"rich_message":{{"blocks":[{{"id":{state}}}]}}}}"#
+            ))
+            .execute(&p)
+            .await
+            .unwrap();
+            assert_eq!(sync(&store, &s, message(1, "after")).await, 1);
+        }
+        // Another writer may store the same JSON with other spacing.
+        sqlx::query(
+            "UPDATE message_versions SET entities=REPLACE(entities,':',' : '),
+             rich_message=REPLACE(rich_message,':',' : ')",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+    }
+    let kept: Vec<(String, String)> =
+        sqlx::query_as("SELECT change_hash,rich_message FROM message_versions ORDER BY id")
+            .fetch_all(&p)
+            .await
+            .unwrap();
+    let trees: Vec<Value> = kept
+        .iter()
+        .map(|(_, tree)| serde_json::from_str(tree).unwrap())
+        .collect();
+    assert_eq!(trees, [1, 2, 3].map(|id| json!({"blocks":[{"id":id}]})));
+    // The hashes that earlier releases wrote.
+    for (at, frozen) in [
+        r#"{"chat_id":42,"date":"2020-01-01T00:00:00.000000","message_id":1,"text":"before"}"#,
+        r#"{"chat_id":42,"date":"2020-01-01T00:00:00.000000","entities":[{"type":"bold"}],"message_id":1,"text":"before"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(kept[at].0, hex::encode(Sha256::digest(frozen)), "{frozen}");
+    }
+}

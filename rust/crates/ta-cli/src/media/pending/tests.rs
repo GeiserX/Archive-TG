@@ -2317,6 +2317,93 @@ async fn a_failed_message_version_costs_only_itself_on_postgres() {
     db.close().await;
 }
 
+/// Two states of a caption can differ only in the block tree. Each is a version,
+/// and the same state again is none.
+async fn versions_that_differ_only_in_the_block_tree_are_all_kept(db: Database) {
+    // The message and its waiting file before the edit.
+    macro_rules! before {
+        ($state:literal) => {
+            concat!(
+                "DELETE FROM media_versions; DELETE FROM media;
+                 INSERT INTO media(account_id,chat_id,message_id,id,type,downloaded,telegram_file_id)
+                   VALUES (1,7,1,'v','document',0,'41');
+                 UPDATE messages SET text='prior',edit_date=NULL,
+                   raw_data='{\"entities\":[{\"type\":\"bold\"}],\"rich_message\":{\"blocks\":[{\"id\":",
+                $state,
+                "}]}}'"
+            )
+        };
+    }
+    let run = async |statement: &'static str| {
+        match &db {
+            Database::Sqlite(p) => sqlx::raw_sql(statement).execute(p).await.map(drop),
+            Database::Postgres(p) => sqlx::raw_sql(statement).execute(p).await.map(drop),
+        }
+        .unwrap()
+    };
+    run("UPDATE accounts SET telegram_user_id=22 WHERE id=1;
+         INSERT INTO chats(account_id,id,ref,type,last_synced_message_id) VALUES (1,7,'a','private',0);
+         INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned)
+           VALUES (1,7,1,'2000-01-01 00:00:00',0,0);")
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    for _ in 0..2 {
+        for state in [before!(1), before!(2), before!(3)] {
+            run(state).await;
+            let mut m = document(42, 3);
+            m.edit_date = Some(120);
+            m.message = "next".into();
+            // The replacement is stored before the transfer, which stops here.
+            let stopped = pass(&db, &cfg).drain(&Fake(m, Action::Stop), 1).await;
+            assert!(stopped.is_err());
+        }
+        // Another writer may store the same JSON with other spacing.
+        run(
+            "UPDATE message_versions SET entities=REPLACE(entities,':',' : '),
+             rich_message=REPLACE(rich_message,':',' : ')",
+        )
+        .await;
+    }
+    let kept: Vec<(String, String)> = rows!(
+        &db,
+        fetch_all,
+        "SELECT change_hash,rich_message FROM message_versions ORDER BY id"
+    )
+    .unwrap();
+    let trees: Vec<Value> = kept
+        .iter()
+        .map(|(_, tree)| serde_json::from_str(tree).unwrap())
+        .collect();
+    assert_eq!(trees, [1, 2, 3].map(|id| json!({"blocks":[{"id":id}]})));
+    // The hashes that earlier releases wrote.
+    for (at, frozen) in [
+        r#"{"chat_id":7,"date":"2000-01-01T00:00:00.000000","message_id":1,"text":"prior"}"#,
+        r#"{"chat_id":7,"date":"2000-01-01T00:00:00.000000","entities":[{"type":"bold"}],"message_id":1,"text":"prior"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(kept[at].0, hex::encode(Sha256::digest(frozen)), "{frozen}");
+    }
+}
+
+#[tokio::test]
+async fn versions_with_other_block_trees_are_kept_on_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    versions_that_differ_only_in_the_block_tree_are_all_kept(db).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn versions_with_other_block_trees_are_kept_on_postgres() {
+    let (_cluster, db) = crate::gaps::tests::people::postgres().await;
+    versions_that_differ_only_in_the_block_tree_are_all_kept(db.clone()).await;
+    db.close().await;
+}
+
 /// The pass waits for these, so its reader must not say that a later run does.
 #[tokio::test]
 async fn each_long_wait_of_the_retry_pass_has_one_line_with_the_name_of_9x() {
