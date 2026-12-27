@@ -350,7 +350,7 @@ The folder also holds three SQL helpers:
 
 | File | What it does |
 |------|--------------|
-| `fix_reactions_sequence.sql` | PostgreSQL only. Resets the reactions id sequence after a restore or manual import. Current releases detect and fix this themselves, so the file is a manual fallback. |
+| `fix_reactions_sequence.sql` | PostgreSQL only. Resets the reactions id sequence after a restore or manual import. See [Duplicate key errors on reactions](../configuration/database.md#duplicate-key-errors-on-reactions). |
 | `migrate_to_marked_ids.sql` | PostgreSQL. Converts chat ids in archives from 4.0.5 and earlier from raw positive ids to marked ids. |
 | `migrate_to_marked_ids_sqlite.sql` | The same conversion for SQLite. |
 

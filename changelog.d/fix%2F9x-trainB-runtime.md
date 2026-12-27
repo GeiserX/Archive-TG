@@ -1,5 +1,0 @@
-- An edit now reaches the open viewer and the event webhook exactly as the archive stored it. Before, a text or link with a character the database cannot hold, or a text too long for the search index, was announced as Telegram sent it and changed after a reload.
-- A message the database refuses is now recorded in the `metadata` table, under `refused_messages_<chat_id>`, before the chat's progress marker moves. Before, a line in the log was the only trace. `telegram-archive merge` carries the record over.
-- A push notification is still sent when the sender's name cannot be read. It then shows no name, and a login limited to one account never gets the shared name instead.
-- When a second account is added while a backup or a page request is running, names of people no longer come from the details all accounts share.
-- Fewer database reads: the number of accounts is counted once per batch of messages and once per push notification.
