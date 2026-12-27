@@ -15,7 +15,10 @@ use reqwest::{
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 use tokio::{
-    sync::Semaphore,
+    sync::{
+        Semaphore,
+        oneshot::{self, error::TryRecvError},
+    },
     task::{JoinError, JoinSet},
 };
 
@@ -157,14 +160,29 @@ pub struct WebhookStats {
     pub webhook_dropped: u64,
 }
 
+/// The account, the chat and the message id.
+type Key = (i64, i64, i64);
+
+/// How a delivery ended.
+struct Ended {
+    key: Key,
+    turn: u64,
+    sent: u64,
+    count: u64,
+}
+
 pub struct EventWebhookSender {
     endpoint: Option<Endpoint>,
     events: HashSet<Event>,
     chat_ids: HashSet<i64>,
     template: String,
     auto: Filter,
-    /// Each task returns how many of its events arrived, and how many it had.
-    tasks: JoinSet<(u64, u64)>,
+    tasks: JoinSet<Ended>,
+    /// The number of the newest delivery.
+    turn: u64,
+    /// The newest delivery of each message. Its receiver closes when the
+    /// delivery ends in any way, and the next one of the message waits for that.
+    newest: HashMap<Key, (u64, oneshot::Receiver<()>)>,
     /// One place for each delivery that runs.
     places: Arc<Semaphore>,
     /// One place for each event that waited, until its delivery ends.
@@ -211,6 +229,8 @@ impl EventWebhookSender {
             },
             auto,
             tasks: JoinSet::new(),
+            turn: 0,
+            newest: HashMap::new(),
             places: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             waited: Arc::new(Semaphore::new(MAX_WAITED)),
             stats: WebhookStats::default(),
@@ -230,7 +250,8 @@ impl EventWebhookSender {
     }
 
     /// Enqueue the events of one message as one delivery. Each event waits
-    /// until the one before it has arrived or failed for good. Events that
+    /// until the one before it has arrived or failed for good, also when that
+    /// one came with an earlier call. Other messages do not wait. Events that
     /// `waited` for a name can come all at once. Then they take turns, up to
     /// [`MAX_WAITED`] of them.
     pub fn fire_in_order(&mut self, events: &[WebhookEvent<'_>], waited: bool) {
@@ -239,6 +260,11 @@ impl EventWebhookSender {
         if events.is_empty() {
             return;
         }
+        let key = (
+            events[0].account_id,
+            events[0].chat_id,
+            events[0].message_id,
+        );
         let count = events.len() as u64;
         self.reap();
         let room = waited.then(|| self.waited.clone().try_acquire_many_owned(count as u32));
@@ -267,27 +293,51 @@ impl EventWebhookSender {
         };
         let bodies: Vec<_> = events.into_iter().map(render).collect();
         let places = self.places.clone();
+        self.turn += 1;
+        let turn = self.turn;
+        let (done, ended) = oneshot::channel::<()>();
+        let before = self.newest.insert(key, (turn, ended));
         let delivery = async move {
+            let _done = done;
             let _room = room;
+            // Before it takes a place: the delivery it waits for needs one too.
+            if let Some((_, before)) = before {
+                let _ = before.await;
+            }
             let _place = places.acquire().await;
             let mut sent = 0;
             for (event, body) in &bodies {
                 sent += u64::from(deliver(&endpoint, event, body).await);
             }
-            (sent, count)
+            Ended {
+                key,
+                turn,
+                sent,
+                count,
+            }
         };
         self.tasks.spawn_on(delivery, &runtime);
     }
 
-    fn record(&mut self, result: Result<(u64, u64), JoinError>) {
+    fn record(&mut self, result: Result<Ended, JoinError>) {
         match result {
-            Ok((sent, count)) => {
-                self.stats.webhook_sent += sent;
-                self.stats.webhook_failed += count - sent;
+            Ok(ended) => {
+                self.stats.webhook_sent += ended.sent;
+                self.stats.webhook_failed += ended.count - ended.sent;
+                // A newer delivery of the message keeps its own entry.
+                if self
+                    .newest
+                    .get(&ended.key)
+                    .is_some_and(|n| n.0 == ended.turn)
+                {
+                    self.newest.remove(&ended.key);
+                }
             }
             Err(e) if e.is_cancelled() => (),
             Err(_) => {
                 self.stats.webhook_failed += 1;
+                self.newest
+                    .retain(|_, (_, ended)| ended.try_recv() == Err(TryRecvError::Empty));
                 log::warn!("Event webhook delivery task failed: panic");
             }
         }
@@ -315,6 +365,7 @@ impl EventWebhookSender {
     pub async fn close(&mut self) {
         self.tasks.abort_all();
         self.drain().await;
+        self.newest.clear();
     }
 }
 

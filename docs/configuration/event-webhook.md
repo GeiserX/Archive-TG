@@ -223,7 +223,7 @@ Delivery is best effort: up to 3 attempts, then the event is lost. The listener 
 - There are up to 3 attempts. The second waits 1 second and the third waits 4 seconds.
 - The backup retries three kinds of failure: transport errors, such as a timeout or a refused connection, HTTP 429, and any 5xx response.
 - A retry can deliver the same event twice, for example when your receiver handled the request but answered too late.
-- Each delivery runs on its own. While one is retried, a later edit or deletion of the same message can arrive first.
+- The events of one message arrive in order. While one of them is retried, the later edits and the deletion of that message wait behind it. After its last failed attempt the next one goes out. Events of other messages do not wait, so they can arrive in another order.
 - Any status below 300 counts as success.
 - A 3xx or any other 4xx response is a permanent failure. Redirects are never followed, so set `EVENT_WEBHOOK_URL` to the final URL.
 - When 100 deliveries are already in flight, new events are dropped. An event that waited for a name or a long text waits for a free place instead. At most 8,192 such events can be undelivered at once. Past that they are dropped too.

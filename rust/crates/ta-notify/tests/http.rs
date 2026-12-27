@@ -153,6 +153,120 @@ async fn events_in_order_wait_for_the_retry_of_the_one_before() {
     assert_eq!((stats.webhook_sent, stats.webhook_failed), (1, 1));
 }
 
+/// Each event comes with its own call, as the listener sends them.
+#[tokio::test]
+async fn an_edit_waits_for_the_retry_of_its_new_message_and_other_messages_do_not() {
+    let server = bind().await;
+    let mut sender = EventWebhookSender::new(WebhookConfig {
+        body_template: "{event} {account_id} {chat_id} {message_id}".into(),
+        events: [
+            Event::MessageNew,
+            Event::MessageEdited,
+            Event::MessageDeleted,
+        ]
+        .into(),
+        ..config(&server)
+    })
+    .unwrap();
+    let kind = |event| WebhookEvent {
+        event,
+        ..self::event()
+    };
+    sender.fire(&kind(Event::MessageNew));
+    let mut bodies = vec![exchange(&server, 500).await.body];
+    sender.fire(&kind(Event::MessageEdited));
+    sender.fire(&kind(Event::MessageDeleted));
+    // The same message id in another chat or account is another message.
+    let others = [
+        WebhookEvent {
+            message_id: 4,
+            ..event()
+        },
+        WebhookEvent {
+            chat_id: -3,
+            ..event()
+        },
+        WebhookEvent {
+            account_id: 2,
+            ..event()
+        },
+    ];
+    for other in &others {
+        sender.fire(other);
+    }
+    for _ in 0..6 {
+        bodies.push(exchange(&server, 204).await.body);
+    }
+    sender.drain().await;
+    // They arrive while the first message is still between its attempts.
+    bodies[1..4].sort();
+    assert_eq!(
+        bodies,
+        [
+            "message_new 1 -2 3",
+            "message_edited 1 -2 4",
+            "message_edited 1 -3 3",
+            "message_edited 2 -2 3",
+            "message_new 1 -2 3",
+            "message_edited 1 -2 3",
+            "message_deleted 1 -2 3",
+        ]
+    );
+    assert_eq!(sender.stats().webhook_sent, 6);
+}
+
+/// The next event of a message goes out after the last attempt of the one
+/// before, also when that one is refused.
+#[tokio::test]
+async fn an_event_that_fails_for_good_lets_the_next_one_of_its_message_go() {
+    let server = bind().await;
+    let mut sender = EventWebhookSender::new(WebhookConfig {
+        body_template: "{new_text}".into(),
+        ..config(&server)
+    })
+    .unwrap();
+    for text in ["first", "second", "third"] {
+        sender.fire(&WebhookEvent {
+            new_text: Some(text),
+            ..event()
+        });
+    }
+    let mut bodies = vec![];
+    for status in [500, 500, 500, 404, 204] {
+        bodies.push(exchange(&server, status).await.body);
+    }
+    sender.drain().await;
+    assert_eq!(bodies, ["first", "first", "first", "second", "third"]);
+    let stats = sender.stats();
+    assert_eq!((stats.webhook_sent, stats.webhook_failed), (1, 2));
+}
+
+/// The events of one message that wait hold no place. Otherwise they would
+/// stop the delivery they wait for.
+#[tokio::test]
+async fn events_that_wait_for_their_message_take_no_place_from_the_others() {
+    let server = bind().await;
+    let mut sender = EventWebhookSender::new(WebhookConfig {
+        body_template: "{message_id}".into(),
+        ..config(&server)
+    })
+    .unwrap();
+    for _ in 0..2 * MAX_IN_FLIGHT {
+        sender.fire_in_order(&[event()], true);
+    }
+    let other = WebhookEvent {
+        message_id: 4,
+        ..event()
+    };
+    sender.fire_in_order(&[other], true);
+    let (_stalled, _) = timeout(Duration::from_secs(2), server.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exchange(&server, 204).await.body, "4");
+    sender.close().await;
+}
+
 #[tokio::test]
 async fn default_payload_preserves_types_and_utf8() {
     let server = bind().await;
