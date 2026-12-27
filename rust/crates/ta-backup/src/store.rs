@@ -398,12 +398,19 @@ impl Tx {
         let m = &item.message;
         let fields = item.metadata.as_ref();
         let text = self.fit(&m.text).await?;
+        // A backup can run for hours. The listener compares this time with its
+        // own start, to tell a message that was stored after it.
+        let created = if source == "backup" {
+            now.max(ta_clock::now().naive_utc())
+        } else {
+            now
+        };
         let inserted=run!(self,"INSERT INTO messages(account_id,chat_id,id,sender_id,sender_name,date,text,reply_to_msg_id,
             edit_date,edit_hide,raw_data,created_at,is_outgoing,is_pinned,reply_to_top_id,reply_to_text,forward_from_id)
             VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
             ON CONFLICT(account_id,chat_id,id) DO NOTHING",
             a,chat,m.id,(m.sender.id!=0).then_some(m.sender.id),&m.sender.first_name,Stamp(m.date),&*text,m.reply_to,m.edit_date.map(Stamp),
-            i32::from(fields.is_some_and(|f| f.hidden)),archive_json(&item.raw),Stamp(now),
+            i32::from(fields.is_some_and(|f| f.hidden)),archive_json(&item.raw),Stamp(created),
             i32::from(fields.map_or(m.sender.id==owner,|f|f.outgoing)),i32::from(fields.is_some_and(|f| f.pinned)),
             fields.and_then(|f| f.top),fields.and_then(|f| f.quote.as_deref()),fields.and_then(|f| f.forward_from));
         if inserted == 0 {
