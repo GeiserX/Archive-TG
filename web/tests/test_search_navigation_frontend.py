@@ -42,6 +42,7 @@ const deletedOnly = ref(true);
 const editedOnly = ref(false);
 const messages = ref([]);
 const hasMore = ref(true);
+const messagesLoadError = ref(false);
 const loading = ref(false);
 const messageHighlight = ref(null);
 const scrolled = [];
@@ -164,6 +165,26 @@ def test_chat_search_counter_advances_before_the_page_catches_up() -> None:
 """
     )
     _run_node(script)
+
+
+def test_filtered_navigation_stops_at_a_failed_page() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    _run_node(
+        CHAT_PRELUDE
+        + _search_predicates(html)
+        + "\n"
+        + _nav_functions(html)
+        + """
+const loadMoreMessages = async () => { pageLoads++; messagesLoadError.value = true; };
+const waitForMessagesIdle = async () => {};
+(async () => {
+    messages.value = [{ id: 1 }];
+    await goToSearchResult(1);
+    assert.equal(pageLoads, 1);
+    assert.equal(messageSearchIndex.value, 0);
+})();
+"""
+    )
 
 
 def test_sidebar_messages_counter_advances_before_the_page_catches_up() -> None:
@@ -467,6 +488,7 @@ const messages = ref([{ id: 150 }]);
 const messageHighlight = ref(null);
 const chatSearchTag = ref(null);
 const hasMore = ref(true);
+const messagesLoadError = ref(false);
 const hasMoreNewer = ref(false);
 const loading = ref(false);
 const loadingNewer = ref(false);
@@ -682,7 +704,6 @@ const previewFallback = ref({});
 const page = ref(3);
 const hasMore = ref(false);
 let oldestMessageCursor = 'x';
-let loadFailureStreak = 0;
 const messagesLoadError = ref(false);
 const hasMoreNewer = ref(true);
 const loadingNewer = ref(false);
@@ -1902,7 +1923,7 @@ const messageWindowIsContiguous = ref(false);
 const unseenMessageCount = ref(0);
 const selectedMessage = ref(null);
 const previewFallback = ref({});
-let oldestMessageCursor, loadFailureStreak, newestMessageId, newerLoadRequestSeq = 0;
+let oldestMessageCursor, newestMessageId, newerLoadRequestSeq = 0;
 const resetCalendarAvailability = () => {};
 const newestLoadedMessageId = () => messages.value[0].id;
 const startMessageRefresh = () => {};
@@ -2221,7 +2242,6 @@ const viewerFilterParams = () => '';
 const activeTopicId = () => null;
 const messageFilterOn = () => false;
 let chatVersion = 0;
-let loadFailureStreak = 0;
 let messagesScrollObserver = null;
 const loadMoreSentinel = ref(null);
 const nextTick = async () => {};

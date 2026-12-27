@@ -572,7 +572,6 @@ const order = [];
 const page = ref(3);
 const hasMore = ref(false);
 let oldestMessageCursor = 'x';
-let loadFailureStreak = 2;
 const hasMoreNewer = ref(true);
 const loadingNewer = ref(true);
 const newerLoadError = ref('e');

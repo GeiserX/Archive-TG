@@ -1,0 +1,2 @@
+- If older messages fail to load, the viewer keeps your place and offers **Retry** instead of saying there is nothing older in the archive.
+- If a chat search fails, **Retry** searches chats again while keeping your message results and selection.
