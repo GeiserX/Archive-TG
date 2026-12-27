@@ -50,16 +50,9 @@ select = [
 ]
 ignore = [
     "E501",   # line too long (handled by formatter)
-    "E711",   # none-comparison (SQLAlchemy uses == None idiom)
-    "E721",   # type-comparison (existing pattern)
-    "E722",   # bare-except (TODO: fix incrementally, widespread in codebase)
-    "B008",   # do not perform function calls in argument defaults (FastAPI depends on this)
-    "B904",   # raise-without-from-inside-except (TODO: fix incrementally)
-    "SIM102", # collapsible-if (readability preference, existing code)
-    "SIM103", # needless-bool (existing code patterns)
-    "SIM105", # suppressible-exception (existing code patterns)
-    "SIM108", # use ternary operator (readability preference)
-    "UP042",  # replace-str-enum (keep existing pattern for consistency)
+    "B904",   # raise-without-from-inside-except (used in packaging/rollback CLI error exits)
+    "SIM102", # collapsible-if (nested guards kept separate for clarity)
+    "SIM105", # suppressible-exception (explicit try/except/pass preferred over contextlib.suppress)
 ]
 
 [tool.ruff.lint.isort]
