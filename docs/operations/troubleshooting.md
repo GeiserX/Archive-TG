@@ -144,6 +144,8 @@ N media file(s) permanently skipped after 5 failed download attempts (raise MEDI
 
 When the backup cannot process a message, it keeps the chat's progress marker before that message and retries it on the next run. After two failed runs, it moves past the message. It records the id in the `metadata` table under the key `message_failures_<chat_id>`. For accounts other than the first, the key ends in `_account_<id>`. The record keeps the newest 500 ids and an exact total. The ids never go to the logs.
 
+A message that the database refuses for one of its values is different: a retry would fail the same way. The backup, the listener and the import leave that message out and go on. They write a `set aside` warning to the log. They also record the id and the kind of error in the `metadata` table, under the key `refused_messages_<chat_id>`, with the same `_account_<id>` ending. The record is written before the progress marker moves. It keeps the 500 highest ids and a total, and an id stays there after a later run stores the message.
+
 ### Statistics
 
 ```bash
@@ -192,7 +194,7 @@ This prints cached figures. They are all zero until the first backup has complet
 | `missing from the archive disk` in an open tab after `reclassify-round-videos` | The tab holds old media addresses. See [Import and maintenance tasks](maintenance.md#reclassify-round-videos). | Reload the page. |
 | An excluded chat still shows in the viewer | Excluded chats keep their archived data by default. See [Choosing chats](../configuration/choosing-chats.md#changing-filters-later). | Set `EXCLUDE_DELETE_EXISTING=true` to delete it on the next run. This cannot be undone. |
 | Telegram logged the account out after a one-off command | A second process used the same session file while `schedule` ran. See [Log in to Telegram](../getting-started/telegram-login.md#one-client-per-session). | Log in again. From then on, stop the backup service before running commands that connect to Telegram. |
-| `duplicate key value violates unique constraint "reactions_pkey"` on PostgreSQL | The reactions id sequence is out of step with the table, often after a restore. See [Duplicate key errors on reactions](../configuration/database.md#duplicate-key-errors-on-reactions). | The backup resets the sequence and retries on its own. If the error persists, run the statement on that page. |
+| `duplicate key value violates unique constraint "reactions_pkey"` on PostgreSQL | The reactions id sequence is out of step with the table, often after a restore or a move from SQLite before 9.16.3. See [Duplicate key errors on reactions](../configuration/database.md#duplicate-key-errors-on-reactions). | Stop both containers and run the statement on that page. |
 
 ## Reporting a bug
 

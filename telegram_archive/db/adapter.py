@@ -119,6 +119,7 @@ from .models import (
     ViewerAuditLog,
     ViewerSession,
     ViewerToken,
+    account_metadata_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -317,6 +318,9 @@ TRANSCRIPT_FILL_COLUMNS = frozenset(
 TRANSCRIPTION_EVENTS_CURSOR_KEY = "transcription.events_cursor"
 TRANSCRIPTION_SERVER_KEY = "transcription.server"
 
+# How many message ids one chat's record of refused messages keeps, the highest ones.
+REFUSED_MESSAGES_RECORD_LIMIT = 500
+
 
 def _json_list(value: str | None) -> list:
     """A JSON-text column as a list; anything unreadable is an empty list."""
@@ -391,12 +395,44 @@ class SenderSource(enum.Enum):
     stored: the name kept on the message, then that account's private chat with
     the sender, and only the photos that account recorded.
 
+    ``ONLY_ACCOUNT`` is for a restricted reader of an archive with one account.
+    It reads what ``ARCHIVE`` reads, but the statement that reads the names
+    counts the accounts again: when a second one came in since the source was
+    decided, it finds no ``users`` row.
+
     Every read that shows a sender takes one as a required argument, and only
-    the exact ``ARCHIVE`` member reads ``users``.
+    the members in ``SHARED_SENDERS`` read ``users``.
     """
 
     ARCHIVE = "archive"
+    ONLY_ACCOUNT = "only_account"
     ACCOUNT = "account"
+
+
+SHARED_SENDERS = frozenset({SenderSource.ARCHIVE, SenderSource.ONLY_ACCOUNT})
+
+# Rises when this process may have added an account, through any adapter.
+_account_set_generation = 0
+
+
+def account_set_generation() -> int:
+    """A number that stays the same while this process adds no account.
+
+    Another process can add one too, so an account count kept under this number
+    is a hint, never the permission to read ``users``
+    (``DatabaseAdapter.get_user_if_only_account``).
+    """
+    return _account_set_generation
+
+
+def _account_set_changed() -> None:
+    global _account_set_generation
+    _account_set_generation += 1
+
+
+def _is_only_account() -> Any:
+    """SQL condition: the archive holds exactly one account, as the same statement sees it."""
+    return select(func.count(Account.id)).scalar_subquery() == 1
 
 
 async def archive_has_one_account(db: Any) -> bool:
@@ -413,14 +449,14 @@ async def sender_source_for(db: Any, accounts: Collection[int] | None, refs: Col
 
     ``accounts`` and ``refs`` are the parsed ``allowed_accounts`` and
     ``allowed_chat_refs`` (``parse_entitlement_column``), None for no
-    restriction. A reader without a restriction, and an archive with a single
-    account, read ``ARCHIVE``. Everything else reads ``ACCOUNT``, also when the
-    number of accounts cannot be read. ``DISPLAY_CHAT_IDS`` is not part of a
-    grant, so it has no say here.
+    restriction. A reader without a restriction reads ``ARCHIVE``, and any other
+    reader of an archive with a single account ``ONLY_ACCOUNT``. Everything else
+    reads ``ACCOUNT``, also when the number of accounts cannot be read.
+    ``DISPLAY_CHAT_IDS`` is not part of a grant, so it has no say here.
     """
     if accounts is None and refs is None:
         return SenderSource.ARCHIVE
-    return SenderSource.ARCHIVE if await archive_has_one_account(db) else SenderSource.ACCOUNT
+    return SenderSource.ONLY_ACCOUNT if await archive_has_one_account(db) else SenderSource.ACCOUNT
 
 
 # The private chat the message's own account holds with the sender. Its id is
@@ -437,6 +473,8 @@ def _sender_details(senders: SenderSource) -> tuple[Any, Any]:
     """
     if senders is SenderSource.ARCHIVE:
         return User, Message.sender_id == User.id
+    if senders is SenderSource.ONLY_ACCOUNT:
+        return User, and_(Message.sender_id == User.id, _is_only_account())
     return _SenderChat, and_(
         _SenderChat.account_id == Message.account_id,
         _SenderChat.id == Message.sender_id,
@@ -822,7 +860,7 @@ def _chat_preview(row: Any, chat_type: str | None, senders: SenderSource) -> dic
         elif chat_type != PRIVATE_CHAT_TYPE:
             first_name = row.first_name.strip() if isinstance(row.first_name, str) else ""
             stored_name = None
-            if senders is not SenderSource.ARCHIVE:
+            if senders not in SHARED_SENDERS:
                 # The name the account stored on the message comes first.
                 stored_name = resolve_sender_display_name(row.sender_name, None, None, None)
             sender = (
@@ -2252,7 +2290,11 @@ class DatabaseAdapter:
 
             account = Account(label=label, telegram_user_id=telegram_user_id)
             session.add(account)
-            await session.commit()
+            try:
+                await session.commit()
+            finally:
+                # Also after an error: the commit may have reached the database.
+                _account_set_changed()
             logger.debug(f"account {env_index} -> row {account.id} (new)")
             return account.id
 
@@ -2869,9 +2911,51 @@ class DatabaseAdapter:
     async def insert_message(self, message_data: dict[str, Any], *, account_id: int) -> bool:
         """Insert a message record; True when the archive did not hold it before.
 
+        A message the database refuses for its value is recorded, and the error is raised.
+
         v6.0.0: media_type, media_id, media_path removed - use insert_media() separately.
         """
-        return await self._write_message(message_data, account_id=account_id)
+        try:
+            return await self._write_message(message_data, account_id=account_id)
+        except Exception as e:
+            if is_data_error(e):
+                refused = {message_data["id"]: error_class(e)}
+                await self._record_refused_messages(message_data["chat_id"], refused, account_id=account_id)
+            raise
+
+    async def _record_refused_messages(self, chat_id: int, refused: dict[int, str], *, account_id: int) -> None:
+        """Keep the ids of messages the database refused, so that they can be found after the logs are gone.
+
+        One JSON record per account and chat in ``metadata``, under
+        ``refused_messages_<chat_id>``: ``messages`` maps the id to the error
+        class, and ``total`` counts also the ids the limit pushed out. An id
+        stays after a later run stored the message, as in ``message_failures_``.
+
+        Raises when the record cannot be written. The caller then fails too,
+        and the chat's position does not move past a message nobody noted.
+        """
+        key = account_metadata_key(f"refused_messages_{chat_id}", account_id)
+        insert_metadata = sqlite_insert if self._is_sqlite else pg_insert
+        async with self.db_manager.async_session_factory() as session:
+            # Written before it is read: this takes SQLite's write lock, and gives
+            # PostgreSQL a row to lock, so two writers never lose each other's ids.
+            await session.execute(
+                insert_metadata(Metadata).values(key=key, value="{}").on_conflict_do_nothing(index_elements=["key"])
+            )
+            stored = await session.scalar(select(Metadata.value).where(Metadata.key == key).with_for_update())
+            record = _raw_data_dict(stored) or {}
+            messages, total = record.get("messages"), record.get("total")
+            messages = messages if isinstance(messages, dict) else {}
+            messages = {key: reason for key, reason in messages.items() if key.lstrip("-").isdecimal()}
+            new = {str(message_id): reason for message_id, reason in refused.items() if str(message_id) not in messages}
+            total = (total if isinstance(total, int) else len(messages)) + len(new)
+            kept = sorted((messages | new).items(), key=lambda item: int(item[0]))[-REFUSED_MESSAGES_RECORD_LIMIT:]
+            await session.execute(
+                update(Metadata)
+                .where(Metadata.key == key)
+                .values(value=json.dumps({"total": total, "messages": dict(kept)}))
+            )
+            await session.commit()
 
     async def _write_message(self, message_data: dict[str, Any], *, account_id: int) -> bool:
         """One message in its own transaction; a text too big for the search column is stored shortened."""
@@ -2910,8 +2994,9 @@ class DatabaseAdapter:
 
         When the database refuses a value, the transaction is rolled back and
         each message is written in its own. Returns the messages that could
-        not be stored even so, id to error class: normally empty. Every other
-        error is raised, as for a whole batch.
+        not be stored even so, id to error class: normally empty. They are
+        recorded before this returns, so before any caller moves the chat's
+        position. Every other error is raised, as for a whole batch.
 
         v6.0.0: media_type, media_id, media_path removed - use insert_media() separately.
         """
@@ -2924,6 +3009,7 @@ class DatabaseAdapter:
         except Exception as e:
             if not is_data_error(e):
                 raise
+        by_chat: dict[int, dict[int, str]] = {}
         for m in messages_data:
             try:
                 await self._write_message(m, account_id=account_id)
@@ -2931,6 +3017,9 @@ class DatabaseAdapter:
                 if not is_data_error(e):
                     raise
                 refused[m["id"]] = error_class(e)
+                by_chat.setdefault(m["chat_id"], {})[m["id"]] = refused[m["id"]]
+        for chat_id, messages in by_chat.items():
+            await self._record_refused_messages(chat_id, messages, account_id=account_id)
         return refused
 
     async def get_messages_by_date_range(
@@ -3700,7 +3789,9 @@ class DatabaseAdapter:
         ``"not_found"`` (message not archived). ``prior`` is a snapshot of the
         superseded row ({text, sender_id, sender_name, is_outgoing}) on "applied", captured
         in the same transaction so the event webhook gets race-free old text;
-        None otherwise.
+        None otherwise. It also carries ``new_text`` and ``new_entities``, the
+        text and formatting as they were stored: that is what callers announce,
+        because the database cannot hold everything Telegram sends.
 
         With ``update_entities`` the caller also owns ``raw_data["rich_message"]``
         (#470): ``rich_message`` replaces the stored block tree, None drops it,
@@ -3776,6 +3867,8 @@ class DatabaseAdapter:
                 "sender_id": message.sender_id,
                 "sender_name": message.sender_name,
                 "is_outgoing": message.is_outgoing,
+                "new_text": new_text,
+                "new_entities": entities,
             }
             await self._record_message_version(
                 session=session,
@@ -3805,6 +3898,7 @@ class DatabaseAdapter:
                     )
                     .values(raw_data=message.raw_data)
                 )
+            prior["new_entities"], _ = _formatting_state(message.raw_data)
             await self._note_custom_emoji(session, custom_emoji_ids_from_entities(entities))
             await session.commit()
             logger.debug("Updated archived message text")
@@ -9634,6 +9728,7 @@ class DatabaseAdapter:
                     Media.skip_reason.label("media_skip_reason"),
                     Media.downloaded.label("media_downloaded"),
                 )
+                .select_from(Message)
                 .outerjoin(sender, is_sender)
                 .outerjoin(
                     Media,
@@ -9830,6 +9925,7 @@ class DatabaseAdapter:
                     Media.skip_reason.label("media_skip_reason"),
                     Media.downloaded.label("media_downloaded"),
                 )
+                .select_from(Message)
                 .outerjoin(sender, is_sender)
                 .outerjoin(
                     Media,
@@ -9965,18 +10061,35 @@ class DatabaseAdapter:
         """Get a user by ID."""
         async with self.db_manager.async_session_factory() as session:
             result = await session.execute(select(User).where(User.id == user_id))
-            user = result.scalar_one_or_none()
-            if not user:
-                return None
-            return {
-                "id": user.id,
-                "username": user.username,
-                "first_name": user.first_name,
-                "last_name": user.last_name,
-                "phone": user.phone,
-                "is_bot": user.is_bot,
-                "account_deleted_at": user.account_deleted_at,
-            }
+            return self._user_to_dict(result.scalar_one_or_none())
+
+    async def get_user_if_only_account(self, user_id: int) -> tuple[bool, dict[str, Any] | None]:
+        """``(whether the archive holds one account, the user's row)``; the row only when it does.
+
+        One statement answers both. An account added a moment earlier, by any
+        process, therefore never gets its names read as those of the only account.
+        """
+        async with self.db_manager.async_session_factory() as session:
+            only = select(_is_only_account().label("only")).subquery()
+            result = await session.execute(
+                select(only.c.only, User).select_from(only.outerjoin(User, and_(User.id == user_id, only.c.only)))
+            )
+            is_only, user = result.one()
+            return bool(is_only), self._user_to_dict(user)
+
+    @staticmethod
+    def _user_to_dict(user: User | None) -> dict[str, Any] | None:
+        if not user:
+            return None
+        return {
+            "id": user.id,
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "phone": user.phone,
+            "is_bot": user.is_bot,
+            "account_deleted_at": user.account_deleted_at,
+        }
 
     async def get_messages_for_export(
         self,

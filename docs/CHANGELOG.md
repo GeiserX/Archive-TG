@@ -6,6 +6,19 @@ For upgrade instructions, see [Upgrading](#upgrading) at the bottom.
 
 ## [Unreleased]
 
+## [9.16.3] - 2026-12-27
+
+Fixes for SQLite to PostgreSQL moves, live edit frames, refused-message tracking and multi-account name lookups. No database migration is needed.
+
+### Fixed
+
+- **Earlier profile photos now move to PostgreSQL.** The mover script copies `avatar_history` and verifies its row count. Archives moved before 9.16.3 can add the missing rows without touching other tables by running `scripts/migrate-sqlite-to-postgres.py --only-avatar-history`. (#1136)
+- **Every moved table can take new rows on PostgreSQL.** The mover now advances the id sequence of every copied table that has one, derived from the models. Before, creating share links, push subscriptions, reactions or edit versions could fail with duplicate key errors after a move. (#1046)
+- **Long viewer usernames stop a move before any write.** PostgreSQL limits `viewer_accounts.username` to 255 characters without NUL bytes. The mover now refuses to shorten or alter a username and names the affected row id and length instead. (#1065)
+- **Live edit frames and webhooks match the stored message.** An edit whose text or link was cleaned or shortened for the database is now announced to the open viewer and event webhook as stored, so the live view matches a reload. (#1065)
+- **Refused messages leave a lasting record.** When the database refuses a message for one of its values, the adapter records its id and error class in the `metadata` table under `refused_messages_<chat_id>` before the chat's progress marker moves. `telegram-archive merge` carries these records over. (#1065)
+- **Sender name lookups stay isolated when a second account is added.** Reading the account count and the shared `users` row now happens in one statement, and cached names are cleared when the count changes. Push notifications still go out without a name if the sender lookup fails, and a restricted login never receives the shared name instead. The backup counts accounts once per batch, and push notifications count them once per message. (#1051)
+
 ## [9.16.2] - 2026-12-22
 
 A backup to PostgreSQL no longer stops at a single message it cannot store. No database migration is needed.

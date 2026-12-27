@@ -1197,6 +1197,9 @@ class TestSmallPieces(unittest.TestCase):
             merge.remap_metadata_key("reaction_resweep_cycle_done_account_2", mapping),
         )
         self.assertEqual("message_failures_-100_account_4", merge.remap_metadata_key("message_failures_-100", mapping))
+        self.assertEqual(
+            "refused_messages_-100_account_5", merge.remap_metadata_key("refused_messages_-100_account_2", mapping)
+        )
         self.assertIsNone(merge.remap_metadata_key("whitelist_unresolved_ids_account_3", mapping))
         self.assertIsNone(merge.remap_metadata_key("cached_stats", mapping))
         self.assertEqual("followed_migrations", merge.remap_metadata_key("followed_migrations_account_2", {2: 1}))

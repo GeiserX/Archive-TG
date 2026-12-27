@@ -587,13 +587,11 @@ def test_the_media_path_script_never_prints_a_raw_password(tmp_path, shape):
     assert leaked(output, url) == []
 
 
-def test_a_webhook_url_the_parser_refuses_is_not_quoted(monkeypatch, tmp_path, caplog):
+def test_a_webhook_url_the_parser_refuses_switches_the_webhook_off(monkeypatch, tmp_path, caplog):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setenv("BACKUP_PATH", str(tmp_path))
     monkeypatch.setenv("EVENT_WEBHOOK_ENABLED", "true")
     monkeypatch.setenv("EVENT_WEBHOOK_URL", f"https://user:{RAW['compatibility character']}@hooks.example.invalid/x")
-    try:
-        assert Config().event_webhook_enabled is False
-    except ValueError as e:
-        caplog.records.append(logging.LogRecord("test", logging.ERROR, "", 0, f"Configuration error: {e}", None, None))
+    assert Config().event_webhook_enabled is False
+    assert "event webhook disabled" in caplog.text
     assert leaked("\n".join(r.getMessage() for r in caplog.records), RAW["compatibility character"]) == []

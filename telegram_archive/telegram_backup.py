@@ -53,7 +53,7 @@ from .avatar_utils import avatar_photo_id, get_avatar_paths
 from .config import AccountConfig, Config, sync_deletions_edits_older_budget, sync_deletions_edits_window
 from .custom_emoji import CUSTOM_EMOJI_MAX_ATTEMPTS, CUSTOM_EMOJI_MAX_PER_RUN, fetch_custom_emoji
 from .db import DatabaseAdapter, create_adapter
-from .db.adapter import archive_has_one_account
+from .db.adapter import account_set_generation, archive_has_one_account
 from .db.cleaning import is_data_error, log_set_aside, safe_detail, setting_aside
 from .db.models import account_metadata_key
 from .folder_utils import (
@@ -3448,6 +3448,8 @@ class TelegramBackup:
         A message, file row or reaction the database refuses for its value is
         logged and set aside; such a message is taken out of ``batch_data``.
         """
+        # The next batch counts the accounts again (_has_one_account).
+        self._account_count = (None, getattr(self, "_account_count", (None, False))[1])
         refused = await self.db.insert_messages_batch(batch_data, account_id=self.account_id)
         if refused:
             for message_id, reason in refused.items():
@@ -4372,6 +4374,39 @@ class TelegramBackup:
                 return name
         return self._session_person_name(user_id, with_username=with_username)
 
+    async def _has_one_account(self) -> bool:
+        """``archive_has_one_account``, asked once per batch instead of once per message.
+
+        Asked again when this process adds an account, and after each batch,
+        since another process can add one. Until then a kept "one account" does
+        no harm: ``_only_account_person`` counts again in the statement that
+        reads a name, and a name read earlier was read with one account. A
+        count that cannot be read is several.
+        """
+        generation = account_set_generation()
+        if getattr(self, "_account_count", (None, None))[0] != generation:
+            self._keep_account_count(generation, await archive_has_one_account(self.db))
+        return self._account_count[1]
+
+    def _keep_account_count(self, generation: int | None, one: bool) -> None:
+        """Remember the answer; when it changed, forget the names of people found under the old one."""
+        if getattr(self, "_account_count", (None, one))[1] is not one:
+            cache = getattr(self, "_forward_name_cache", {})
+            for marked_id in [key for key, name in cache.items() if key > 0 and name]:
+                del cache[marked_id]
+        self._account_count = (generation, one)
+
+    async def _only_account_person(self, user_id: int) -> tuple[bool, dict | None]:
+        """Whether the archive still has one account and, if so, the ``users`` row, from one statement."""
+        generation = account_set_generation()
+        try:
+            one, row = await self.db.get_user_if_only_account(user_id)
+        except Exception:
+            one, row = False, None
+        if not one:
+            self._keep_account_count(generation, False)
+        return one, row
+
     async def _resolve_forward_source_name(self, peer, carried: object = None) -> str | None:
         """Resolve a forward source's display name: run cache, local DB, then API.
 
@@ -4395,7 +4430,12 @@ class TelegramBackup:
         cache = getattr(self, "_forward_name_cache", None)
         if cache is None:
             cache = self._forward_name_cache = {}
-        if own_names := marked_id > 0 and not await archive_has_one_account(self.db):
+        own_names = marked_id > 0 and not await self._has_one_account()
+        row = None
+        if marked_id > 0 and not own_names and marked_id not in cache:
+            one, row = await self._only_account_person(marked_id)
+            own_names = not one
+        if own_names:
             # A miss is cached too, but a later message can still carry the name.
             if name := self._carried_person_name(marked_id, carried, with_username=True):
                 self._cache_forward_name(cache, marked_id, name)
@@ -4410,17 +4450,13 @@ class TelegramBackup:
                 self._cache_forward_name(cache, marked_id, name)
                 return name
         try:
-            if own_names:
-                pass
-            elif marked_id > 0:
-                row = await self.db.get_user_by_id(marked_id)
-                if row:
-                    name = (
-                        f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip()
-                        or (row.get("username") or "").strip()
-                        or None
-                    )
-            else:
+            if row:
+                name = (
+                    f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip()
+                    or (row.get("username") or "").strip()
+                    or None
+                )
+            elif marked_id < 0:
                 row = await self.db.get_chat_by_id(marked_id, account_id=self.account_id)
                 if row:
                     name = (row.get("title") or "").strip() or None
@@ -4497,17 +4533,14 @@ class TelegramBackup:
         Returns None when the user is unknown everywhere; the caller then renders
         "Someone ..." rather than attributing the action to the wrong person.
         """
-        if not await archive_has_one_account(self.db):
+        one, row = await self._has_one_account(), None
+        if one:
+            one, row = await self._only_account_person(user_id)
+        if not one:
             name = self._carried_person_name(user_id, carried, with_username=False)
             name = name or await self._own_person_name(user_id, with_username=False)
             if name or await self._person_is_stored(user_id, with_username=False):
                 return name
-            row = None
-        else:
-            try:
-                row = await self.db.get_user_by_id(user_id)
-            except Exception:
-                row = None
         if row:
             name = (row.get("first_name") or "").strip()
             if row.get("last_name"):
@@ -4674,7 +4707,7 @@ class TelegramBackup:
             elif fwd.from_id:
                 carried = getattr(getattr(message, "forward", None), "sender", None)
                 forward_name = await self._resolve_forward_source_name(fwd.from_id, carried)
-                if not forward_name and not await archive_has_one_account(self.db):
+                if not forward_name and not await self._has_one_account():
                     # A later read that finds no name keeps the one this row stores.
                     forward_name = await self.db.get_forward_from_name(chat_id, message.id, account_id=self.account_id)
                 if forward_name:

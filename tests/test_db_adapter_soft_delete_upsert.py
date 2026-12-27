@@ -734,7 +734,14 @@ async def test_update_message_text_reports_outcome(sqlite_adapter):
     )
 
     assert applied == "applied"
-    assert applied_prior == {"text": "original", "sender_id": None, "sender_name": None, "is_outgoing": 0}
+    assert applied_prior == {
+        "text": "original",
+        "sender_id": None,
+        "sender_name": None,
+        "is_outgoing": 0,
+        "new_text": "edited",
+        "new_entities": None,
+    }
     assert noop == "noop"
     assert noop_prior is None
     assert missing == "not_found"
