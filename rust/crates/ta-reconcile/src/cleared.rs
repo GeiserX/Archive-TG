@@ -51,6 +51,29 @@ pub(crate) async fn find(
     if gone < 2 || gone * 2 <= total {
         return Ok(Ok(known));
     }
+    // A failed batch or a rotation can leave the boundary between samples.
+    // Find it before marking any rows. After that, the cleared rows no longer
+    // count as live and the next pass could hard-delete the end of the prefix.
+    while first.is_none_or(|id| id - last > 1) {
+        let mut gap = store.ids(chat, None, None, first, 100, false).await?;
+        gap.retain(|&id| id > last);
+        if gap.is_empty() {
+            break;
+        }
+        let reply = match source.lookup(peer, &gap, false).await {
+            Ok(reply) => reply,
+            Err(e) => return Ok(Err(e)),
+        };
+        let edge = wire::batch(peer, &gap, &reply);
+        if edge.unknown > 0 {
+            return Ok(Err(Error::Invalid("history boundary")));
+        }
+        first = edge.present.iter().map(|m| m.id()).min();
+        if let Some(id) = newest(&edge.deleted, first) {
+            last = id;
+            break;
+        }
+    }
     store.save_meta(&key, last.to_string()).await?;
     Ok(Ok(Some(last)))
 }
