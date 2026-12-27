@@ -1157,7 +1157,8 @@ async fn a_single_sign_on_waits_once_for_a_locked_database() {
     })
     .await;
     let took = begun.elapsed();
-    assert!(took >= WAIT / 2 && took < WAIT * 2, "{took:?} {lines:?}");
+    let retry = ta_db::WRITE_RETRY;
+    assert!(took >= retry / 2 && took < retry * 2, "{took:?} {lines:?}");
     starts(
         &lines,
         &[

@@ -2909,8 +2909,9 @@ async fn a_login_waits_once_for_a_locked_sqlite() {
     );
     let a = app(&db, config());
     let lock = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    // It tries again for a while, and only for its first write.
     starts(
-        &waits_once(&a, WAIT, MASTER, 200).await,
+        &waits_once(&a, ta_db::WRITE_RETRY, MASTER, 200).await,
         &[
             "WARNING - Failed to persist session to database: DatabaseError (code 5",
             "WARNING - Failed to write audit log for master login (DatabaseError (code 5",
@@ -2948,7 +2949,109 @@ async fn a_login_waits_once_for_a_locked_sqlite_with_a_short_timeout() {
     let (_folder, db, pool) = lockable(wait).await;
     let a = app(&db, config());
     let _lock = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    waits_once(&a, wait, MASTER, 200).await;
+    waits_once(&a, ta_db::WRITE_RETRY, MASTER, 200).await;
+}
+
+/// Every sign-in and sign-out while the database refuses writes for `outage`,
+/// which `refuse` starts and ends. Each works once and leaves nothing behind.
+async fn outlasts_a_refusal(db: &Database, outage: Duration, refuse: impl AsyncFn(bool)) {
+    logins(db).await;
+    let a = app(db, config());
+    let ended = request(&a, "/api/login", MASTER, &[], 200).await.cookie();
+    let ender = request(&a, "/api/login", MASTER, &[], 200).await.cookie();
+    let (ended, ender) = ([("cookie", &*ended)], [("cookie", &*ender)]);
+    // Cache the session of the page that ends the others.
+    request(&a, "/private", "", &ender, 200).await;
+    execute!(db, "DELETE FROM viewer_audit_log");
+    let lines = logged(async {
+        refuse(true).await;
+        let begun = Instant::now();
+        let soon = async |path, data, headers: &[(&str, &str)]| {
+            request(&a, path, data, headers, 200).await;
+            begun.elapsed()
+        };
+        let (_, master, viewer, share, logout) = tokio::join!(
+            async {
+                tokio::time::sleep(outage).await;
+                refuse(false).await;
+            },
+            soon("/api/login", MASTER, &[]),
+            soon("/api/login", VIEWER, &[]),
+            soon("/auth/token", SHARE, &[]),
+            soon("/api/logout", "", &ended),
+        );
+        for took in [master, viewer, share, logout] {
+            // Positive control: each of them met the refusal.
+            assert!(took >= outage, "{master:?} {viewer:?} {share:?} {logout:?}");
+        }
+    })
+    .await;
+    assert_eq!(lines, Vec::<String>::new());
+    // Three logins and the session that ends the others.
+    assert_eq!(count!(db, "SELECT COUNT(*) FROM viewer_sessions"), 4);
+    assert_eq!(count!(db, "SELECT COUNT(*) FROM viewer_audit_log"), 4);
+    let used = count!(db, "SELECT COUNT(*) FROM viewer_tokens WHERE use_count=1");
+    assert_eq!(used, 1, "the share link counts one login");
+
+    refuse(true).await;
+    let (_, reply) = tokio::join!(
+        async {
+            tokio::time::sleep(outage).await;
+            refuse(false).await;
+        },
+        request(&a, END, "", &ender, 200),
+    );
+    assert_eq!(reply.body["ended"], 4);
+    assert_eq!(count!(db, "SELECT COUNT(*) FROM viewer_sessions"), 0);
+}
+
+/// Another program holds the SQLite lock three times as long as DATABASE_TIMEOUT.
+#[tokio::test]
+async fn a_write_outlasts_a_sqlite_lock_longer_than_the_timeout() {
+    let (_folder, db, pool) = lockable(Duration::from_secs(1)).await;
+    let held = tokio::sync::Mutex::new(None);
+    outlasts_a_refusal(&db, Duration::from_secs(3), async |on| {
+        *held.lock().await = if on {
+            Some(pool.begin_with("BEGIN IMMEDIATE").await.unwrap())
+        } else {
+            None
+        };
+    })
+    .await;
+}
+
+/// PostgreSQL runs, but accepts no connection to this database for a while.
+#[tokio::test]
+#[ignore = "requires an empty access_test database on a private PostgreSQL socket"]
+async fn postgres_write_outlasts_a_database_that_accepts_no_connections() {
+    let pool = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(30))
+        .connect_with(private_postgres())
+        .await
+        .unwrap();
+    let reset = "DROP SCHEMA public CASCADE; CREATE SCHEMA public;";
+    sqlx::raw_sql(reset).execute(&pool).await.unwrap();
+    let db = Database::Postgres(pool);
+    db.migrate().await.unwrap();
+    let server = PgPoolOptions::new()
+        .connect_with(private_postgres().database("postgres"))
+        .await
+        .unwrap();
+    outlasts_a_refusal(&db, Duration::from_secs(3), async |on| {
+        let change = if on {
+            "ALTER DATABASE access_test ALLOW_CONNECTIONS false"
+        } else {
+            "ALTER DATABASE access_test ALLOW_CONNECTIONS true"
+        };
+        sqlx::query(change).execute(&server).await.unwrap();
+        let end = "SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
+                   WHERE datname='access_test'";
+        if on {
+            sqlx::query(end).execute(&server).await.unwrap();
+        }
+    })
+    .await;
+    db.close().await;
 }
 
 /// The time limit of the login in the slow-commit tests, and one COMMIT.

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use axum::{Json, body::Bytes, extract::Path, http::StatusCode};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
-use ta_db::Database;
+use ta_db::{Database, begin_viewer_write};
 
 use crate::{Admin, Error, Result, Revocation, bad, grants, integer, now, timestamp};
 
@@ -85,7 +85,7 @@ pub async fn create(admin: Admin, body: Bytes) -> Result {
     // The link and its audit row commit together. A failed audit write
     // leaves no live link that nobody holds the secret for.
     let id: i32 = with_pool!(admin.db, pool, {
-        let mut tx = pool.begin().await?;
+        let mut tx = begin_viewer_write(pool).await?;
         let id: i32 = sqlx::query_scalar(
             "INSERT INTO viewer_tokens (label, token_hash, token_salt, created_by, allowed_chat_ids,
               allowed_chat_refs, no_download, expires_at, created_at)
@@ -198,10 +198,7 @@ pub async fn update(admin: Admin, Path(raw): Path<String>, body: Bytes) -> Resul
     }
     // As in revoke_share: on SQLite, take the write lock before the name
     // read, so the writes never have to upgrade a stale read snapshot.
-    let (token, ended) = match &admin.db {
-        Database::Sqlite(pool) => run!(pool.begin_with("BEGIN IMMEDIATE").await?),
-        Database::Postgres(pool) => run!(pool.begin().await?),
-    };
+    let (token, ended) = with_pool!(admin.db, pool, run!(begin_viewer_write(pool).await?));
     if invalidate {
         admin.end_cached(target, ended.into_iter().chain(cached).collect());
     }
@@ -246,10 +243,7 @@ pub async fn delete(admin: Admin, Path(raw): Path<String>) -> Result {
         }};
     }
     // As in update.
-    let (deleted, ended) = match &admin.db {
-        Database::Sqlite(pool) => run!(pool.begin_with("BEGIN IMMEDIATE").await?),
-        Database::Postgres(pool) => run!(pool.begin().await?),
-    };
+    let (deleted, ended) = with_pool!(admin.db, pool, run!(begin_viewer_write(pool).await?));
     admin.end_cached(target, ended.into_iter().chain(cached).collect());
     if deleted == 0 {
         return Err(missing());

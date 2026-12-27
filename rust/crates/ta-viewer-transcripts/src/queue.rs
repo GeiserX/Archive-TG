@@ -9,6 +9,7 @@ use axum::{
 };
 use std::{
     collections::{HashMap, VecDeque},
+    future::Future,
     net::SocketAddr,
     time::{Duration, Instant},
 };
@@ -52,6 +53,26 @@ impl Client {
         }
         Self::User(user.username.clone())
     }
+}
+
+/// The error of a refused write, kept here as the text of its cause.
+fn refused(error: &Error) -> bool {
+    let code = error.cause.as_deref().and_then(|cause| {
+        cause
+            .strip_prefix("DatabaseError (code ")?
+            .strip_suffix(')')
+    });
+    code.is_some_and(ta_db::is_refused_code)
+}
+
+/// Repeat `work` while the database refuses it, until WRITE_RETRY after
+/// `begun`. A repeat of `work` must change nothing that an earlier try stored.
+pub(crate) async fn retry<T, W: Future<Output = Result<T>>>(
+    begun: Instant,
+    work: impl Fn() -> W,
+) -> Result<T> {
+    let left = ta_db::WRITE_RETRY.saturating_sub(begun.elapsed());
+    ta_db::retry_refused(left, refused, work).await
 }
 
 const WINDOW: Duration = Duration::from_secs(600);
@@ -117,6 +138,8 @@ impl Viewer {
             return Err(Error::new(StatusCode::CONFLICT, "Not downloaded yet"));
         }
         let force = !matches!(client, Client::Address(_));
+        // Before the lock: presses that queue behind another share its retry time.
+        let begun = Instant::now();
         // Cover the open-row read as well as count + insert, so simultaneous
         // presses on one file share one row and consume only one press.
         let mut presses = self.asks.lock().await;
@@ -144,7 +167,8 @@ impl Viewer {
                 presses.clients.entry(client).or_default().push_back(now);
             }
         }
-        db::enqueue(&self.db, media, force).await
+        // A media file has at most one open row, so a repeat adds no second one.
+        retry(begun, || db::enqueue(&self.db, media, force)).await
     }
 }
 
