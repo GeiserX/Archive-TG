@@ -9,6 +9,7 @@ a race, a failure, or a hostile CDN.
 import re
 import subprocess
 
+import pytest
 from page import INDEX_HTML, NODE, STATIC
 
 SERVICE_WORKER = STATIC / "sw.js"
@@ -1400,6 +1401,7 @@ def _external_subresources(html: str) -> dict[str, str]:
 
 
 _STALE_PANEL_FETCH_STUB = """
+let statsRequestSeq = 0, pinsRequestSeq = 0;
 const requests = [];
 const fetch = url => new Promise((resolve, reject) => { requests.push({ url, resolve, reject }); });
 const respond = (index, payload) => requests[index].resolve({ ok: true, json: async () => payload });
@@ -1844,3 +1846,37 @@ def test_i18n_stubs_keep_strict_mode() -> None:
         assert "const t = " in out
     assert with_i18n_stubs("x = t('a')").startswith("const t = ")
     assert with_i18n_stubs("const t = (k) => k; t('a')") == "const t = (k) => k; t('a')"
+
+
+@pytest.mark.parametrize(
+    ("loader", "field"), [("loadChatStats", "chatStats"), ("loadPinnedMessages", "pinnedMessages")]
+)
+def test_newer_panel_request_wins_even_after_reopening_the_same_chat(loader: str, field: str) -> None:
+    html = INDEX_HTML.read_text()
+    _run_node(
+        _STALE_PANEL_FETCH_STUB
+        + """
+const assert = require('node:assert/strict');
+const selectedChat = {value: {ref: 'a'}};
+const chatStats = {}, chatStatsFailed = {}, pinnedMessages = {}, currentPinnedIndex = {};
+const console = {error() {}};
+"""
+        + _extract_const_arrow_function(html, loader, asynchronous=True)
+        + f"""
+(async () => {{
+    for (const stale of [i => respond(i, ['old']), i => respondError(i, 503), fail]) {{
+        const i = requests.length;
+        const first = {loader}('a');
+        selectedChat.value = {{ref: 'b'}};
+        selectedChat.value = {{ref: 'a'}};
+        const latest = {loader}('a');
+        respond(i + 1, ['new']);
+        await latest;
+        stale(i);
+        await first;
+        assert.deepEqual({field}.value, ['new']);
+        assert.ok(!chatStatsFailed.value);
+    }}
+}})().catch(e => {{ process.stderr.write(e.stack); process.exit(1); }});
+"""
+    )

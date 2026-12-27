@@ -156,7 +156,8 @@ const t = (text) => text
 // The stats answer after the rows are on screen.
 let ON_STATS = async () => {}
 const loadChatStats = async () => { await ON_STATS() }
-const loadPinnedMessages = async () => {}
+const PIN_REQUESTS = []
+const loadPinnedMessages = async ref => PIN_REQUESTS.push(ref)
 const A = { ref: 'a' }
 const B = { ref: 'b' }
 const FORUM = { ref: 'f' }
@@ -352,6 +353,17 @@ class TestTheReadingPosition(unittest.TestCase):
             """
         )
         self.assertEqual(out, [0, "opening", {"a#": 101}, 100, {"a#": 101}])
+
+    def test_switch_during_stats_skips_the_old_pin_request(self) -> None:
+        out = self._run("""
+            ON_STATS = async () => {
+                ON_STATS = async () => {}
+                await selectChat(B)
+            }
+            await selectChat(A)
+            OUT.push(PIN_REQUESTS)
+        """)
+        self.assertEqual(out, [["b"]])
 
     def _retry_after_arrival(self, arrival: str) -> None:
         out = self._run(
