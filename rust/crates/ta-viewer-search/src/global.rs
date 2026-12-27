@@ -418,7 +418,7 @@ impl Hit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sql::{FEW, FEW_HITS, FEW_MEDIA};
+    use crate::sql::{FEW, FEW_HITS, FEW_MEDIA, FEW_MESSAGES};
     use ta_scope::ChatScope;
 
     #[test]
@@ -754,7 +754,7 @@ mod tests {
         .await
         .unwrap();
         let refs = |refs| ChatScope::from_columns([], None, Some(refs), false);
-        // Longer than a short list, so it keeps the plan of an unlimited login.
+        // Longer than a short list, but with few messages.
         let many: Vec<_> = (0..FEW)
             .map(|n| format!("gone{n}"))
             .chain(["quiet", "room2", "voices"].map(String::from))
@@ -820,8 +820,7 @@ mod tests {
                 .map(|r| (r.0, r.1, r.2))
                 .collect();
             let chats = Chats::granted(db, &scope, "lantern", true).await.unwrap();
-            let refs = scope.allowed_chat_refs();
-            assert_eq!(chats.is_some(), refs.is_some_and(|r| r.len() <= FEW));
+            assert_eq!(chats.is_some(), scope.allowed_chat_refs().is_some());
             // Both ways to the transcripts, whichever the login would take.
             let mut turned = Chats::granted(db, &scope, "lantern", true).await.unwrap();
             if let Some(chats) = &mut turned {
@@ -897,6 +896,7 @@ mod tests {
         };
         assert!(expected(&common) > 10 * expected(&rare), "{common}\n{rare}");
         media_count_covers_every_file_the_search_reads(db, pool).await;
+        long_lists_start_from_their_chats_while_these_are_quiet(db, pool).await;
         // For a common word several chats are read from their media up to the
         // limit, one chat always. Media of other chats do not count, and no hit changes.
         let two = refs(r#"["quiet","only1"]"#);
@@ -1022,6 +1022,157 @@ mod tests {
             "DROP VIEW media_versions;
             ALTER TABLE media_versions_kept RENAME TO media_versions;
             DROP FUNCTION settings_hold();",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    // #1114: the messages of a long list decide where the search starts, not
+    // the number of its chats. No answer changes at the limit.
+    async fn long_lists_start_from_their_chats_while_these_are_quiet(
+        db: &Database,
+        pool: &sqlx::PgPool,
+    ) {
+        sqlx::raw_sql(
+            "INSERT INTO chats(account_id,id,ref,type,last_synced_message_id,is_forum)
+             SELECT 1,-1000-n,'long'||n,'channel',0,0 FROM generate_series(1,101) n
+             UNION ALL VALUES (2,-1001,'copy1001','channel',0,0),(2,-1200,'own2','channel',0,0);
+             INSERT INTO messages(account_id,chat_id,id,date,text,is_outgoing,is_pinned,is_deleted)
+             SELECT 1,-1000-c,n,timestamp '2025-01-01'+n*interval '1 hour','lantern long '||n,0,0,0
+             FROM generate_series(1,101) c, generate_series(1,5) n;
+             ANALYZE chats, messages;",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let list = |chats, more: &[&str]| {
+            let refs = (1..=chats).map(|n| format!("long{n}"));
+            json!(
+                refs.chain(more.iter().map(|r| r.to_string()))
+                    .collect::<Vec<_>>()
+            )
+            .to_string()
+        };
+        // The 101st quiet chat does not send the search to every text hit.
+        for chats in [FEW, FEW + 1] {
+            let body = plan(db, pool, &list(chats, &[]), "lantern", |query| {
+                format!("EXPLAIN {} SELECT * FROM body_hits", query.sides("", 5))
+            })
+            .await;
+            assert!(!body.contains("idx_messages_text_search"), "{chats} {body}");
+        }
+        let page = Page {
+            limit: 100,
+            offset: 0,
+        };
+        // Copies of account 2 count as well: the search reads them.
+        let long = list(101, &["own2"]);
+        let mut added = 0;
+        let mut before = None;
+        for (messages, starts) in [
+            (FEW_MESSAGES - 1, true),
+            (FEW_MESSAGES, true),
+            (FEW_MESSAGES + 1, false),
+        ] {
+            let total = messages - 101 * 5;
+            sqlx::query(
+                "INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned,is_deleted)
+                 SELECT 2,-1001,n,timestamp '2024-01-01',0,0,0 FROM generate_series($1,$2) n",
+            )
+            .bind(added + 1)
+            .bind(total as i64)
+            .execute(pool)
+            .await
+            .unwrap();
+            added = total as i64;
+            let scope = ChatScope::from_columns([], None, Some(&long), false);
+            let chats = Chats::granted(db, &scope, "lantern", true).await.unwrap();
+            assert_eq!(chats.is_some(), starts, "{messages}");
+            let query = Search {
+                pg: true,
+                term: "lantern".into(),
+                grants: Grants::from(&scope),
+                chats,
+                transcripts: true,
+                history: true,
+            };
+            let hits = query.rows(db, &page, false).await.unwrap();
+            let hits: Vec<_> = hits.into_iter().map(|h| h.json(&HashSet::new())).collect();
+            let answer = (query.count(db).await.unwrap(), hits);
+            assert_eq!((answer.0, answer.1.len()), (505, 101));
+            assert_eq!(before.get_or_insert_with(|| answer.clone()), &answer);
+            // A short list starts from its chats, however large they are.
+            let scope = ChatScope::from_columns([], None, Some(r#"["copy1001"]"#), false);
+            let short = Chats::granted(db, &scope, "lantern", true).await.unwrap();
+            assert!(short.is_some());
+        }
+        // The counts stop at their limits, also where PostgreSQL would rather
+        // read all of the chat, which now has more messages than that.
+        sqlx::raw_sql(
+            "INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned,is_deleted)
+             SELECT 2,-1001,1000000+n,timestamp '2024-01-01',0,0,0 FROM generate_series(1,20000) n;
+             ANALYZE messages;",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        // One connection, because a session publishes its own counts. It prefers
+        // a bitmap or table scan, as PostgreSQL does before the first vacuum.
+        let one = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("enable_indexscan", "off"), ("enable_indexonlyscan", "off")]),
+            )
+            .await
+            .unwrap();
+        let read = async || -> i64 {
+            sqlx::raw_sql("SELECT pg_stat_force_next_flush()")
+                .execute(&one)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT SUM(idx_tup_read)::bigint FROM pg_stat_user_indexes WHERE relname='messages'",
+            )
+            .fetch_one(&one)
+            .await
+            .unwrap()
+        };
+        let before = read().await;
+        let scope = ChatScope::from_columns([], None, Some(&long), false);
+        assert!(
+            Chats::granted(&Database::Postgres(one.clone()), &scope, "lantern", true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let read = read().await - before;
+        let limit = FEW_MESSAGES as i64;
+        assert!((limit..limit + 1000).contains(&read), "{read}");
+        // Empty chats have no messages to count, but each pair is looked up.
+        sqlx::query(
+            "INSERT INTO chats(account_id,id,ref,type,last_synced_message_id,is_forum)
+             SELECT 1,-100000-n,'empty'||n,'channel',0,0 FROM generate_series(1,$1) n",
+        )
+        .bind(FEW_MESSAGES as i64 / 2)
+        .execute(pool)
+        .await
+        .unwrap();
+        let empty = |chats| {
+            let refs = (1..=chats).map(|n| format!("empty{n}"));
+            let refs: Vec<_> = refs.chain(["own2".into()]).collect();
+            ChatScope::from_columns([], None, Some(&json!(refs).to_string()), false)
+        };
+        for (chats, starts) in [(FEW_MESSAGES / 2 - 1, true), (FEW_MESSAGES / 2, false)] {
+            let chats = Chats::granted(db, &empty(chats), "lantern", true).await;
+            assert_eq!(chats.unwrap().is_some(), starts);
+        }
+        sqlx::raw_sql(
+            "DELETE FROM messages WHERE chat_id BETWEEN -1200 AND -1001;
+             DELETE FROM chats WHERE id BETWEEN -1200 AND -1001 OR id<-100000;
+             ANALYZE chats, messages;",
         )
         .execute(pool)
         .await

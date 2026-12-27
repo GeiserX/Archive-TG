@@ -26,7 +26,7 @@ impl From<&ChatScope> for Grants {
     }
 }
 
-/// The keys of the few chats a login's refs name, so PostgreSQL can start from
+/// The keys of the few or quiet chats a login's refs name, so PostgreSQL can start from
 /// those chats instead of every text hit in the archive. The two lists are
 /// matched apart, so together they can name more chats than the refs do.
 /// They never replace [access], which still decides what the login sees.
@@ -41,9 +41,15 @@ pub(super) struct Chats {
     pub by_media: bool,
 }
 
-/// A login with more chats than this starts from the text hits, as an
-/// unlimited login does. The change feed has the same limit.
+/// A login with at most this many chats starts from them, however large they
+/// are. The change feed has the same limit.
 pub(super) const FEW: usize = 100;
+
+/// A longer list starts from its chats while they hold at most this many
+/// messages together. More messages, or more pairs of account and chat than
+/// that, start from the text hits, as an unlimited login does. The count takes
+/// about 20 ms at the limit, where a common word saves half a second or more.
+pub(super) const FEW_MESSAGES: usize = 50_000;
 
 /// For a common word, several chats with at most this many media files look up
 /// each file's transcript, as one chat does. More files take the text index.
@@ -80,9 +86,6 @@ impl Chats {
         let (Database::Postgres(pool), Some(refs)) = (db, scope.allowed_chat_refs()) else {
             return Ok(None);
         };
-        if refs.len() > FEW {
-            return Ok(None);
-        }
         let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
         // The count reads the index for every hit, so 200 transcripts first tell a
         // common word. A wrong "rare" costs the count, a wrong "common" the media.
@@ -108,22 +111,63 @@ impl Chats {
         };
         let (tiny, few) = (media(FEW_MEDIA / 10), media(FEW_MEDIA));
         let by_media = if transcripts {
-            format!("{tiny} OR ({common} AND (cardinality($2)=1 OR {few}))")
+            format!(
+                "CASE WHEN {tiny} THEN 'yes' WHEN cardinality($1)=1 OR {few} THEN 'common' ELSE 'no' END"
+            )
         } else {
-            "FALSE".into()
+            "'no'".into()
+        };
+        // The size of a long list decides, not its length: 101 quiet chats are
+        // as little to read as 100. The count stops at the limit.
+        let quiet = if refs.len() > FEW {
+            format!(
+                "cardinality(accounts)::bigint*cardinality(ids)<={FEW_MESSAGES} AND
+                 (SELECT COUNT(*) FROM (SELECT 1 FROM unnest(ids) c(id) CROSS JOIN unnest(accounts) a(id)
+                  CROSS JOIN LATERAL (
+                      SELECT 1 FROM messages m WHERE m.account_id=a.id AND m.chat_id=c.id LIMIT {FEW_MESSAGES}+1
+                  ) m LIMIT {FEW_MESSAGES}+1) n)<={FEW_MESSAGES}"
+            )
+        } else {
+            "TRUE".into()
         };
         let mut tx = begin(pool, true).await?;
-        let (accounts, ids, query, by_media) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH keys AS MATERIALIZED (
-                 SELECT COALESCE(array_agg(DISTINCT account_id::bigint), '{{}}') AS accounts,
-                        COALESCE(array_agg(DISTINCT id), '{{}}') AS ids
-                 FROM chats WHERE ref=ANY($2)
-             )
-             SELECT accounts, ids, COALESCE({PG_TSQUERY_FROM_SEARCH}::text, ''), {by_media}
-             FROM keys"
+        // A bitmap scan would read a whole chat before a limit applies. Where
+        // one chat holds most rows, PostgreSQL would read the whole table for
+        // each quiet one.
+        sqlx::raw_sql("SET LOCAL enable_bitmapscan=off; SET LOCAL enable_seqscan=off")
+            .execute(&mut *tx)
+            .await?;
+        let keys = "SELECT COALESCE(array_agg(DISTINCT account_id::bigint), '{}') AS accounts,
+                           COALESCE(array_agg(DISTINCT id), '{}') AS ids
+                    FROM chats WHERE ref=ANY($1)";
+        let (accounts, ids, by_media): (_, _, Option<String>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "WITH keys AS MATERIALIZED ({keys})
+                 SELECT accounts, ids, CASE WHEN {quiet} THEN {by_media} END FROM keys"
+            )))
+            .bind(refs)
+            .fetch_one(&mut *tx)
+            .await?;
+        let by_media = match by_media.as_deref() {
+            // Too many messages.
+            None => {
+                tx.commit().await?;
+                return Ok(None);
+            }
+            Some("yes") => "TRUE".into(),
+            Some("no") => "FALSE".into(),
+            Some(_) => common,
+        };
+        // Only a bitmap scan can read the text index.
+        sqlx::raw_sql(
+            "SET LOCAL enable_bitmapscan TO DEFAULT; SET LOCAL enable_seqscan TO DEFAULT",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let (query, by_media) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT COALESCE({PG_TSQUERY_FROM_SEARCH}::text, ''), {by_media}"
         )))
         .bind(search)
-        .bind(refs)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
