@@ -47,9 +47,12 @@ impl Migrated {
             let count = self.skipped_indexes.len();
             let noun = if count == 1 { "index" } else { "indexes" };
             let names = self.skipped_indexes.join(", ");
-            let skipped = format!(
-                "skipping {count} optional {noun}; queries on the change feed will be slower ({names})"
-            );
+            let queries = if self.skipped_indexes.contains(&"idx_messages_account_chat_date_desc") {
+                "chat pages or the change feed"
+            } else {
+                "queries on the change feed"
+            };
+            let skipped = format!("skipping {count} optional {noun}; {queries} will be slower ({names})");
             let Some(MissingRights { owner, create, schema }) = &self.rights else {
                 return format!("read-only archive: {skipped}");
             };
@@ -348,6 +351,7 @@ macro_rules! sqlite_event_at {
     };
 }
 
+// SQLite adds an index for chat pages after the change feed indexes.
 // One index per change stream: its fixed-width time, then its tie-break keys,
 // limited to the rows the stream reads. Transcripts lead with their status,
 // or the planner prefers the plain status index and sorts.
@@ -391,6 +395,12 @@ pub(super) const CHANGE_INDEXES: &[(&str, &str, &str, &str)] = &[
             sqlite_event_at!("completed_at"),
             ", id) WHERE completed_at IS NOT NULL"
         ),
+    ),
+    (
+        "messages",
+        "date",
+        "idx_messages_account_chat_date_desc",
+        "CREATE INDEX IF NOT EXISTS idx_messages_account_chat_date_desc ON messages (account_id, chat_id, date DESC)",
     ),
     #[cfg(test)]
     (
@@ -612,34 +622,6 @@ impl Session<'_> {
                 };
                 if has_ref {
                     self.fill_folder_refs(true).await?;
-                }
-            }
-            // Add the per-account message date index on SQLite archives
-            // already stamped at HEAD so multi-account chat paging does not
-            // walk another account's newer messages (#1075). Read-only
-            // archives keep working without it.
-            if let Self::Sqlite(c) = self
-                && before.has_table("messages")
-                && before.has_column("messages", "account_id")
-                && before.has_column("messages", "chat_id")
-                && before.has_column("messages", "date")
-            {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name='idx_messages_account_chat_date_desc' COLLATE NOCASE)",
-                )
-                .fetch_one(&mut **c)
-                .await?;
-                if !exists {
-                    match sqlx::raw_sql(
-                        "CREATE INDEX IF NOT EXISTS idx_messages_account_chat_date_desc ON messages (account_id, chat_id, date DESC)",
-                    )
-                    .execute(&mut **c)
-                    .await
-                    {
-                        Ok(_) => {}
-                        Err(error) if read_only(&error) => {}
-                        Err(error) => return Err(error.into()),
-                    }
                 }
             }
             // At the head only the optional indexes can be missing, so a
@@ -957,7 +939,7 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The change feed indexes v10 adds to a 9.x archive. Python 9.x ignores them,
+    /// The optional indexes v10 adds to a 9.x archive. Python 9.x ignores them,
     /// and the revision stays at [HEAD], so 9.14.2 still opens and writes the
     /// archive. Writes only when an index is missing.
     async fn extend(

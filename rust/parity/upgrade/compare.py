@@ -928,6 +928,14 @@ def schema_diff(repo: Path, left: Target, right: Target) -> list[dict]:
             "unique": False,
         }:
             del indexes[name]
+    elif right.backend == "sqlite":
+        name = "idx_messages_account_chat_date_desc"
+        indexes = after.get("messages", {}).get("indexes", {})
+        if name not in before.get("messages", {}).get("indexes", {}) and indexes.get(name) == {
+            "columns": ["account_id", "chat_id", "date"],
+            "unique": False,
+        }:
+            del indexes[name]
     found = parity["_diff"](before, after)
     return [{"kind": "schema", "key": key, "detail": text} for key, text in sorted(found.items())]
 
