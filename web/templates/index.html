@@ -7637,7 +7637,7 @@
                                 <svg class="rtl-flip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
                             </button>
                             <div class="min-w-0 flex-1">
-                                <h3 class="list-back-title truncate">{{ currentNav.filter === 'archived' ? t('Archived Chats') : t('Back') }}</h3>
+                                <h3 class="list-back-title truncate">{{ searchActive ? t('Search results') : (currentNav.filter === 'archived' ? t('Archived Chats') : t('Back')) }}</h3>
                                 <p v-if="currentNav.filter === 'archived' && !searchActive" class="list-back-sub">{{ plural(archivedCount, '{count} chat', '{count} chats') }}</p>
                             </div>
                         </div>
@@ -8423,7 +8423,7 @@
                                 <div class="media-grid">
                                     <button v-for="item in mediaGalleryItems" :key="item.id" type="button"
                                         @click="openMediaItem(item)"
-                                        :aria-label="(item.type === 'photo' ? t('Open photo') : t('Play video')) + (item.message_date ? ', ' + formatMediaDate(item.message_date) : '') + (item.is_deleted ? t(', deleted in Telegram') : '')"
+                                        :aria-label="(item.type === 'photo' ? t('Open photo') : t('Play video')) + (item.message_date ? ', ' + formatMediaDate(item.message_date) : '') + (item.is_deleted ? t(', deleted in Telegram') : '') + (tileMissingWords(item) ? '. ' + tileMissingWords(item) : '')"
                                         :title="item.is_deleted ? deletedTitle(item) : null"
                                         class="media-open aspect-square relative cursor-pointer group overflow-hidden">
                                         <!-- No loading="lazy" here: a deferred image never fires
@@ -8436,11 +8436,12 @@
                                         <!-- No picture (yet, or at all): the tile keeps its place,
                                              the placeholder's disc in the middle, a play mark for a
                                              clip and a picture mark otherwise. -->
-                                        <div v-else class="w-full h-full bg-tg-n700 flex items-center justify-center">
+                                        <div v-else class="w-full h-full bg-tg-n700 flex flex-col gap-1.5 items-center justify-center">
                                             <span class="media-placeholder-disc gallery-tile-disc" aria-hidden="true">
                                                 <svg v-if="item.type === 'video' || item.type === 'animation' || item.type === 'video_note'" data-glyph="play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                                                 <svg v-else data-glyph="image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
                                             </span>
+                                            <span v-if="tileMissingWords(item)" class="px-1 text-center text-[11px] leading-[14px] text-tg-muted" aria-hidden="true">{{ tileMissingWords(item) }}</span>
                                         </div>
                                         <!-- A clip's length and a kept deletion: dark pills, bottom
                                              left, like the time over a photo in the chat. The button's
@@ -10444,18 +10445,22 @@
             </button>
 
             <!-- Image -->
-            <img v-if="lightboxMedia && isLightboxImage(lightboxMedia)"
+            <img v-if="lightboxMedia && isLightboxImage(lightboxMedia) && !lightboxFailed"
                 ref="lightboxImage"
                 :src="getMediaUrl(lightboxMedia)"
                 class="max-h-[90vh] max-w-[100vw] sm:max-w-[90vw] object-contain"
                 :style="lightboxImageStyle"
                 draggable="false" @dragstart.prevent
+                @error="failLightboxImage(lightboxMedia)"
                 @click.stop @dblclick.prevent="toggleLightboxZoom"
                 @wheel.prevent="onLightboxWheel"
                 @pointerdown="onLightboxPointerDown"
                 @pointermove="onLightboxPointerMove"
                 @pointerup="onLightboxPointerUp"
                 @pointercancel="onLightboxPointerCancel">
+
+            <!-- What the chat bubble says about a picture that does not show. -->
+            <p v-else-if="lightboxFailed" class="px-6 text-center text-[15px] leading-5 text-tg-on-scrim" role="status">{{ lightboxFailed }}</p>
 
             <!-- GIF: a silent loop with no player bar, as in the Telegram apps -->
             <video v-else-if="lightboxMedia?.media?.type === 'animation'" ref="lightboxVideo"
@@ -21697,6 +21702,30 @@
                     flagFailedMedia(msg)
                 }
 
+                // The media viewer's picture did not load: only a 404 says the file is
+                // gone. An answer that comes after Next is about another picture.
+                const lightboxFailed = ref('')
+                watch(lightboxMedia, () => { lightboxFailed.value = '' })
+                const failLightboxImage = async (msg) => {
+                    const gone = !msg.isAvatar && await fileIsGone(getMediaUrl(msg))
+                    if (lightboxMedia.value !== msg) return
+                    lightboxFailed.value = gone ? mediaMissingWords({ ...msg, mediaLoadFailed: true }) : t('Could not open the file')
+                }
+                // A gallery tile without its small picture: the file may still be there.
+                const missingTiles = ref(new Set())
+                watch(failedThumbs, (failed, before) => {
+                    for (const item of mediaGalleryItems.value) {
+                        if (failed.has(item.id) && !before.has(item.id)) noteMissingTile(item)
+                    }
+                })
+                const noteMissingTile = async (item) => {
+                    // Replaced, not mutated: a Set mutated in place is not a reactive read.
+                    if (item.media_url && await fileIsGone(item.media_url)) missingTiles.value = new Set([...missingTiles.value, item.media_url])
+                }
+                const tileMissingWords = (item) => missingTiles.value.has(item.media_url)
+                    ? mediaMissingWords({ media: { file_path: item.file_path }, mediaLoadFailed: true })
+                    : ''
+
                 const openMedia = (msg) => {
                     if (msg.media?.type === 'photo' || msg.media?.type === 'video' || msg.media?.type === 'animation' ||
                         (msg.media?.type === 'document' && isImageDocument(msg))) {
@@ -21811,7 +21840,7 @@
                 const lightboxZoom = ref(1)
                 const lightboxPanX = ref(0)
                 const lightboxPanY = ref(0)
-                const lightboxCanZoom = computed(() => !!lightboxMedia.value && isLightboxImage(lightboxMedia.value))
+                const lightboxCanZoom = computed(() => !!lightboxMedia.value && !lightboxFailed.value && isLightboxImage(lightboxMedia.value))
                 const lightboxZoomLabel = computed(() => `${Math.round(lightboxZoom.value * 100)}%`)
                 const lightboxImageStyle = computed(() => ({
                     transform: `translate3d(${lightboxPanX.value}px, ${lightboxPanY.value}px, 0) scale(${lightboxZoom.value})`,
@@ -25007,6 +25036,7 @@
                     thumbFailed,
                     settleThumb,
                     failThumb,
+                    tileMissingWords,
                     mediaTabs,
                     loadMediaGallery,
                     loadMediaCounts,
@@ -25103,6 +25133,8 @@
                     lightboxIndex,
                     lightboxList,
                     mediaMessages,
+                    lightboxFailed,
+                    failLightboxImage,
                     closeLightbox,
                     lightboxDialog,
                     lightboxCloseBtn,

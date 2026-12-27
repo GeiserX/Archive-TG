@@ -218,3 +218,93 @@ def test_an_album_tile_that_failed_still_opens_the_lightbox() -> None:
         assert.equal(row.buttons, 2, 'the missing picture alone has nothing to open');
         """
     )
+
+
+# The viewer and the gallery say what the chat bubble says about a lost file.
+FAILED_STUBS = """
+const ref = (value) => ({ value });
+const t = (key) => key;
+const mediaMissingWords = (msg) => msg.mediaLoadFailed && msg.media.file_path ? 'Missing from the archive disk' : 'Not downloaded yet';
+"""
+
+
+def _lightbox_picture() -> str:
+    """The viewer's picture and what stands in for it, as shipped."""
+    start = HTML.index("<!-- Image -->", HTML.index('<div v-if="lightboxOpen"'))
+    return HTML[start : HTML.index("<!-- GIF: a silent loop", start)]
+
+
+@pytest.mark.parametrize(
+    ("status", "words"), [(404, "Missing from the archive disk"), (206, "Could not open the file")]
+)
+def test_the_media_viewer_says_why_a_picture_does_not_show(status: int, words: str) -> None:
+    has = "const failLightboxImage = " in HTML
+    parts = [_extract_const_arrow_function(HTML, "failLightboxImage", asynchronous=True)] if has else []
+    _run(
+        FAILED_STUBS
+        + f"answer = async () => ({{ status: {status}, ok: {status} === 206 }});\n"
+        + "const lightboxMedia = Vue.ref(photo('/media/r1/5_photo')), lightboxFailed = Vue.ref('');\n"
+        + "\n".join(parts)
+        + f"""
+        const known = {{ lightboxMedia, lightboxFailed, getMediaUrl, t, isLightboxImage: () => true, lightboxImageStyle: null, lightboxImage: null }};
+        for (const name of ['toggleLightboxZoom', 'onLightboxWheel', 'onLightboxPointerDown', 'onLightboxPointerMove', 'onLightboxPointerUp', 'onLightboxPointerCancel']) known[name] = () => {{}};
+        known.failLightboxImage = {"failLightboxImage" if has else "() => {}"};
+        const root = mount({json.dumps(_lightbox_picture())}, () => known);
+        const picture = () => walk(root).find((n) => n.tag === 'img');
+        const text = () => walk(root).map((n) => n.tag === '#comment' ? '' : n.text || '').join(' ').trim();
+        const shown = lightboxMedia.value;
+        await picture().props.onError?.({{}});
+        await settle();
+        await Vue.nextTick();
+        assert.equal(text(), {json.dumps(words)}, 'the viewer shows a broken picture and no word');
+        assert.equal(picture(), undefined);
+        // Next: another picture starts clean, and a late answer is not about it.
+        const late = failLightboxImage(shown);
+        lightboxMedia.value = photo('/media/r1/6_photo', 6);
+        lightboxFailed.value = '';
+        await late;
+        await Vue.nextTick();
+        assert.equal(text(), '');
+        assert.ok(picture());
+        """,
+        _VUE_RUNTIME,
+    )
+
+
+def test_another_picture_clears_what_the_last_one_said() -> None:
+    assert "watch(lightboxMedia, () => { lightboxFailed.value = '' })" in HTML
+
+
+def test_a_gallery_tile_of_a_lost_file_says_so() -> None:
+    # From the first line of the tile's own state to the next function.
+    at = HTML.find("const missingTiles = ")
+    state = "" if at < 0 else HTML[at : HTML.index("const openMedia = (msg) =>", at)]
+    start = HTML.index('<button v-for="item in mediaGalleryItems" :key="item.id" type="button"\n')
+    tile = HTML[start : HTML.index("</button>", start)] + "</button>"
+    _run(
+        FAILED_STUBS.replace("const ref = (value) => ({ value });", "const { ref, watch } = Vue;")
+        + """
+        const item = (id) => ({ id, type: 'photo', file_path: 'p', media_url: `/media/r1/${id}_photo`, thumb_url: `/thumb/${id}` });
+        const mediaGalleryItems = ref([item(5), item(6)]), failedThumbs = ref(new Set());
+        answer = async (url) => ({ status: url.includes('/5_') ? 404 : 206, ok: !url.includes('/5_') });
+        """
+        + state
+        + f"""
+        const known = {{
+            mediaGalleryItems, t, formatMediaDate: () => '', isThumbAdmitted: () => true, thumbFailed: (id) => failedThumbs.value.has(id),
+            failThumb: (id) => {{ failedThumbs.value = new Set([...failedThumbs.value, id]); }}, settleThumb: () => {{}}, openMediaItem: () => {{}},
+            {"tileMissingWords," if state else ""}
+        }};
+        const root = mount(`<div>${{{json.dumps(tile)}}}</div>`, () => known);
+        const tiles = () => walk(root).filter((n) => n.tag === 'button');
+        const text = (n) => walk(n).map((c) => c.tag === '#comment' ? '' : c.text || '').join(' ').trim();
+        for (const tile of tiles()) walk(tile).find((n) => n.tag === 'img').props.onError({{}});
+        await Vue.nextTick();
+        await settle();
+        await Vue.nextTick();
+        assert.equal(text(tiles()[0]), 'Missing from the archive disk', 'a lost file is an empty tile');
+        assert.match(tiles()[0].props['aria-label'], /Missing from the archive disk/);
+        assert.equal(text(tiles()[1]), '', 'the file is there: only its small picture failed');
+        """,
+        _VUE_RUNTIME,
+    )

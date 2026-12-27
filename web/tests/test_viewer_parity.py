@@ -143,6 +143,7 @@ def test_the_tablet_scrim_is_for_touch_only() -> None:
 
 
 LIGHTBOX_STUBS = r"""
+const lightboxFailed = ref('');
 const lightboxMedia = ref({ id: 1 });
 const isLightboxImage = () => true;
 const lightboxImage = ref(null);
@@ -203,7 +204,7 @@ assert.equal(lightboxZoom.value, 1, 'never below 100%');
 
 def test_the_template_keeps_tap_zones_off_a_zoomed_picture_and_the_mouse_drag_ours() -> None:
     html = _html()
-    image = _between(html, '<img v-if="lightboxMedia && isLightboxImage(lightboxMedia)"', ">")
+    image = _between(html, '<img v-if="lightboxMedia && isLightboxImage(lightboxMedia)', ">")
     assert 'draggable="false"' in image and "@dragstart.prevent" in image, "a native image drag cancels the pan"
     assert 'ref="lightboxImage"' in image, "without the ref the pan has no edges to stop at, so it never moves"
     zones = re.findall(r'<div v-if="[^"]*" class="lightbox-tap [\s\S]*?></div>', html)
