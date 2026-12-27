@@ -18,9 +18,15 @@ const ECHO: &str = "sqlx::query";
 struct Lines {
     /// The viewer's times carry milliseconds, as in 9.x.
     time: &'static str,
+    json: bool,
     level: LevelFilter,
     /// Whether to look for dropped replays in the records of the library.
     replays: bool,
+}
+
+fn json_enabled() -> bool {
+    ta_config::environment::var("LOG_FORMAT")
+        .is_ok_and(|format| format.trim().eq_ignore_ascii_case("json"))
 }
 
 /// Print log lines from this `LOG_LEVEL` up. Any other value means INFO.
@@ -34,6 +40,7 @@ pub fn log_archive(level: &str) {
     };
     install(Lines {
         time: "%F %T",
+        json: json_enabled(),
         level,
         replays: level >= LevelFilter::Warn,
     });
@@ -43,6 +50,7 @@ pub fn log_archive(level: &str) {
 pub fn log_viewer() {
     install(Lines {
         time: "%F %T,%3f",
+        json: json_enabled(),
         level: LevelFilter::Info,
         replays: false,
     });
@@ -119,7 +127,7 @@ impl Log for Lines {
         if record.target() == replay::LIBRARY {
             replay::watch(record);
         } else if record.level() <= self.level {
-            let time = chrono::Local::now().format(self.time);
+            let now = chrono::Local::now();
             let echo = record.target() == ECHO;
             let name = if echo { "db.base" } else { record.target() };
             let name = name.replace("::", ".");
@@ -133,7 +141,18 @@ impl Log for Lines {
                 level => level.as_str(),
             };
             let text = record.args();
-            crate::err!("{time} - telegram_archive.{name} - {level} - {text}");
+            if self.json {
+                let line = serde_json::json!({
+                    "time": now.to_rfc3339(),
+                    "level": level,
+                    "logger": format!("telegram_archive.{name}"),
+                    "message": text.to_string(),
+                });
+                crate::err!("{line}");
+            } else {
+                let time = now.format(self.time);
+                crate::err!("{time} - telegram_archive.{name} - {level} - {text}");
+            }
         }
     }
 
@@ -144,6 +163,7 @@ impl Log for Lines {
 fn no_other_library_record_is_enabled() {
     let logger = |level, replays| Lines {
         time: "%F",
+        json: false,
         level,
         replays,
     };

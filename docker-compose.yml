@@ -34,6 +34,7 @@ x-viewer-defaults: &viewer-defaults
   <<: *database
   AUTH_SESSION_DAYS: ${AUTH_SESSION_DAYS:-30}
   CORS_ORIGINS: ${CORS_ORIGINS:-*}
+  LOG_FORMAT: ${LOG_FORMAT:-text}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   PUSH_NOTIFICATIONS: ${PUSH_NOTIFICATIONS:-basic}
   SECURE_COOKIES:
@@ -113,6 +114,7 @@ services:
       CHANNELS_EXCLUDE_CHAT_IDS: ${CHANNELS_EXCLUDE_CHAT_IDS:-}
       # EXCLUDE_DELETE_EXISTING and the other names that are not here come from
       # .env or telegram.env. A value in your shell cannot turn deletion on.
+      HEALTHCHECK_REQUIRE_AUTH: ${HEALTHCHECK_REQUIRE_AUTH:-false}
       ENABLE_LISTENER: ${ENABLE_LISTENER:-true}
       DELETION_MODE: ${DELETION_MODE:-soft}
       EVENT_WEBHOOK_ENABLED: ${EVENT_WEBHOOK_ENABLED:-false}
@@ -124,6 +126,7 @@ services:
       VERIFY_MEDIA: ${VERIFY_MEDIA:-false}
       INTERNAL_PUSH_SECRET: ${INTERNAL_PUSH_SECRET:-}
       INTERNAL_PUSH_SECRET_FILE: ${INTERNAL_PUSH_SECRET_FILE:-}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_CHAT_TITLES: ${LOG_CHAT_TITLES:-false}
       VIEWER_HOST: ${VIEWER_HOST:-telegram-viewer}

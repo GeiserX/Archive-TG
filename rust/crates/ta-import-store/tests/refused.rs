@@ -238,7 +238,8 @@ async fn a_refused_message_leaves_its_file_and_the_count_out() {
             assert_eq!(list(&db, rows).await, "-9 1,-9 4,-10 1", "{name}");
             assert_eq!(list(&db, files).await, "1", "{name}");
             assert_eq!(on_disk(&root).len(), 1, "{name}");
-            assert_eq!(list(&db, sync).await, "4 2,1 1", "{name}");
+            // The position does not move past the refused message.
+            assert_eq!(list(&db, sync).await, "1 1", "{name}");
             assert_eq!(list(&db, &marker).await, "", "{name}");
         }
         // Once the database takes it, the next import brings both.

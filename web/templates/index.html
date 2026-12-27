@@ -10357,10 +10357,10 @@
         </div>
 
         <!-- Lightbox Modal for Images -->
-        <!-- A modal dialog: focus moves to Close on open, Tab stays inside, and
-             closing puts focus back on the picture that opened it. -->
-        <div v-if="lightboxOpen" ref="lightboxDialog" role="dialog" aria-modal="true" :aria-label="lightboxLabel(lightboxMedia)"
-            class="lightbox fixed inset-0 z-50 bg-tg-scrim/[0.94] flex items-center justify-center"
+        <!-- A modal dialog: focus moves to Close on open (to the dialog itself
+             on a video), Tab stays inside, and closing puts focus back on the picture that opened it. -->
+        <div v-if="lightboxOpen" ref="lightboxDialog" role="dialog" aria-modal="true" tabindex="-1" :aria-label="lightboxLabel(lightboxMedia)"
+            class="lightbox focus:outline-none fixed inset-0 z-50 bg-tg-scrim/[0.94] flex items-center justify-center"
             @click.self="closeLightbox()"
             @touchstart.passive="lightboxTouchStart" @touchend="lightboxTouchEnd">
 
@@ -10434,12 +10434,20 @@
                 @pointerup="onLightboxPointerUp"
                 @pointercancel="onLightboxPointerCancel">
 
+            <!-- GIF: a silent loop with no player bar, as in the Telegram apps -->
+            <video v-else-if="lightboxMedia?.media?.type === 'animation'" ref="lightboxVideo"
+                :src="getMediaUrl(lightboxMedia)"
+                class="max-h-[90vh] max-w-[100vw] sm:max-w-[90vw] object-contain"
+                autoplay loop muted playsinline
+                @click.stop="toggleLightboxVideo">
+            </video>
+
             <!-- Video -->
-            <video v-else-if="lightboxMedia && isLightboxVideo(lightboxMedia)"
+            <video v-else-if="lightboxMedia && isLightboxVideo(lightboxMedia)" ref="lightboxVideo"
                 :src="getMediaUrl(lightboxMedia)"
                 class="max-h-[90vh] max-w-[100vw] sm:max-w-[90vw] object-contain"
                 controls autoplay playsinline
-                @click.stop>
+                @click.stop="lightboxDialog.focus()">
             </video>
 
             <!-- Zoom controls, drawn on the scrim. -->
@@ -10669,7 +10677,6 @@
                                 <code class="flex-1 min-w-0 text-[13px] text-tg-ink break-all select-all">{{ adminNewTokenUrl }}</code>
                                 <button type="button" @click="copyText(adminNewTokenUrl, t('Link copied'))" class="tg-text-btn shrink-0 !text-tg-success-fg">{{ t('Copy') }}</button>
                             </div>
-                            <p class="mt-1 text-[12px] leading-4 text-tg-success-fg">{{ t('The token may appear in server access logs when the link is opened.') }}</p>
                         </div>
 
                         <div class="menu-divider"></div>
@@ -13255,7 +13262,7 @@
                         event.preventDefault()
                         const target = event.shiftKey ? last : first
                         target.focus()
-                    } else if (event.shiftKey && document.activeElement === first) {
+                    } else if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
                         event.preventDefault()
                         last.focus()
                     } else if (!event.shiftKey && document.activeElement === last) {
@@ -14803,6 +14810,7 @@
                     userRole.value = data.role || role
                     currentUsername.value = data.username || ''
                     noDownload.value = !!data.no_download
+                    chatPositionsForgotten = false
                     if (replaced) initWebSocket()
                 }
 
@@ -18943,6 +18951,8 @@
                 const chatPositionsKey = () => `viewerChatPositions:${currentUsername.value}`
                 const chatPositionKey = (ref, topicId) => `${ref}#${topicId == null ? '' : topicId}`
                 let chatPositionSaveTimer = null
+                // Another tab signed this login out: this one writes nothing back.
+                let chatPositionsForgotten = false
                 // True while a pane opens, until its saved position is back or known to
                 // be gone. A pane near the bottom then says nothing about the reader, so
                 // it is not saved: a slow or failed load must not replace the position.
@@ -18982,7 +18992,12 @@
                 // Signing out on a shared browser leaves no trace of what was read.
                 const forgetChatPositions = () => {
                     clearTimeout(chatPositionSaveTimer)
+                    // Other tabs hear of a removal only when the key was there.
+                    try { localStorage.setItem(chatPositionsKey(), '{}') } catch (e) { /* storage full */ }
                     try { localStorage.removeItem(chatPositionsKey()) } catch (e) { /* private mode */ }
+                }
+                const onChatPositionsStorage = (event) => {
+                    if (event.key === chatPositionsKey()) chatPositionsForgotten = event.newValue === null
                 }
                 // The visible rows in a flex-col-reverse list: the lowest one on screen
                 // is the newest message the reader has reached.
@@ -18997,14 +19012,15 @@
                     if (!best) return null
                     return { id: Number(best.el.dataset.msgId), offset: Math.round(cRect.bottom - best.rect.bottom) }
                 }
-                const saveCurrentChatPosition = () => {
+                const saveCurrentChatPosition = (searchStarts) => {
                     clearTimeout(chatPositionSaveTimer)
+                    chatPositionSaveTimer = null
                     // Signed out, or on the way: nothing may be written back.
-                    if (signingOut || !isAuthenticated.value || !currentUsername.value) return
+                    if (signingOut || chatPositionsForgotten || !isAuthenticated.value || !currentUsername.value) return
                     const container = messagesContainer.value
                     // No rows yet, or a pane a phone hides: its scrollTop is not a place.
                     if (!selectedChat.value || !messages.value.length || !container?.clientHeight) return
-                    if (messageFilterOn() || messageSearchActive() || showPinnedOnly.value) return
+                    if (messageFilterOn() || (searchStarts !== true && messageSearchActive()) || showPinnedOnly.value) return
                     const nearBottom = isNearMessageBottom(container)
                     if (nearBottom && chatPositionHeld) return
                     // The lower edge of an older window is not the newest message.
@@ -19014,7 +19030,16 @@
                 }
                 const scheduleChatPositionSave = () => {
                     clearTimeout(chatPositionSaveTimer)
+                    chatPositionSaveTimer = null
+                    // The hits are not the chat. They stay on screen after the box is
+                    // cleared, until the debounce ends.
+                    if (messageSearchActive() || messageSearchDebounceTimer) return
                     chatPositionSaveTimer = setTimeout(saveCurrentChatPosition, 300)
+                }
+                // The first typed letter ends the saves, but the rows on screen are
+                // still the chat's: a scroll just before it counts.
+                const onChatSearchStart = (on) => {
+                    if (on && chatPositionSaveTimer) saveCurrentChatPosition(true)
                 }
                 // Put the reader back where they left the pane that just loaded. The
                 // opening's ticket (view) and the reader's own scroll both outrank it: a
@@ -19070,6 +19095,8 @@
                     return version
                 }
                 window.addEventListener('pagehide', saveCurrentChatPosition)
+                window.addEventListener('storage', onChatPositionsStorage)
+                watch(messageSearchActive, onChatSearchStart, { flush: 'sync' })
 
                 const handleScroll = (e) => {
                     const { scrollTop } = e.target
@@ -21563,7 +21590,19 @@
                         document.addEventListener('keydown', handleLightboxKeydown)
                     }
                     lightboxOpen.value = true
-                    nextTick(() => lightboxCloseBtn.value?.focus())
+                    nextTick(focusLightbox)
+                }
+                // On a video the dialog itself takes focus: with Close focused,
+                // Space would dismiss the player instead of pausing it.
+                const lightboxVideo = ref(null)
+                const focusLightbox = () => {
+                    const target = lightboxVideo.value ? lightboxDialog.value : lightboxCloseBtn.value
+                    target?.focus()
+                }
+                const toggleLightboxVideo = () => {
+                    const video = lightboxVideo.value
+                    if (video?.paused) video.play().catch(() => {})
+                    else video?.pause()
                 }
                 const closeLightbox = (restoreFocus = true) => {
                     lightboxOpen.value = false
@@ -21751,6 +21790,7 @@
                     lightboxCaptionClamped.value = false
                     resetLightboxZoom()
                     await nextTick()
+                    if (document.activeElement === lightboxCloseBtn.value) focusLightbox()  // a photo, then a video
                     const el = lightboxCaptionEl.value
                     if (el) lightboxCaptionClamped.value = el.scrollHeight > el.clientHeight + 1
                 })
@@ -21807,7 +21847,8 @@
                 }
 
                 // A horizontal swipe of 50px or more moves to the next or previous
-                // picture; a mostly vertical one is left alone.
+                // picture. A swipe down closes a video, but not one that scrolls its
+                // caption or starts in fullscreen; other vertical ones are left alone.
                 let lightboxTouchX = null
                 let lightboxTouchY = null
                 const lightboxTouchStart = (event) => {
@@ -21823,6 +21864,8 @@
                     const dx = event.changedTouches[0].clientX - lightboxTouchX
                     const dy = event.changedTouches[0].clientY - lightboxTouchY
                     lightboxTouchX = null
+                    if (lightboxVideo.value && !document.fullscreenElement && !event.target.closest('.lightbox-caption') &&
+                        dy > 80 && dy > Math.abs(dx) * 1.5) return closeLightbox()
                     if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy)) return
                     if (dx < 0) lightboxNext()
                     else lightboxPrev()
@@ -21837,6 +21880,18 @@
                     else if (e.key === '-') { if (lightboxCanZoom.value) lightboxZoomOut() }
                     else if (e.key === '0') { if (lightboxCanZoom.value) resetLightboxZoom() }
                     else if (e.key === 'Tab') cycleTabWithin(lightboxDialog.value, e)
+                    else if (lightboxVideo.value && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                        const video = lightboxVideo.value
+                        const key = e.key.toLowerCase()
+                        // A focused button or the browser's own player handles Space itself.
+                        if (key === ' ' && e.target.closest?.('button, a, video[controls]')) return
+                        if (key === ' ' || key === 'k') toggleLightboxVideo()
+                        else if (key === 'j' || key === 'l') video.currentTime += key === 'l' ? 10 : -10
+                        else if (key === 'm') video.muted = !video.muted
+                        else if (key === 'f') (document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen?.())?.catch(() => {})
+                        else return
+                        e.preventDefault()
+                    }
                 }
 
                 const escapeHtml = (text) => {
@@ -24893,6 +24948,8 @@
                     closeLightbox,
                     lightboxDialog,
                     lightboxCloseBtn,
+                    lightboxVideo,
+                    toggleLightboxVideo,
                     lightboxLabel,
                     lightboxPrev,
                     lightboxNext,

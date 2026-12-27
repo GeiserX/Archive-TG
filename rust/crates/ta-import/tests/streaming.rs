@@ -1531,3 +1531,197 @@ fn media_that_cannot_be_stored_is_a_warning() {
         ]
     );
 }
+
+#[test]
+fn unpaired_utf16_surrogate_in_message_text_is_replaced_and_import_continues() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("result.json"),
+        br#"{"id":4,"type":"personal_chat","name":"Chat \ud83d","messages":[
+            {"id":1,"type":"message","date_unixtime":"100","text":"half \ud83d emoji"},
+            {"id":2,"type":"message","date_unixtime":"101","text":"low \udc00 surrogate"},
+            {"id":3,"type":"message","date_unixtime":"102","text":"full \ud83d\ude00 emoji"}
+        ]}"#,
+    )
+    .unwrap();
+    let mut db = MemoryStore::default();
+    let summary = import(&mut db, root, &root.join("media"), &Options::default()).unwrap();
+    assert_eq!(summary.total_messages, 3);
+    let msgs = &db.messages[&ChatKey {
+        account_id: Options::default().account_id,
+        chat_id: 4,
+    }];
+    assert_eq!(msgs[&1].text, "half \u{fffd} emoji");
+    assert_eq!(msgs[&2].text, "low \u{fffd} surrogate");
+    assert_eq!(msgs[&3].text, "full 😀 emoji");
+}
+
+struct RefusingStore {
+    db: MemoryStore,
+    refuse_ids: std::collections::HashSet<i64>,
+}
+
+impl Storage for RefusingStore {
+    fn metadata(&mut self, key: &str) -> Result<Option<String>> {
+        self.db.metadata(key)
+    }
+    fn set_metadata(&mut self, key: &str, value: &str) -> Result<()> {
+        self.db.set_metadata(key, value)
+    }
+    fn chat_names(&mut self, key: ChatKey) -> Result<Option<Names>> {
+        self.db.chat_names(key)
+    }
+    fn upsert_chat(&mut self, key: ChatKey, patch: ChatPatch) -> Result<()> {
+        self.db.upsert_chat(key, patch)
+    }
+    fn user_names(&mut self, user_id: i64) -> Result<Option<Names>> {
+        self.db.user_names(user_id)
+    }
+    fn set_first_name(&mut self, user_id: i64, name: &str) -> Result<()> {
+        self.db.set_first_name(user_id, name)
+    }
+    fn message_count(&mut self, key: ChatKey) -> Result<i64> {
+        self.db.message_count(key)
+    }
+    fn upsert_messages(&mut self, key: ChatKey, messages: Vec<Message>) -> Result<Vec<i64>> {
+        let mut accepted = Vec::new();
+        let mut refused = Vec::new();
+        for msg in messages {
+            if self.refuse_ids.contains(&msg.id) {
+                refused.push(msg.id);
+            } else {
+                accepted.push(msg);
+            }
+        }
+        self.db.upsert_messages(key, accepted)?;
+        Ok(refused)
+    }
+    fn media_rows(&mut self, key: ChatKey, message_id: i64) -> Result<Vec<Media>> {
+        self.db.media_rows(key, message_id)
+    }
+    fn upsert_media(&mut self, key: ChatKey, row: Media) -> Result<()> {
+        self.db.upsert_media(key, row)
+    }
+    fn publish_media(&mut self, key: ChatKey, row: Media) -> Result<bool> {
+        self.db.publish_media(key, row)
+    }
+    fn unchanged_media(&mut self, key: ChatKey, row: &Media) -> Result<Option<Media>> {
+        self.db.unchanged_media(key, row)
+    }
+    fn replace_media(&mut self, key: ChatKey, seen: &Media, row: Media) -> Result<bool> {
+        self.db.replace_media(key, seen, row)
+    }
+    fn advance_sync(&mut self, key: ChatKey, message_id: i64) -> Result<()> {
+        self.db.advance_sync(key, message_id)
+    }
+}
+
+#[test]
+fn refused_message_holds_backup_position_and_is_reported_in_summary() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("result.json"),
+        br#"{"id":4,"type":"personal_chat","name":"Chat","messages":[
+            {"id":1,"type":"message","date_unixtime":"100","text":"one"},
+            {"id":2,"type":"message","date_unixtime":"101","text":"two"},
+            {"id":3,"type":"message","date_unixtime":"102","text":"three"}
+        ]}"#,
+    )
+    .unwrap();
+    let chat_key = ChatKey {
+        account_id: Options::default().account_id,
+        chat_id: 4,
+    };
+
+    // Refusing message 1 leaves backup position unchanged.
+    let mut store = RefusingStore {
+        db: MemoryStore::default(),
+        refuse_ids: [1].into_iter().collect(),
+    };
+    let summary = import(&mut store, root, &root.join("media"), &Options::default()).unwrap();
+    assert_eq!(summary.total_messages, 2);
+    assert_eq!(summary.total_refused, 1);
+    assert_eq!(summary.details[0].refused_messages, 1);
+    assert_eq!(store.db.sync.get(&chat_key), None);
+    assert!(
+        summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("1 message(s) were refused") && w.contains("--merge")),
+        "{:?}",
+        summary.warnings
+    );
+
+    // Refusing message 2 does not move backup position past 2.
+    let mut store = RefusingStore {
+        db: MemoryStore::default(),
+        refuse_ids: [2].into_iter().collect(),
+    };
+    let summary = import(&mut store, root, &root.join("media"), &Options::default()).unwrap();
+    assert_eq!(summary.total_messages, 2);
+    assert_eq!(summary.total_refused, 1);
+    assert!(
+        store
+            .db
+            .sync
+            .get(&chat_key)
+            .map_or(0, |s| s.last_message_id)
+            <= 2,
+        "sync cursor moved past refused message 2: {:?}",
+        store.db.sync.get(&chat_key)
+    );
+    assert!(!summary.warnings.is_empty());
+
+    // Positive control: the same export without any refusal moves backup position to 3.
+    let mut clean = RefusingStore {
+        db: MemoryStore::default(),
+        refuse_ids: Default::default(),
+    };
+    let summary = import(&mut clean, root, &root.join("media"), &Options::default()).unwrap();
+    assert_eq!(summary.total_messages, 3);
+    assert_eq!(summary.total_refused, 0);
+    assert_eq!(
+        clean.db.sync.get(&chat_key).map(|s| s.last_message_id),
+        Some(3)
+    );
+    assert!(summary.warnings.is_empty());
+}
+
+/// Ending the chat adds the refusal, and the page warnings must not replace it.
+#[test]
+fn an_html_import_reports_refused_messages_beside_missing_pages() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let page = r#"<div class="page_header"><div class="text bold">Chat</div></div>
+        <div class="message default clearfix" id="message1"><div class="body">
+        <div class="pull_right date details" title="01.01.2026 10:00:00 UTC+00:00">10:00</div>
+        <div class="from_name">Sender A</div><div class="text">one</div></div></div>"#;
+    fs::write(root.join("messages.html"), page).unwrap();
+    fs::write(
+        root.join("messages3.html"),
+        page.replace("message1", "message9"),
+    )
+    .unwrap();
+    let mut store = RefusingStore {
+        db: MemoryStore::default(),
+        refuse_ids: [9].into(),
+    };
+    let options = Options {
+        chat_id_override: Some(4),
+        ..Options::default()
+    };
+    let summary = import(&mut store, root, &root.join("media"), &options).unwrap();
+    assert_eq!(summary.total_refused, 1);
+    let warnings = &summary.warnings;
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("messages2.html is missing"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[1].contains("1 message(s) were refused"),
+        "{warnings:?}"
+    );
+}

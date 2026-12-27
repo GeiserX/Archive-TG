@@ -791,6 +791,20 @@ async fn different_source_blobs_cannot_share_a_stale_digest() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn refusing_damaged_shared_media_names_the_offending_file_path() {
+    let f = Fixture::new().await;
+    let src_blob = f.media.join("_shared/photo");
+    write(src_blob.clone(), b"source-bytes");
+    fs::create_dir_all(f.media.join("-7")).unwrap();
+    std::os::unix::fs::symlink("../_shared/photo", f.media.join("-7/photo")).unwrap();
+
+    let damaged = f.options.target_media.join("_shared/photo");
+    write(damaged.clone(), b"damaged-bytes");
+    f.refused(&damaged.display().to_string()).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn broken_target_link_is_never_replaced() {
     let f = Fixture::new().await;
     write(f.media.join("-7/photo"), b"new");

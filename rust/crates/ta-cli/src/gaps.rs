@@ -27,6 +27,9 @@ pub(super) struct Summary {
     chats_with_leading_holes: usize,
     total_gaps: usize,
     pub(super) total_recovered: usize,
+    batches_stored: usize,
+    pub(super) incomplete_rich: usize,
+    pub(super) deferred_maps: usize,
     pub(super) errors: usize,
     skipped_messages: usize,
     map_preview_failed: bool,
@@ -49,6 +52,9 @@ impl Summary {
         // Python's multi-account result retains leading holes in details only.
         self.total_gaps += other.total_gaps;
         self.total_recovered += other.total_recovered;
+        self.batches_stored += other.batches_stored;
+        self.incomplete_rich += other.incomplete_rich;
+        self.deferred_maps += other.deferred_maps;
         self.errors += other.errors;
         self.skipped_messages += other.skipped_messages;
         self.map_preview_failed |= other.map_preview_failed;
@@ -77,6 +83,18 @@ impl Summary {
                 self.chats_with_leading_holes
             ));
         }
+        if self.incomplete_rich > 0 {
+            line.push_str(&format!(
+                "; {} long rich message(s) stored incomplete",
+                self.incomplete_rich
+            ));
+        }
+        if self.deferred_maps > 0 {
+            line.push_str(&format!(
+                "; {} map picture(s) deferred (run backfill-details --apply to fetch them)",
+                self.deferred_maps
+            ));
+        }
         ta_say::say!(Info, "telegram_backup", "{line}");
     }
 
@@ -94,6 +112,20 @@ impl Summary {
         writeln!(out, "  Chats with gaps: {}", self.chats_with_gaps)?;
         writeln!(out, "  Total gaps found: {}", self.total_gaps)?;
         writeln!(out, "  Messages recovered: {}", self.total_recovered)?;
+        if self.incomplete_rich > 0 {
+            writeln!(
+                out,
+                "  Incomplete rich messages: {} (stored with partial text; Telegram did not return the rest)",
+                self.incomplete_rich
+            )?;
+        }
+        if self.deferred_maps > 0 {
+            writeln!(
+                out,
+                "  Deferred map pictures: {} (run backfill-details --apply to fetch them)",
+                self.deferred_maps
+            )?;
+        }
         if self.chats_with_leading_holes > 0 {
             writeln!(
                 out,
@@ -305,8 +337,8 @@ impl<S: Source> Scan<'_, S> {
             summary.log();
         }
         // Messages recovered before a sign-out are committed: refresh the
-        // viewer's totals for them too, as 9.x does after every recovery.
-        if summary.total_recovered > 0 {
+        // viewer's totals whenever at least one batch was stored.
+        if summary.total_recovered > 0 || summary.batches_stored > 0 {
             let path = Some(self.config.base.backup_path.clone());
             match ta_viewer_stats::calculate_and_store_statistics(self.db, path).await {
                 Ok(_) => ta_say::say!(
@@ -432,17 +464,7 @@ impl<S: Source> Scan<'_, S> {
             );
             let skipped = summary.skipped_messages;
             let filled = self
-                .fill_range(
-                    peer,
-                    chat,
-                    lo,
-                    hi,
-                    &mut summary.skipped_messages,
-                    &mut summary.errors,
-                    &mut summary.map_preview_failed,
-                    rich_paused,
-                    previews,
-                )
+                .fill_range(peer, chat, lo, hi, summary, rich_paused, previews)
                 .await;
             let skipped = summary.skipped_messages - skipped;
             if skipped > 0 {
@@ -488,9 +510,7 @@ impl<S: Source> Scan<'_, S> {
         chat: i64,
         lo: i64,
         hi: i64,
-        skipped: &mut usize,
-        errors: &mut usize,
-        map_preview_failed: &mut bool,
+        summary: &mut Summary,
         rich_paused: &mut Option<Instant>,
         previews: &mut Previews,
     ) -> std::result::Result<usize, Fault> {
@@ -547,6 +567,12 @@ impl<S: Source> Scan<'_, S> {
                         Err(e) => ta_capture::rich_failed(&e),
                     }
                 }
+                let still_partial_rich = matches!(
+                    &raw,
+                    e::Message::Message(m)
+                        if m.message.is_empty()
+                            && matches!(&m.rich_message, Some(e::RichMessage::Message(r)) if r.part)
+                );
                 let location = match &raw {
                     e::Message::Message(m) => Location::from_message(chat, m),
                     _ => None,
@@ -556,7 +582,7 @@ impl<S: Source> Scan<'_, S> {
                         Ok(Some(row)) => row,
                         Ok(None) => continue,
                         Err(_) => {
-                            *skipped += 1;
+                            summary.skipped_messages += 1;
                             continue;
                         }
                     };
@@ -580,6 +606,9 @@ impl<S: Source> Scan<'_, S> {
                     Ok(row) => {
                         batch.rows.push(row);
                         batch.maps.extend(location);
+                        if still_partial_rich {
+                            batch.incomplete_rich.push(i64::from(id));
+                        }
                     }
                     Err(Error::Unauthorized) => return Err(Error::Unauthorized.into()),
                     // A FloodWait from a media refresh ends the range like a
@@ -587,14 +616,12 @@ impl<S: Source> Scan<'_, S> {
                     // is dropped and no later message here is requested.
                     Err(Error::Interrupted) => return Err(Error::Interrupted.into()),
                     Err(_) => {
-                        *skipped += 1;
+                        summary.skipped_messages += 1;
                         continue;
                     }
                 }
                 if batch.rows.len() >= batch_size {
-                    recovered += self
-                        .commit(chat, &mut batch, previews, errors, map_preview_failed)
-                        .await?;
+                    recovered += self.commit(chat, &mut batch, previews, summary).await?;
                 }
             }
             match page.next {
@@ -603,10 +630,7 @@ impl<S: Source> Scan<'_, S> {
                 _ => return Err(Error::Invalid.into()),
             }
         }
-        Ok(recovered
-            + self
-                .commit(chat, &mut batch, previews, errors, map_preview_failed)
-                .await?)
+        Ok(recovered + self.commit(chat, &mut batch, previews, summary).await?)
     }
 
     async fn commit(
@@ -614,35 +638,57 @@ impl<S: Source> Scan<'_, S> {
         chat: i64,
         batch: &mut Batch,
         previews: &mut Previews,
-        errors: &mut usize,
-        map_preview_failed: &mut bool,
+        summary: &mut Summary,
     ) -> Result<usize> {
         let mut count = batch.rows.len();
         if count > 0 {
-            count -= self
+            let refused = self
                 .archive
                 .recover(chat, &batch.rows, Utc::now().naive_utc())
                 .await?;
+            count -= refused.len();
             batch.rows.clear();
+            let incomplete = batch.incomplete_rich.drain(..);
+            summary.incomplete_rich += incomplete.filter(|id| !refused.contains(id)).count();
+            if count > 0 {
+                summary.batches_stored += 1;
+            }
+            let account = self.archive.account_id();
+            let download_maps = self.config.should_download_media_for_chat(chat);
             for location in batch.maps.drain(..) {
-                if let Err(e) = previews
-                    .capture(
-                        self.db,
-                        self.archive.account_id(),
-                        &self.config,
-                        Some(&self.source),
-                        location,
-                    )
+                let msg_id = location.id;
+                match previews
+                    .capture(self.db, account, &self.config, Some(&self.source), location)
                     .await
                 {
-                    *errors += 1;
-                    ta_say::say!(
-                        Error,
-                        "telegram_backup",
-                        "Gap-fill: could not store a map preview: {}",
-                        Error::from(e)
-                    );
-                    *map_preview_failed = true;
+                    Ok(Some(_)) => {}
+                    Ok(None) if download_maps => {
+                        let pending: sqlx::Result<(i64,)> = rows!(
+                            self.db,
+                            fetch_one,
+                            "SELECT COUNT(*) FROM media
+                             WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
+                               AND downloaded=0 AND (skip_reason IS NULL OR skip_reason='')",
+                            account,
+                            chat,
+                            msg_id
+                        );
+                        if matches!(pending, Ok((n,)) if n > 0) {
+                            summary.deferred_maps += 1;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        summary.errors += 1;
+                        summary.deferred_maps += 1;
+                        ta_say::say!(
+                            Error,
+                            "telegram_backup",
+                            "Gap-fill: could not store a map preview: {}",
+                            Error::from(e)
+                        );
+                        summary.map_preview_failed = true;
+                    }
                 }
             }
         }
@@ -677,6 +723,8 @@ fn complete_rich(original: &mut ta_telegram::tl::types::Message, rows: Vec<e::Me
 struct Batch {
     rows: Vec<Prepared>,
     maps: Vec<Location>,
+    /// The messages with only a part of their text.
+    incomplete_rich: Vec<i64>,
 }
 
 #[cfg(all(test, unix))]

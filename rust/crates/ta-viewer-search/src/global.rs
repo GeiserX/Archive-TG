@@ -17,9 +17,14 @@ use ta_search::{PG_TSQUERY_FROM_SEARCH, fts_match_query, search_has_words};
 
 const CAP: i64 = 10_000;
 
+/// Whether the viewer shows stored transcripts.
+#[derive(Clone, Copy)]
+pub(super) struct Transcripts(pub bool);
+
 pub(super) async fn search(
     State(db): State<Database>,
     Extension(cache): Extension<Avatars>,
+    Extension(Transcripts(shown)): Extension<Transcripts>,
     principal: Option<Extension<Principal>>,
     Query(params): Query<Params>,
 ) -> Reply {
@@ -47,7 +52,7 @@ pub(super) async fn search(
             } else {
                 fts_match_query(q).expect("search has words")
             };
-            let transcripts = transcripts && !user.no_download;
+            let transcripts = transcripts && shown && !user.no_download;
             let chats = Chats::granted(&db, &user.scope, q, transcripts).await?;
             let query = Search {
                 pg,

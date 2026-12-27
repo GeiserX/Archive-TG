@@ -94,6 +94,10 @@ fn stopped_listening(e: ta_listener::Error) -> Failure {
         ta_listener::Error::Telegram(ta_telegram::Error::Flood { seconds, .. }) => {
             Failure::Flood(seconds)
         }
+        ta_listener::Error::Telegram(
+            e @ (ta_telegram::Error::Unauthorized | ta_telegram::Error::CodeExpired),
+        ) => Failure::SignedOut(ta_capture::reason(&e)),
+        ta_listener::Error::Writer(e @ Error::Unauthorized) => Failure::SignedOut(e.to_string()),
         ta_listener::Error::Telegram(e) => other(ta_capture::reason(&e)),
         e => other(e),
     }
@@ -136,9 +140,9 @@ mod tests {
     use super::*;
 
     /// A flood that ends the run keeps its wait, as one during setup does,
-    /// so the watchdog defers the restart.
+    /// so the watchdog defers the restart. A refused login stays one too.
     #[test]
-    fn a_flood_that_ends_the_listener_keeps_its_wait() {
+    fn a_flood_or_a_refused_login_that_ends_the_listener_keeps_its_kind() {
         let flood = ta_telegram::Error::Flood {
             seconds: 120,
             premium: false,
@@ -151,6 +155,17 @@ mod tests {
             stopped_listening(ta_listener::Error::Invalid).to_string(),
             "invalid listener account or update"
         );
+        for refused in [
+            ta_telegram::Error::Unauthorized.into(),
+            ta_telegram::Error::CodeExpired.into(),
+            ta_listener::Error::Writer(Error::Unauthorized),
+        ] {
+            assert!(matches!(stopped_listening(refused), Failure::SignedOut(_)));
+        }
+        assert!(matches!(
+            stopped_listening(ta_telegram::Error::Stopped.into()),
+            Failure::Other(_)
+        ));
         // An I/O error can carry a path with a name in it.
         let file = std::io::Error::other("/home/someone/session");
         assert_eq!(

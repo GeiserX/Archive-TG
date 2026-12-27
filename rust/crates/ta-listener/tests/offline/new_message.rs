@@ -56,6 +56,7 @@ scenarios! {
     a_failed_insert_sends_nothing
     a_message_the_archive_holds_sends_nothing
     a_message_a_backup_stores_meanwhile_sends_nothing
+    a_message_a_backup_stored_first_sends_the_text_the_archive_holds
     each_album_item_sends_its_own_event
     an_old_message_stored_from_an_edit_sends_nothing
     an_edit_before_its_own_new_message_sends_one_event
@@ -478,6 +479,42 @@ async fn a_message_a_backup_stores_meanwhile_sends_nothing(db: Database) {
     events(&server, 0).await;
 }
 
+/// The message comes with a newer text than the backup stored. When the archive
+/// cannot take that text, the event has the old one.
+async fn a_message_a_backup_stored_first_sends_the_text_the_archive_holds(db: Database) {
+    let server = hook(204).await;
+    let cfg = settings(&server, ALL, &[]);
+    let mut l = live(&db, &cfg).await;
+    const ROWS: &str =
+        "INSERT INTO chats(account_id,id,ref,type,title,last_synced_message_id) VALUES(1,-9,'9','group','Test Group',0);
+         INSERT INTO messages(account_id,chat_id,id,date,text,created_at,is_outgoing,is_pinned,is_deleted) VALUES
+           (1,-9,2,'1970-01-01 00:00:40','first','2999-01-01 00:00:00',0,0,0),
+           (1,-9,3,'1970-01-01 00:00:40','first','2999-01-01 00:00:00',0,0,0);";
+    execute(&db, ROWS, ROWS).await;
+    execute(
+        &db,
+        "CREATE TRIGGER no_version BEFORE INSERT ON message_versions WHEN NEW.message_id=2
+         BEGIN SELECT RAISE(ABORT,'synthetic'); END",
+        "CREATE FUNCTION no_version() RETURNS trigger LANGUAGE plpgsql
+         AS 'BEGIN RAISE EXCEPTION ''synthetic''; END';
+         CREATE TRIGGER no_version BEFORE INSERT ON message_versions FOR EACH ROW
+         WHEN (NEW.message_id=2) EXECUTE FUNCTION no_version()",
+    )
+    .await;
+    for (id, text) in [(2, "first"), (3, "second")] {
+        let mut m = hello(id, USER);
+        m.message = "second".into();
+        m.edit_date = Some(60);
+        let update = envelope(vec![new(m)], vec![user(USER, "Test User")]);
+        l.apply(&mut Offline, &update).await.unwrap();
+        // Telegram sends it again. It has its event already.
+        l.apply(&mut Offline, &update).await.unwrap();
+        let sent = events(&server, id as usize - 1).await;
+        let last = sent.last().unwrap();
+        assert_eq!(last, &body(id.into(), "Test User", json!({"text":text})));
+    }
+}
+
 async fn each_album_item_sends_its_own_event(db: Database) {
     let server = hook(204).await;
     let cfg = settings(&server, "message_new", &[]);
@@ -524,6 +561,49 @@ async fn an_edit_before_its_own_new_message_sends_one_event(db: Database) {
     lookup.settle(&People::default()).await;
     let expected = body(6, "Test User0", json!({"text":"edited"}));
     assert_eq!(events(&server, 1).await, [expected]);
+}
+
+/// A backup stored the message first, and the check for that fails once after
+/// the edit is stored. The edit waits for the event of its new message.
+#[tokio::test]
+async fn an_edit_waits_for_the_new_message_that_could_not_be_announced() {
+    let db = sqlite().await;
+    let server = hook(204).await;
+    let cfg = settings(&server, ALL, &[]);
+    let mut l = live(&db, &cfg).await;
+    const ROWS: &str =
+        "INSERT INTO chats(account_id,id,ref,type,title,last_synced_message_id) VALUES(1,-9,'9','group','Test Group',0);
+         INSERT INTO messages(account_id,chat_id,id,sender_id,date,text,created_at,is_outgoing,is_pinned,is_deleted)
+         VALUES(1,-9,6,123456789,'1970-01-01 00:00:40','hello','2999-01-01 00:00:00',0,0,0);
+         CREATE TRIGGER spoil AFTER UPDATE OF text ON messages
+         BEGIN UPDATE messages SET created_at='no time' WHERE id=NEW.id; END";
+    execute(&db, ROWS, "").await;
+    let edited = || {
+        let mut m = hello(6, USER);
+        m.message = "edited".into();
+        m
+    };
+    let mut current = edited();
+    current.edit_date = Some(50);
+    let update = envelope(
+        vec![edit(edited(), 50), new(current)],
+        vec![user(USER, "Test User")],
+    );
+    for _ in 0..2 {
+        assert!(l.apply(&mut Offline, &update).await.is_err());
+        events(&server, 0).await;
+    }
+    const REPAIR: &str = "DROP TRIGGER spoil; UPDATE messages SET created_at='2999-01-01 00:00:00'";
+    execute(&db, REPAIR, "").await;
+    l.apply(&mut Offline, &update).await.unwrap();
+    let sent = events(&server, 2).await;
+    assert_eq!(ids(&sent), [("message_new", 6), ("message_edited", 6)]);
+    assert_eq!(sent[1]["old_text"], "hello");
+    assert_eq!(sent[1]["new_text"], "edited");
+    // The same envelope again sends nothing, and nothing is left to send.
+    l.apply(&mut Offline, &update).await.unwrap();
+    stop(&mut l).await;
+    events(&server, 2).await;
 }
 
 async fn a_service_message_sends_nothing(db: Database) {

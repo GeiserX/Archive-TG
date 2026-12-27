@@ -540,7 +540,76 @@ class TestTheReadingPosition(unittest.TestCase):
                 )
                 self.assertEqual(out, [{}])
 
+    def test_signing_out_in_another_tab_stops_the_saves_of_this_one(self) -> None:
+        # The other tab's removal is an event here also when nothing was saved yet.
+        out = self._run(
+            """
+            const events = []
+            localStorage.setItem = (key, value) => {
+                if (STORE[key] !== value) events.push({ key, newValue: value })
+                STORE[key] = value
+            }
+            localStorage.removeItem = (key) => {
+                if (key in STORE) events.push({ key, newValue: null })
+                delete STORE[key]
+            }
+            await selectChat(A)
+            forgetChatPositions()
+            events.splice(0).forEach(onChatPositionsStorage)
+            pane.scrollTop = -1200
+            saveCurrentChatPosition(new Object())
+            OUT.push(Object.keys(STORE))
+            // The same login is back in the other tab, and saves there.
+            onChatPositionsStorage({ key: 'viewerChatPositions:ana', newValue: '{}' })
+            onChatPositionsStorage({ key: 'viewerChatPositions:ben', newValue: null })
+            saveCurrentChatPosition()
+            OUT.push(saved())
+            """
+        )
+        self.assertEqual(out, [[], {"a#": 388}])
+
     # ---- what a save may say ---------------------------------------------------
+
+    def test_a_scroll_just_before_a_search_is_saved_and_one_in_its_hits_is_not(self) -> None:
+        out = self._run(
+            """
+            await selectChat(A)
+            pane.scrollTop = -1200
+            scheduleChatPositionSave()
+            messageSearchQuery.value = 'x'
+            onChatSearchStart(true)
+            OUT.push(saved())
+            pane.scrollTop = -3000
+            onChatSearchStart(true)
+            saveCurrentChatPosition(new Object())
+            OUT.push(saved())
+            """
+        )
+        self.assertEqual(out, [{"a#": 388}, {"a#": 388}])
+
+    def test_a_scroll_in_the_hits_is_not_saved_when_the_query_is_replaced(self) -> None:
+        # The hits stay on screen after the box is cleared, until the debounce ends.
+        for scroll in ("scroll(); messageSearchQuery.value = ''", "messageSearchQuery.value = ''; scroll()"):
+            for after in ("messageSearchQuery.value = 'y'\nonChatSearchStart(true)", "await sleep(320)"):
+                with self.subTest(scroll=scroll, after=after):
+                    out = self._run(
+                        f"""
+                        await selectChat(A)
+                        await scrollTo(-1200)
+                        messageSearchQuery.value = 'x'
+                        onChatSearchStart(true)
+                        const scroll = () => {{ pane.scrollTop = -3000; scheduleChatPositionSave() }}
+                        messageSearchDebounceTimer = 1
+                        {scroll}
+                        {after}
+                        OUT.push(saved())
+                        messageSearchQuery.value = ''
+                        messageSearchDebounceTimer = null
+                        await scrollTo(-1500)
+                        OUT.push(saved())
+                        """
+                    )
+                    self.assertEqual(out, [{"a#": 388}, {"a#": 385}])
 
     def test_the_lower_edge_of_an_older_window_is_not_the_bottom_of_the_chat(self) -> None:
         out = self._run(
@@ -622,6 +691,9 @@ def test_scrolling_and_leaving_the_page_save_the_position() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert "scheduleChatPositionSave()" in _setup_function(html, "const handleScroll = (e) =>")
     assert "window.addEventListener('pagehide', saveCurrentChatPosition)" in html
+    assert "window.addEventListener('storage', onChatPositionsStorage)" in html
+    assert "watch(messageSearchActive, onChatSearchStart, { flush: 'sync' })" in html
+    assert "chatPositionsForgotten = false" in _setup_function(html, "const startSession = (data, role) =>")
 
 
 if __name__ == "__main__":

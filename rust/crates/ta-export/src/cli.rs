@@ -15,6 +15,7 @@ use std::{
     fs,
     io::{self, BufWriter, Seek, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub enum Lookup<'a> {
@@ -121,11 +122,33 @@ fn existing(path: &Path) -> io::Result<fs::File> {
 /// export that fails before them leaves the old content.
 struct Output<'a>(Option<fs::File>, &'a Path);
 
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Signal any in-progress export write in this process to stop promptly so its
+/// staging `.part` file is closed and unlinked by `NamedTempFile::drop`.
+pub fn request_stop() {
+    STOPPING.store(true, Ordering::Relaxed);
+}
+
 impl Write for Output<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if STOPPING.load(Ordering::Relaxed) {
+            // Avoid ErrorKind::Interrupted because BufWriter retries EINTR forever.
+            return Err(io::Error::other("export interrupted"));
+        }
         match &mut self.0 {
             Some(file) => file,
-            none => none.insert(existing(self.1).or_else(|_| fs::File::create(self.1))?),
+            none => none.insert(
+                existing(self.1)
+                    .or_else(|_| fs::File::create(self.1))
+                    .or_else(|e| {
+                        if takes_bytes(self.1) {
+                            fs::File::options().write(true).open(self.1)
+                        } else {
+                            Err(e)
+                        }
+                    })?,
+            ),
         }
         .write(bytes)
     }
@@ -242,9 +265,60 @@ fn atomic<T>(
 /// and refuses a folder. A name in `/dev` can lead to a regular file and still
 /// is no name to replace.
 fn takes_bytes(path: &Path) -> bool {
+    #[cfg(windows)]
+    if is_windows_device(path) {
+        return true;
+    }
     path.is_symlink()
         || fs::metadata(path)
             .is_ok_and(|m| !m.is_dir() && (!m.is_file() || path.starts_with("/dev")))
+}
+
+/// Windows device namespace (`\\.\...`) and reserved DOS device names
+/// (`NUL`, `CON`, `PRN`, `AUX`, `COM1`..`COM9`, `LPT1`..`LPT9`, with optional
+/// extension or trailing dots/spaces). Verbatim `\\?\` paths opt out of DOS
+/// device translation.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn is_windows_device(path: &Path) -> bool {
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
+    if raw.starts_with(r"\\?\") {
+        return false;
+    }
+    if raw.starts_with(r"\\.\") || raw.starts_with("//./") {
+        return true;
+    }
+    let Some(last) = raw.rsplit(['/', '\\']).find(|s| !s.is_empty()) else {
+        return false;
+    };
+    let trimmed = last.trim_end_matches(['.', ' ']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// Writes to the first and fails once the second does: nobody waits for the
@@ -507,7 +581,10 @@ impl BackupArgs {
                 };
                 filters.query()?;
                 writeln!(stderr, "Starting export...")?;
-                if let Some(parent) = output.parent() {
+                let direct = takes_bytes(output);
+                if !direct
+                    && let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty())
+                {
                     fs::create_dir_all(parent).map_err(|e| at_output(e, output))?;
                 }
                 // An error of the archive is not about the output.
@@ -519,7 +596,7 @@ impl BackupArgs {
                     unread = count.is_err() && !refused;
                     count
                 };
-                let count = if takes_bytes(output) {
+                let count = if direct {
                     written(Output(None, output), write).map(Ok)
                 } else {
                     atomic(output, true, true, write)
@@ -527,25 +604,101 @@ impl BackupArgs {
                 .map_err(|e| if unread { e } else { at_output(e, output) })?
                 .map_err(|Exists| io::Error::from(io::ErrorKind::AlreadyExists))?;
                 writeln!(stderr, "Exported {count} messages to {}", output.display())?;
-                writeln!(
-                    stderr,
-                    "File size: {:.2} KB",
-                    output.metadata()?.len() as f64 / 1024.
-                )
+                match output.metadata() {
+                    Ok(meta) => writeln!(stderr, "File size: {:.2} KB", meta.len() as f64 / 1024.),
+                    Err(_) if direct => Ok(()),
+                    Err(e) => Err(e),
+                }
             }
         }
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::replaced_mode;
+    use super::is_windows_device;
+    use std::path::Path;
 
+    #[cfg(unix)]
     #[test]
     fn replaced_mode_without_the_group_is_owner_only() {
+        use super::replaced_mode;
         assert_eq!(replaced_mode(0o100640, true), 0o640);
         assert_eq!(replaced_mode(0o640, false), 0o600);
         assert_eq!(replaced_mode(0o604, false), 0o600);
         assert_eq!(replaced_mode(0o646, false), 0o600);
+    }
+
+    #[test]
+    fn windows_device_paths_are_detected() {
+        for path in [
+            "NUL",
+            "nul",
+            "NUL.json",
+            "NUL. ",
+            r"C:\tmp\NUL",
+            "CON",
+            "PRN",
+            "AUX",
+            "COM1",
+            "com9",
+            "LPT1",
+            "lpt9.txt",
+            r"\\.\pipe\example",
+            r"\\.\NUL",
+            "//./pipe/example",
+        ] {
+            assert!(
+                is_windows_device(Path::new(path)),
+                "expected Windows device path: {path}"
+            );
+        }
+        for path in [
+            "backup.json",
+            "null",
+            "console.json",
+            "COM0",
+            "COM10",
+            "LPT0",
+            "LPT10",
+            r"\\?\C:\tmp\NUL",
+            "",
+        ] {
+            assert!(
+                !is_windows_device(Path::new(path)),
+                "expected regular path: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_atomic_export_deletes_only_its_own_part_file() {
+        use super::{STOPPING, atomic};
+        use std::{fs, io::Write, sync::atomic::Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let other_part = dir.path().join(".export-other.part");
+        fs::write(&other_part, b"in-use-by-other").unwrap();
+        let target = dir.path().join("backup.json");
+
+        let res = atomic(&target, true, true, |out| {
+            out.write_all(b"partial")?;
+            STOPPING.store(true, Ordering::Relaxed);
+            out.flush()
+        });
+        STOPPING.store(false, Ordering::Relaxed);
+
+        let Err(err) = res else {
+            panic!("expected interrupted error");
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(!target.exists());
+        let parts: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(parts, vec![other_part]);
     }
 }

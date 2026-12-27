@@ -120,6 +120,10 @@ impl Report {
                     "{name} contains an inline comment. Put the comment on its own line."
                 ));
             }
+            if let Err(e) = crate::env::normalize_number(name, value) {
+                self.errors.push(e.to_string());
+                continue;
+            }
             let clean = value.trim();
             // An empty per-account value inherits CHAT_TYPES, as in 9.x.
             if name == "CHAT_TYPES" && clean.is_empty() {
@@ -208,6 +212,14 @@ impl Report {
                 continue;
             }
             match name.as_str() {
+                "HEALTHCHECK_REQUIRE_AUTH" => {
+                    if let Err(e) = boolean(name, value, false) {
+                        self.errors.push(e.to_string());
+                    }
+                }
+                "LOG_FORMAT" if !matches!(low.as_str(), "" | "text" | "json") => {
+                    self.errors.push("LOG_FORMAT must be text or json.".into());
+                }
                 "ALLOW_ANONYMOUS_VIEWER" | "TRUST_PROXY_HEADERS" | "DB_ECHO" => {
                     if matches!(boolean(name, clean, false), Ok(true))
                         && !value.eq_ignore_ascii_case("true")
@@ -223,17 +235,26 @@ impl Report {
                         ));
                     }
                 }
+                "FLOOD_WAIT_LOG_THRESHOLD"
+                | "MEDIA_REFRESH_MAX_ATTEMPTS"
+                | "MEDIA_REFRESH_TIMEOUT_SECONDS"
+                    if !clean.is_empty() && clean.parse::<i64>().is_err() =>
+                {
+                    self.errors.push(format!("{name} must be an integer."));
+                }
+                "HEARTBEAT_MAX_AGE_SECONDS"
+                    if !clean.is_empty() && !matches!(clean.parse::<i64>(), Ok(1..)) =>
+                {
+                    self.errors
+                        .push(format!("{name} must be a positive integer."))
+                }
+                "STATS_CALCULATION_HOUR" if !clean.is_empty() && clean.parse::<i64>().is_err() => {
+                    self.errors
+                        .push(format!("{name} must be an integer from 0 to 23."))
+                }
                 "VIEWER_PORT" if !matches!(clean.parse::<u16>(), Ok(1..)) => self
                     .errors
                     .push("VIEWER_PORT must be an integer from 1 to 65535.".into()),
-                "AUTH_SESSION_DAYS"
-                | "MAX_WS_CONNECTIONS"
-                | "MAX_WS_SUBSCRIPTIONS_PER_CONNECTION"
-                    if clean.parse::<u32>().is_err() =>
-                {
-                    self.errors
-                        .push(format!("{name} must be a nonnegative integer."))
-                }
                 // Only `config check` rejects an invalid value (Loaded::schedule_error):
                 // 9.x parses it only in the scheduler and in status.
                 "SCHEDULE"

@@ -4593,6 +4593,23 @@ async fn a_failed_message_version_keeps_the_old_text() {
     a_version_that_fails_keeps_the_old_text(&db, &a).await;
 }
 
+/// A listener that starts during a long backup tells by this time which
+/// messages were stored after it.
+#[tokio::test]
+async fn a_message_has_the_time_of_its_insert_not_of_the_start_of_the_backup() {
+    let (_db, p, _dir, a) = setup().await;
+    let before = ta_clock::now().naive_utc();
+    let mut client = Transport::new(vec![message(1)]);
+    a.sweep(&mut client, time(), 2.try_into().unwrap())
+        .await
+        .unwrap();
+    let created: NaiveDateTime = sqlx::query_scalar("SELECT created_at FROM messages")
+        .fetch_one(&p)
+        .await
+        .unwrap();
+    assert!(created >= before - TimeDelta::microseconds(1), "{created}");
+}
+
 async fn counted(db: &Database) -> i64 {
     let (_, messages, _) = saved(db).await;
     messages

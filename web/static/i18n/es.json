@@ -492,7 +492,6 @@
   "The last backup did not finish": "La última copia de seguridad no finalizó",
   "The server dropped the job before it finished": "El servidor abandonó el trabajo antes de terminar",
   "The size limit is a whole number of MB from 1 to 3900.": "El límite de tamaño es un número entero de MB entre 1 y 3900.",
-  "The token may appear in server access logs when the link is opened.": "El token puede aparecer en los registros de acceso del servidor cuando se abre el enlace.",
   "The transcription server no longer knows this job": "El servidor de transcripción ya no conoce este trabajo",
   "Theme": "Tema",
   "These results": "Estos resultados",

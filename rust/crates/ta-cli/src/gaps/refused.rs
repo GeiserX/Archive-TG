@@ -13,6 +13,8 @@ use values as tl;
 
 const CHAT: i64 = -1_000_000_000_007;
 const OTHER: i64 = -1_000_000_000_078;
+/// Message 3 has only a part of its text.
+const PARTIAL: &str = "partial";
 struct Holes(&'static str);
 impl ta_assets::map::Source for Holes {
     async fn dc(&self) -> ta_telegram::Result<i32> {
@@ -52,7 +54,15 @@ impl Source for Holes {
                 .unwrap()
                 .naive_utc(),
             messages: (after + 1..before)
-                .map(|id| tl::message(peer.id.into(), id, bad.then_some(self.0)).into())
+                .map(|id| {
+                    let case = bad.then_some(self.0);
+                    let mut m = tl::message(peer.id.into(), id, case.filter(|c| *c != PARTIAL));
+                    if case == Some(PARTIAL) && id == 3 {
+                        m.message.clear();
+                        m.rich_message = Some(partial());
+                    }
+                    m.into()
+                })
                 .collect(),
             names: ta_capture::names(&users, &[]),
             profiles: ta_capture::profiles(&users),
@@ -71,6 +81,20 @@ impl Source for Holes {
         Ok(())
     }
 }
+fn partial() -> e::RichMessage {
+    let text = t::TextPlain {
+        text: "partial".into(),
+    };
+    t::RichMessage {
+        rtl: false,
+        part: true,
+        photos: vec![],
+        documents: vec![],
+        blocks: vec![t::PageBlockParagraph { text: text.into() }.into()],
+    }
+    .into()
+}
+
 async fn seed(db: &Database) {
     let row = |chat: i64, id: i32| {
         format!(
@@ -171,6 +195,25 @@ async fn a_gap_fill_counts_only_what_it_stored_on_postgres() {
             ids(&db, CHAT).await + ids(&db, OTHER).await,
             "{name}"
         );
+        db.close().await;
+    }
+}
+
+/// One batch has a message with only a part of its text, and the database
+/// refuses one message of it. The report counts the one with the partial text
+/// only if that one was stored.
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_refused_message_is_not_an_incomplete_one_on_postgres() {
+    let cluster = Cluster::new();
+    for (name, refused, incomplete) in [("partial", 3, 0), ("plain", 2, 1)] {
+        let db = cluster.database(name).await;
+        seed(&db).await;
+        let when = format!("NEW.id={refused} AND NEW.chat_id={CHAT}");
+        refuse(&db, "messages", &when, "22021").await;
+        let summary = scan(&db, PARTIAL).await;
+        assert_eq!(summary.incomplete_rich, incomplete, "{name}");
+        assert_eq!(ids(&db, CHAT).await, 159, "{name}");
         db.close().await;
     }
 }

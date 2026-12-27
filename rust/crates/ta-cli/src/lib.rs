@@ -14,28 +14,64 @@ mod storage;
 pub use runtime::backup_account;
 
 use chrono::{Duration, Utc};
-use std::{env, ffi::OsString, io, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    io,
+    process::ExitCode,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use storage::{Target, db_error, with_db};
 use ta_command::{
     Context, Environment, Failure, HandlerResult, Handlers, Import, Merge, optional_id,
 };
 use ta_schedule::{
     runtime::{DEFAULT_HEARTBEAT_FILE, write_heartbeat},
-    status::heartbeat_file_fresh,
+    status::{auth_file_healthy, heartbeat_file_fresh},
 };
 
-/// Set by the first Ctrl+C.
+/// Set by the first Ctrl+C or SIGTERM.
 static STOP: tokio::sync::SetOnce<()> = tokio::sync::SetOnce::const_new();
 /// Held by a sweep until its clients and its database are closed.
 static SWEEP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Ready once Ctrl+C has arrived and no sweep is still closing. [`run`] must
-/// run beside it, and can be dropped after it.
-pub async fn interrupted() {
-    ctrl_c().await;
-    ta_db::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+/// Ready once Ctrl+C or SIGTERM has arrived and no sweep is still closing.
+/// Returns the exit code. [`run`] must run beside it, and can be dropped after it.
+/// `caught` holds the exit code of a signal that came before the first poll, or 0.
+pub async fn interrupted(caught: &AtomicUsize) -> u8 {
+    let code = tokio::select! {
+        // The first two listen from their first poll on. So the third one, which
+        // looks once, misses no signal from before.
+        biased;
+        () = ctrl_c() => 130,
+        () = terminated() => 143,
+        code = earlier(caught) => code,
+    };
+    ta_db::STOPPING.store(true, Ordering::Relaxed);
     let _ = STOP.set(());
     drop(SWEEP.lock().await);
+    code
+}
+
+/// The code of a signal that came before this process could listen for it.
+async fn earlier(caught: &AtomicUsize) -> u8 {
+    match caught.load(Ordering::Relaxed) {
+        0 => std::future::pending().await,
+        code => code as u8,
+    }
+}
+
+/// `docker stop` sends SIGTERM. Windows has no such signal.
+async fn terminated() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut signal) = signal(SignalKind::terminate()) {
+            signal.recv().await;
+            return;
+        }
+    }
+    std::future::pending().await
 }
 
 async fn ctrl_c() {
@@ -305,22 +341,19 @@ fn migrate_heartbeat(path: String) -> impl FnMut() + Send + 'static {
 }
 
 // Liveness must work even when the archive or configuration is unavailable.
-// Like the container probe, use only process settings and the file's mtime.
+// Read only the heartbeat and, on request, its login report.
 fn check_health(env: &Environment, args: &[OsString]) -> u8 {
     if matches!(args, [opt] if opt == "-h" || opt == "--help") {
         return ta_say::status(ta_say::out!(
-            "usage: archive-tg check-health\nCheck the scheduler heartbeat file."
+            "usage: archive-tg check-health\nCheck the scheduler heartbeat. Set HEALTHCHECK_REQUIRE_AUTH=true to check Telegram logins too."
         ));
     }
     if !args.is_empty() {
         ta_say::err!("usage: archive-tg check-health");
         return 2;
     }
-    let Some(age) = env
-        .get("HEARTBEAT_MAX_AGE_SECONDS")
-        .unwrap_or("180")
-        .trim()
-        .parse()
+    let key = "HEARTBEAT_MAX_AGE_SECONDS";
+    let Some(age) = ta_config::integer(key, env.get(key).unwrap_or("180"))
         .ok()
         .and_then(Duration::try_seconds)
         .filter(|age| *age > Duration::zero())
@@ -328,7 +361,17 @@ fn check_health(env: &Environment, args: &[OsString]) -> u8 {
         ta_say::err!("Invalid HEARTBEAT_MAX_AGE_SECONDS.");
         return 1;
     };
-    u8::from(!heartbeat_file_fresh(heartbeat(env), Utc::now(), age))
+    let key = "HEALTHCHECK_REQUIRE_AUTH";
+    let Ok(require_auth) = ta_config::boolean(key, env.get(key).unwrap_or_default(), false) else {
+        ta_say::err!("Invalid HEALTHCHECK_REQUIRE_AUTH.");
+        return 1;
+    };
+    let now = Utc::now();
+    let path = heartbeat(env);
+    u8::from(
+        !heartbeat_file_fresh(path, now, age)
+            || (require_auth && !auth_file_healthy(path, now, age)),
+    )
 }
 
 /// Recognize a legacy command after the same leading options in both

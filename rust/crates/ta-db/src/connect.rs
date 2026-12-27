@@ -799,10 +799,13 @@ async fn sqlite(
             })
         });
     if memory {
+        // The data lives in this one connection. A task that ends during the
+        // test of an idle connection would drop it, and the data with it.
         pool = pool
             .max_connections(1)
             .idle_timeout(None)
-            .max_lifetime(None);
+            .max_lifetime(None)
+            .test_before_acquire(false);
     }
     let target = options.get_filename().to_path_buf();
     pool.connect_with(options)

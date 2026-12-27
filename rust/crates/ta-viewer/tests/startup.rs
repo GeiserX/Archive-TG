@@ -368,3 +368,36 @@ async fn viewer_log_lines_do_not_print_parts_of_the_database_url() {
     let time = line.strip_suffix(text).unwrap_or_else(|| panic!("{line}"));
     assert_eq!(time.len(), "2026-01-01 00:00:00,000".len(), "{time}");
 }
+
+/// The standalone viewer has no settings but the process and this file.
+#[tokio::test]
+async fn a_log_format_in_dotenv_applies_from_the_first_line() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join(".env"),
+        "LOG_FORMAT=json\nVIEWER_PORT=0\nDATABASE_TIMEOUT=0.05\n\
+         DATABASE_URL=postgresql://a@127.0.0.1:1/a?unknown=1\n",
+    )
+    .unwrap();
+    for (process, json) in [(None, true), (Some("text"), false)] {
+        let mut command = viewer_command();
+        if let Some(format) = process {
+            command.env("LOG_FORMAT", format);
+        }
+        let mut viewer = command
+            .current_dir(root.path())
+            .kill_on_drop(true)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(viewer.stderr.take().unwrap()).lines();
+        let line = timeout(Duration::from_secs(10), lines.next_line());
+        let line = line.await.unwrap().unwrap().unwrap();
+        assert!(
+            line.contains("ignoring an archive database URL option"),
+            "{line}"
+        );
+        let parsed = serde_json::from_str::<serde_json::Value>(&line);
+        assert_eq!(parsed.is_ok(), json, "{line}");
+    }
+}

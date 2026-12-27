@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Optional post-commit delivery. Offline callers never resolve HTTP endpoints.
 use crate::{
-    Error, Hook, Listener, NotificationType, RealtimeConfig, Result,
-    media::Attachment,
-    names::LIMIT,
-    wire::{Message, Peers},
+    Error, Hook, Listener, NotificationType, RealtimeConfig, Result, names::LIMIT, wire::Message,
 };
 use chrono::NaiveDateTime;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use ta_db::{Database, clean};
+use ta_db::Database;
 use ta_jobs::{
     Runner,
     transcription::{DrainSettings, ProviderOptions, TranscriptionClient, is_transcribable},
 };
 use ta_notify::{
-    event_webhook::{EventWebhookSender, MAX_WAITED, WebhookConfig, WebhookEvent, WebhookStats},
+    event_webhook::{
+        EventWebhookSender, MAX_WAITED, RetryPolicy, WebhookConfig, WebhookEvent, WebhookStats,
+    },
     realtime::RealtimeNotifier,
 };
-use ta_telegram::{Event, UpdateAndPeers, classify, tl::enums as tl};
 use tokio::{
     sync::{Mutex, Semaphore, mpsc},
     task::JoinSet,
@@ -108,6 +106,15 @@ impl Outlet {
         self.settle(key);
     }
 
+    /// The check for the event of a new message succeeded, and that event is
+    /// before those that wait for it, if the message needs one.
+    pub fn announced(&mut self, key: (i64, i64)) {
+        for (_, notice) in self.held.iter_mut().filter(|(k, _)| *k == key) {
+            notice.message.unannounced = false;
+        }
+        self.settle(key);
+    }
+
     /// The request for the rest of a text ended, with or without it. Without
     /// the name of one, all requests for this message did.
     pub fn completed(&mut self, key: (i64, i64), cut: Option<&str>, text: Option<&str>) {
@@ -189,13 +196,16 @@ pub(super) struct Before {
     pub date: Option<String>,
     /// A lookup of the sender's name follows.
     pub unnamed: bool,
+    /// The event of its new message could not be sent yet, see
+    /// [`Outlet::announced`].
+    pub unannounced: bool,
     /// The text arrived cut, and this request for the rest of it follows.
     pub cut: Option<String>,
 }
 
 impl Before {
     fn waits(&self) -> bool {
-        self.unnamed || self.cut.is_some()
+        self.unnamed || self.unannounced || self.cut.is_some()
     }
 }
 
@@ -360,7 +370,7 @@ impl Listener<'_> {
         });
         let cfg = self.config.base;
         let hook = &cfg.event_webhook;
-        let hooks = EventWebhookSender::new(WebhookConfig {
+        let mut hooks = EventWebhookSender::new(WebhookConfig {
             enabled: hook.enabled,
             url: hook.url.clone(),
             method: hook.method.clone(),
@@ -384,6 +394,11 @@ impl Listener<'_> {
             EventWebhookSender::new(WebhookConfig::default())
         })
         .map_err(|_| Error::Delivery)?;
+        hooks.store_undelivered(
+            self.db.clone(),
+            self.account_id().into(),
+            RetryPolicy::from_env(),
+        );
         let t = &cfg.transcription;
         let clients = if t.enabled && !t.url.is_empty() {
             let clients: Option<Vec<_>> = (0..AT_ONCE).map(|_| transcription(t)).collect();
@@ -468,73 +483,66 @@ impl Listener<'_> {
         let held = outlet.held.iter().any(|(k, _)| *k == key);
         let limit = if held { MAX_WAITED - 1 } else { LIMIT };
         let waits = (held || notice.message.waits()) && outlet.held.len() < limit;
-        outlet.held.push((key, notice));
+        // The event of a new message goes before the edits that wait for it.
+        let behind = |(k, n): &(_, Notice)| *k == key && n.message.unannounced;
+        let place = outlet.held.iter().position(behind);
+        let place = place.filter(|_| event == Hook::MessageNew);
+        let place = place.unwrap_or(outlet.held.len());
+        outlet.held.insert(place, (key, notice));
         if !waits {
             outlet.release(key, held);
         }
         waits
     }
 
-    /// Fire the event of each new message here that a backup stored before this
-    /// listener could. The insert that fires it in every other case finds the
-    /// row there and does nothing.
-    pub(super) async fn announce_stored(&mut self, batch: &UpdateAndPeers) -> Result<()> {
-        if self.delivery.is_none() || !self.config.base.listener.listen_new_messages {
+    /// Fire the event of a new message that a backup stored before this listener
+    /// could. The insert that fires it in every other case found the row there.
+    /// Call it once the update is written: the event has the text that the
+    /// archive holds, also when that is not the one that came.
+    pub(super) async fn announce_stored(
+        &mut self,
+        msg: Message<'_>,
+        row: &Value,
+        kind: Option<&str>,
+    ) -> Result<()> {
+        let key @ (chat, id) = (msg.chat(), msg.id());
+        if !self.config.base.listener.listen_new_messages || !self.wants(Hook::MessageNew, chat) {
             return Ok(());
         }
-        let peers = Peers::new(&batch.1, &batch.2);
-        for (update, _) in &batch.0 {
-            let Event::New(tl::Message::Message(m)) = classify(update) else {
-                continue;
-            };
-            let msg = Message::Regular(m);
-            let key @ (chat, id) = (msg.chat(), msg.id());
-            if !self.wants(Hook::MessageNew, chat)
-                || !self.allows(chat, peers.kind(chat))
-                || self.skip(chat, msg.topic())
-            {
-                continue;
+        const STORED: &str = "SELECT created_at,sender_name,text FROM messages
+            WHERE account_id=$1 AND chat_id=$2 AND id=$3 AND is_deleted=0";
+        type Row = (Option<NaiveDateTime>, Option<String>, Option<String>);
+        let account = self.account_id();
+        let stored: Option<Row> = match &self.db {
+            Database::Sqlite(p) => {
+                let row = sqlx::query_as(STORED).bind(account).bind(chat).bind(id);
+                row.fetch_optional(p).await?
             }
-            const STORED: &str = "SELECT created_at,sender_name,text FROM messages
-                WHERE account_id=$1 AND chat_id=$2 AND id=$3 AND is_deleted=0";
-            type Row = (Option<NaiveDateTime>, Option<String>, Option<String>);
-            let account = self.account_id();
-            let row: Option<Row> = match &self.db {
-                Database::Sqlite(p) => {
-                    let row = sqlx::query_as(STORED).bind(account).bind(chat).bind(id);
-                    row.fetch_optional(p).await?
-                }
-                Database::Postgres(p) => {
-                    let row = sqlx::query_as(STORED).bind(account).bind(chat).bind(id);
-                    row.fetch_optional(p).await?
-                }
-            };
-            let Some((Some(created), name, whole)) = row else {
-                continue;
-            };
-            let announced = self.delivery.as_ref().map(|d| &d.announced);
-            if !announced.is_some_and(|a| a.missed(key, created)) {
-                continue;
+            Database::Postgres(p) => {
+                let row = sqlx::query_as(STORED).bind(account).bind(chat).bind(id);
+                row.fetch_optional(p).await?
             }
-            let mut new = msg.snapshot(&peers, self.owner);
-            clean::json(self.db.is_postgres(), &mut new);
-            let field = |field| new[field].as_str().map(str::to_owned);
-            let cut = new["text_may_be_truncated"] == true;
-            let limit = self.config.base.media.max_filename_bytes.max(1) as usize;
-            let kind = Attachment::from_message(msg, limit).map(|file| file.kind);
-            let message = Before {
-                sender_id: new["sender_id"].as_i64(),
-                sender_name: field("sender_name").or(name.filter(|name| !name.is_empty())),
-                // The backup asks for the whole of a long text.
-                text: if cut { whole } else { field("text") },
-                media_type: kind.or_else(|| msg.metadata_kind()).map(str::to_owned),
-                outgoing: new["is_outgoing"] == 1,
-                date: Some(msg.date().format("%FT%T+00:00").to_string()),
-                unnamed: false,
-                cut: None,
-            };
-            self.webhook(Hook::MessageNew, key, message, None).await;
+        };
+        let Some((Some(created), name, text)) = stored else {
+            return Ok(());
+        };
+        let announced = self.delivery.as_ref().map(|d| &d.announced);
+        if !announced.is_some_and(|a| a.missed(key, created)) {
+            return Ok(());
         }
+        let message = Before {
+            sender_id: row["sender_id"].as_i64(),
+            sender_name: (row["sender_name"].as_str().map(str::to_owned))
+                .or(name.filter(|name| !name.is_empty())),
+            text: Some(text.unwrap_or_default()),
+            media_type: kind.or_else(|| msg.metadata_kind()).map(str::to_owned),
+            outgoing: row["is_outgoing"] == 1,
+            date: Some(msg.date().format("%FT%T+00:00").to_string()),
+            unnamed: false,
+            unannounced: false,
+            cut: None,
+        };
+        self.webhook(Hook::MessageNew, key, message, None).await;
         Ok(())
     }
 
@@ -606,6 +614,33 @@ mod tests {
         let outlet = l.outlet();
         assert_eq!(outlet.held.len(), LIMIT - 1);
         assert!(outlet.held.iter().all(|(key, _)| *key != (7, 1)));
+    }
+
+    #[tokio::test]
+    async fn an_event_that_does_not_arrive_waits_in_the_archive_database() {
+        let cfg = ta_config::Config::from_map([
+            ("LISTEN_EDITS", "true"),
+            ("EVENT_WEBHOOK_ENABLED", "true"),
+            ("EVENT_WEBHOOK_URL", "http://127.0.0.1:1/fixture"),
+        ])
+        .unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+            .with_delivery(RealtimeConfig::default())
+            .unwrap();
+        l.webhook(Hook::MessageEdited, (7, 1), Before::default(), Some("new"))
+            .await;
+        l.close_delivery().await;
+        assert_eq!(l.webhook_stats().webhook_pending, 1);
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        let sql = "SELECT count(*) FROM app_settings WHERE key LIKE 'event_webhook.queue.%.7.1'";
+        let rows: i64 = sqlx::query_scalar(sql).fetch_one(pool).await.unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[tokio::test]
@@ -831,6 +866,7 @@ mod tests {
     }
 
     use crate::driver::testing::{self, Feed, Offline, new};
+    use ta_telegram::tl::enums as tl;
 
     /// The kind and the message of each event for these envelopes, sorted: each
     /// delivery runs on its own. `stored` runs after the listener opened, as a

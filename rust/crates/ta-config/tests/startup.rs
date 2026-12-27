@@ -618,3 +618,22 @@ fn copy_outside_this_process(from: &Path, to: &Path) {
         fs::copy(from, to).unwrap();
     }
 }
+
+/// The viewer reads these again as unsigned numbers, and would use its default
+/// for any other text without a word.
+#[test]
+fn unsigned_viewer_settings_refuse_every_negative_spelling() {
+    for key in [
+        "AUTH_SESSION_DAYS",
+        "MAX_WS_CONNECTIONS",
+        "MAX_WS_SUBSCRIPTIONS_PER_CONNECTION",
+    ] {
+        for bad in ["-0", " -0 ", "-1", "1__0", "4294967296"] {
+            let error = Config::from_map([(key, bad)]).err().map(|e| e.to_string());
+            assert!(error.is_some_and(|e| e.contains(key)), "{key}={bad:?}");
+        }
+        for good in ["0", " 1_000 ", "+5"] {
+            assert!(Config::from_map([(key, good)]).is_ok(), "{key}={good:?}");
+        }
+    }
+}

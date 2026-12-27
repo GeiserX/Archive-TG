@@ -129,6 +129,23 @@ impl<'a> Store<'a> {
         tx.commit().await
     }
 
+    /// Put held edits that could not be tried behind all others, so that no
+    /// chat takes every place of each run. A newer time of another try stays.
+    pub async fn postpone(&self, chat: i64, rows: &[(i32, String)]) -> Result<()> {
+        let prefix = ta_backup::held_edit_prefix(self.account);
+        let mut tx = self.writer().await?;
+        for (id, last) in rows {
+            run!(
+                &mut tx,
+                "UPDATE metadata SET value=$3 WHERE key=$1 AND value=$2",
+                format!("{prefix}{chat}:{id}"),
+                last,
+                tried(now())
+            );
+        }
+        tx.commit().await
+    }
+
     pub async fn ids(
         &self,
         chat: i64,
@@ -291,6 +308,9 @@ impl<'a> Store<'a> {
                 match tx.edit(key, m, expanded, batch.held, &mut emoji).await {
                     Err(Error::Invalid) => {
                         damaged += 1;
+                        if batch.held {
+                            tx.hold(key).await?;
+                        }
                         continue;
                     }
                     applied => edited += usize::from(applied?),

@@ -100,7 +100,10 @@ fn copy_new_file(source: &Path, dest: &Path) -> Result<()> {
     tmp.as_file().set_permissions(meta.permissions())?;
     ta_files::publish(tmp.into_temp_path(), dest).map_err(|err| {
         if err.kind() == io::ErrorKind::AlreadyExists {
-            refused("a media file appeared in the target while the merge was copying it")
+            refused(format!(
+                "a media file appeared in the target while the merge was copying it: {}",
+                dest.display()
+            ))
         } else {
             MergeError::File
         }
@@ -155,10 +158,20 @@ impl Copier<'_> {
                 let first = self
                     .shared
                     .join(found.strip_prefix(&shared).map_err(|_| MergeError::File)?);
-                if first != src && (!same_content(&first, digest) || !same_content(src, digest)) {
-                    return Err(refused(
-                        "source blobs with the same stored hash have inconsistent content",
-                    ));
+                if first != src {
+                    let bad = if !same_content(&first, digest) {
+                        Some(first.as_path())
+                    } else if !same_content(src, digest) {
+                        Some(src)
+                    } else {
+                        None
+                    };
+                    if let Some(bad) = bad {
+                        return Err(refused(format!(
+                            "source blobs with the same stored hash have inconsistent content: {}",
+                            bad.display()
+                        )));
+                    }
                 }
             }
             return Ok(found.clone());
@@ -196,9 +209,10 @@ impl Copier<'_> {
             self.copy(src, &dest)?;
             self.plan.blobs += 1;
         } else if !self.planned.contains(&dest) && !same_content(&dest, digest) {
-            return Err(refused(
-                "a shared media file in the target has the same name as a different source file",
-            ));
+            return Err(refused(format!(
+                "a shared media file in the target has the same name as a different source file: {}",
+                dest.display()
+            )));
         }
         self.blobs.insert(digest.into(), dest.clone());
         Ok(dest)
@@ -237,15 +251,17 @@ impl Copier<'_> {
             && (present || blob.as_ref().is_some_and(|p| !self.planned.contains(p)))
             && hash(&src)? != expected
         {
-            return Err(refused(
-                "a source media file no longer matches its stored hash",
-            ));
+            return Err(refused(format!(
+                "a source media file no longer matches its stored hash: {}",
+                src.display()
+            )));
         }
         if present {
             if !self.planned.contains(&dest) && !same_content(&dest, &digest()?) {
-                return Err(refused(
-                    "a media file in the target has the same name as a different source file",
-                ));
+                return Err(refused(format!(
+                    "a media file in the target has the same name as a different source file: {}",
+                    dest.display()
+                )));
             }
             self.plan.present += 1;
         } else if let Some(blob) = blob {

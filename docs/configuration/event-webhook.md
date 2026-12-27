@@ -15,7 +15,7 @@ There are three events:
 The webhook never fires for:
 
 - reactions, pins or chat actions such as joins and title changes
-- messages that only the scheduled backup, gap filling or an import stored. If the backup stores a message before the listener does, `message_new` does not fire for it.
+- messages that only the scheduled backup, gap filling or an import stored. If a running backup stores a message before the listener handles it, `message_new` still fires once.
 - an old message that the listener stores because an edit of it arrived
 - edits and deletions that the listener skipped, and deletions that its [mass-operation protection](listener.md#mass-operation-protection) blocked because too many arrived at once
 - an edit that only changes formatting
@@ -59,6 +59,10 @@ Set these in the backup service's environment, for example in `.env`.
 | `EVENT_WEBHOOK_EVENTS` | `message_edited,message_deleted` | Which events fire, comma-separated, in any case: `message_new`, `message_edited`, `message_deleted`. The list replaces the default, so name every event you want. |
 | `EVENT_WEBHOOK_CHAT_IDS` | empty | Comma-separated chat ids to fire for. Empty means every chat the listener processes. |
 | `EVENT_WEBHOOK_BODY_TEMPLATE` | empty | Request body with placeholders. Empty means the [default body](#default-body). |
+| `EVENT_WEBHOOK_RETRY_HOURS` | `24` | How long an event that did not arrive is [sent again](#retries-after-an-outage). `0` turns these retries off: an event is lost after its 3 attempts, and the events that still wait from an earlier run are given up without another attempt. |
+| `EVENT_WEBHOOK_RETRY_MAX_SECONDS` | `900` | The longest wait between two of these retries. The first wait is 30 seconds, and each failure doubles it up to this value. Values below 30 count as 30. |
+
+The two retry settings take whole numbers. Any other value logs a warning, and the default applies.
 
 `EVENT_WEBHOOK_CHAT_IDS` does not add the `-100` prefix for you, unlike the backup's chat filters. Write each id the way the archive stores it. A channel or supergroup id starts with `-100`, for example `-1001234567890`.
 
@@ -217,19 +221,19 @@ A new message fires once because the archive already holds it when Telegram deli
 
 ## Delivery
 
-Delivery is best effort: up to 3 attempts, then the event is lost. The listener hands each request to a background task and never waits for it. If your automation must not miss a message, treat the webhook as a prompt to look and also check the archive on a schedule.
+The listener hands each request to a background task and never waits for it. An event gets up to 3 attempts within a few seconds. If your receiver stays unreachable, the event waits in the archive database and is [sent again](#retries-after-an-outage) for up to 24 hours. An event can still be lost, for example when the backup is killed. If your automation must not miss a message, treat the webhook as a prompt to look and also check the archive on a schedule.
 
 - Each attempt has a 5-second timeout.
 - There are up to 3 attempts. The second waits 1 second and the third waits 4 seconds.
 - The backup retries three kinds of failure: transport errors, such as a timeout or a refused connection, HTTP 429, and any 5xx response.
 - A retry can deliver the same event twice, for example when your receiver handled the request but answered too late.
-- Each delivery runs on its own. While one is retried, a later edit or deletion of the same message can arrive first.
+- The events of one message arrive in order. While one of them is retried, the later edits and the deletion of that message wait behind it. If it goes to the archive database, they wait there behind it. Once it is given up, the next one goes out. Events of other messages do not wait, so they can arrive in another order.
 - Any status below 300 counts as success.
-- A 3xx or any other 4xx response is a permanent failure. Redirects are never followed, so set `EVENT_WEBHOOK_URL` to the final URL.
+- A 3xx or any other 4xx response is a permanent failure. The event is not sent again. Redirects are never followed, so set `EVENT_WEBHOOK_URL` to the final URL.
 - When 100 deliveries are already in flight, new events are dropped. An event that waited for a name or a long text waits for a free place instead. At most 8,192 such events can be undelivered at once. Past that they are dropped too.
 - After a restart the listener [replays what it missed](listener.md#catching-up-after-a-disconnect), so the events arrive in one burst. Edits and deletions made in supergroups and channels during the outage are not replayed, so they fire no event. With `message_new`, that includes new messages from the outage that the backup has not stored yet. Their `date` is the time they were sent. Past 100 in flight the rest are dropped, logged only at DEBUG.
-- Nothing is stored for redelivery. A failed or dropped event is gone, and the archive itself is unaffected.
-- Shutdown gives running deliveries up to 2 seconds and then cancels them.
+- A failed or dropped event is gone, and the archive itself is unaffected.
+- Shutdown gives running deliveries up to 2 seconds. Then it stores the events that have not arrived, and the next start sends them.
 
 After the last attempt fails, the log shows one line with the event and the HTTP status or the error type:
 
@@ -243,4 +247,37 @@ An unexpected error inside the delivery task, one that is not an HTTP failure or
 Event webhook delivery task failed: <error type>
 ```
 
-The listener keeps sent, failed and dropped counters in memory only. They are never logged or exposed. At the default log level the failure line is the only record. With `LOG_LEVEL=DEBUG`, each delivery also logs `Event webhook delivered (<event>)` and each drop logs `Event webhook dropped: <n> deliveries already in flight`. See [Monitoring and troubleshooting](../operations/troubleshooting.md) for reading the logs.
+With `LOG_LEVEL=DEBUG`, each delivery also logs `Event webhook delivered (<event>)` and each drop logs `Event webhook dropped: <n> deliveries already in flight`. See [Monitoring and troubleshooting](../operations/troubleshooting.md) for reading the logs.
+
+### Retries after an outage
+
+When the 3 attempts fail with a transport error, HTTP 429 or a 5xx response, the backup stores the event in the archive database. It sends the event again after 30 seconds, and the wait doubles after each failure up to `EVENT_WEBHOOK_RETRY_MAX_SECONDS`. This goes on after a restart.
+
+- While the receiver answers nothing, only 10 messages are tried at a time. The rest of the queue follows once an event gets through.
+- An event is given up when its next retry would come later than `EVENT_WEBHOOK_RETRY_HOURS` after it was stored, or when the receiver refuses it with a permanent failure. An event that grew too old while the backup was off gets one last try.
+- At most 8,192 events wait for each account. Past that, new events that fail are dropped.
+- The request body is stored as it was rendered. The URL and the headers are not stored: a retry uses the current ones. A change of the template, the events or the chat ids does not affect events that already wait.
+- Your receiver can get events that are hours old. Check `date` if that matters, or set `EVENT_WEBHOOK_RETRY_HOURS=0`. That also gives up the events that already wait.
+- The stored bodies can hold message text. They are in the `app_settings` table, in rows whose key starts with `event_webhook.queue.`, and `GET /api/admin/settings` shows them to the master login. `PUT /api/admin/settings/{key}` refuses these keys. A row is deleted when its events arrive or are given up.
+
+When the backup gives up a stored event, it logs:
+
+```text
+Event webhook given up (<event>: <reason>)
+```
+
+### Monitoring deliveries
+
+The viewer's `GET /api/health` shows the delivery counts of the event webhook. It needs no login, so the counts hold no chat, message or account:
+
+```json
+{"status": "ok", "database": "connected", "event_webhook": {"pending": 3, "failed": 0, "dropped": 0}}
+```
+
+| Count | Meaning |
+|-------|---------|
+| `pending` | Events that wait in the archive database for a retry now. It returns to `0` when your receiver has them all. |
+| `failed` | Events given up since the first start with these counts: too old, refused by the receiver, or not stored because of a database error. |
+| `dropped` | Events dropped because too many were undelivered at once, or because a stop left no time to store them. |
+
+`failed` and `dropped` only grow, also over restarts. Alert when one of them increases, or when `pending` stays above `0`. The counts are the sum of all accounts. The backup writes them within about 5 seconds of a change, and they stay as they are while it is off. `event_webhook` is absent until a backup with a working webhook has started. A webhook problem never changes `status`, so the container stays healthy.

@@ -55,6 +55,8 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `EVENT_WEBHOOK_EVENTS` | `message_edited,message_deleted` | backup |  | <span id="event_webhook_events"></span>Events to send: message_new, message_edited, message_deleted. message_new is off by default. |
 | `EVENT_WEBHOOK_HEADERS` | empty | backup | secret, `_FILE` | <span id="event_webhook_headers"></span>Extra request headers as a JSON object. They travel in cleartext unless EVENT_WEBHOOK_URL is https://. See [Settings](../configuration/event-webhook.md#settings). |
 | `EVENT_WEBHOOK_METHOD` | `POST` | backup |  | <span id="event_webhook_method"></span>HTTP method: POST or PUT. |
+| `EVENT_WEBHOOK_RETRY_HOURS` | `24` | backup |  | <span id="event_webhook_retry_hours"></span>Hours to keep sending an event that did not arrive. 0 gives up after the first attempts. |
+| `EVENT_WEBHOOK_RETRY_MAX_SECONDS` | `900` | backup |  | <span id="event_webhook_retry_max_seconds"></span>Longest wait in seconds between two of these retries. At least 30. |
 | `EVENT_WEBHOOK_URL` | empty | backup | secret, `_FILE` | <span id="event_webhook_url"></span>Address the events go to. |
 | `EXCLUDE_DELETE_EXISTING` | `false` | backup |  | <span id="exclude_delete_existing"></span>Delete what the archive holds for a chat whose exact id is in an exclude list that applies to it. |
 | `FILL_GAPS` | `false` | backup |  | <span id="fill_gaps"></span>Fill message id gaps after the startup backup and after each scheduled backup. |
@@ -67,6 +69,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `GROUPS_EXCLUDE_CHAT_IDS` | empty | backup | list, `_FILE` | <span id="groups_exclude_chat_ids"></span>Exclude list for groups and supergroups. |
 | `GROUPS_INCLUDE_CHAT_IDS` | empty | backup | list, `_FILE` | <span id="groups_include_chat_ids"></span>Allow-list for groups and supergroups. |
 | `GROUPS_INCLUDE_FOLDER_IDS` | empty | backup | list, `_FILE` | <span id="groups_include_folder_ids"></span>Folder-based allow-list for groups. |
+| `HEALTHCHECK_REQUIRE_AUTH` | `false` | backup |  | <span id="healthcheck_require_auth"></span>Fail check-health if any account has lost its Telegram login or the scheduler has no recent login report. Leave this off if failed checks restart the container. |
 | `HEALTHCHECK_URL` | `http://127.0.0.1:8000/api/health` | viewer |  | <span id="healthcheck_url"></span>URL the viewer health check requests. |
 | `HEARTBEAT_FILE` | `/tmp/telegram-archive.heartbeat` | backup |  | <span id="heartbeat_file"></span>File the schedule command rewrites every 30 seconds. The backup health check reads it. |
 | `HEARTBEAT_MAX_AGE_SECONDS` | `180` | backup |  | <span id="heartbeat_max_age_seconds"></span>Oldest heartbeat the backup health check accepts. |
@@ -78,6 +81,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `LISTEN_NEW_MESSAGES_MEDIA` | `true` | backup |  | <span id="listen_new_messages_media"></span>Download the media of new messages at once. |
 | `LISTEN_REACTIONS` | `true` | backup |  | <span id="listen_reactions"></span>Capture reaction counts as they change. |
 | `LOG_CHAT_TITLES` | `false` | backup |  | <span id="log_chat_titles"></span>Name chats in progress log lines. |
+| `LOG_FORMAT` | `text` | backup, viewer |  | <span id="log_format"></span>Set json for one JSON object per log line with time, level, logger and message. LOG_CHAT_TITLES still controls chat titles. |
 | `LOG_LEVEL` | `INFO` | backup |  | <span id="log_level"></span>Least severe level written: DEBUG, INFO, WARNING, ERROR or CRITICAL. An unknown value prints a warning and counts as INFO. The viewer always logs at INFO. |
 | `MASS_OPERATION_THRESHOLD` | `10` | backup |  | <span id="mass_operation_threshold"></span>Most deletions the listener applies to one chat in one window. Further ones are dropped. |
 | `MASS_OPERATION_WINDOW_SECONDS` | `30` | backup |  | <span id="mass_operation_window_seconds"></span>Length of the MASS_OPERATION_THRESHOLD window. |

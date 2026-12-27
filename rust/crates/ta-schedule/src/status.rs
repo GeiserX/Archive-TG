@@ -186,6 +186,32 @@ pub fn heartbeat_file_fresh(
     heartbeat_fresh(modified, now, max_age)
 }
 
+/// The scheduler publishes no identifiers or Telegram data here.
+pub fn auth_path(heartbeat: &str) -> std::path::PathBuf {
+    format!("{heartbeat}.auth").into()
+}
+
+pub fn auth_file_healthy(heartbeat: &str, now: DateTime<Utc>, max_age: Duration) -> bool {
+    let path = auth_path(heartbeat);
+    heartbeat_file_fresh(&path, now, max_age)
+        && std::fs::read(path).is_ok_and(|state| state == b"ok")
+}
+
+#[test]
+fn auth_report_must_be_fresh_and_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let beat = dir.path().join("beat");
+    let beat = beat.to_str().unwrap();
+    let path = auth_path(beat);
+    let age = Duration::seconds(180);
+    assert!(!auth_file_healthy(beat, Utc::now(), age));
+    for state in ["", "lost", "ok-extra", "ok"] {
+        std::fs::write(&path, state).unwrap();
+        assert_eq!(auth_file_healthy(beat, Utc::now(), age), state == "ok");
+    }
+    assert!(!auth_file_healthy(beat, Utc::now() + age, age));
+}
+
 pub fn health_problems(
     status: &Status,
     schedule: &str,

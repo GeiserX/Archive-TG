@@ -2089,22 +2089,20 @@ mod parity_1029 {
             },
         };
         let peer = PeerId::channel(GROUP_BARE).unwrap().to_ambient_ref();
-        let mut skipped = 0;
+        let mut summary = Summary::default();
         let _ = scan
             .fill_range(
                 peer,
                 GROUP,
                 1,
                 60,
-                &mut skipped,
-                &mut 0,
-                &mut false,
+                &mut summary,
                 &mut None,
                 &mut Previews::history(),
             )
             .await
             .unwrap();
-        assert_eq!(skipped, 0);
+        assert_eq!(summary.skipped_messages, 0);
 
         let (text, edit_date): (String, String) = sqlx::query_as(
             "SELECT text,CAST(edit_date AS TEXT) FROM messages WHERE account_id=1 AND chat_id=$1 AND id=5",
@@ -2456,16 +2454,14 @@ mod parity_1029 {
             },
         };
         let peer = PeerId::channel(GROUP_BARE).unwrap().to_ambient_ref();
-        let mut skipped = 0;
+        let mut summary = Summary::default();
         let _ = scan
             .fill_range(
                 peer,
                 GROUP,
                 1,
                 10,
-                &mut skipped,
-                &mut 0,
-                &mut false,
+                &mut summary,
                 &mut None,
                 &mut Previews::history(),
             )
@@ -3407,4 +3403,93 @@ async fn postgres_recovered_texts_name_only_whom_the_page_names() {
         db
     })
     .await;
+}
+
+#[tokio::test]
+async fn mid_gap_sign_out_refreshes_stats_after_a_committed_batch() {
+    let f = Fixture::new(&[1, 8]).await;
+    // Fixture batch_size is 2, so page 1 commits [2, 3] before page 2 signs out mid-gap.
+    let scan = f.scan([
+        (1, 8, page(&[2, 3, 4], Some(4))),
+        (4, 8, Err(Error::Unauthorized.into())),
+    ]);
+    assert!(matches!(scan.run(None).await, Err(Error::Unauthorized)));
+    assert_eq!(f.ids(1).await, [1, 2, 3, 8]);
+    let cache: String = sqlx::query_scalar("SELECT value FROM metadata WHERE key='cached_stats'")
+        .fetch_one(f.pool())
+        .await
+        .expect("cached totals were not refreshed after a mid-gap batch commit");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&cache).unwrap()["messages"],
+        4
+    );
+}
+
+#[tokio::test]
+async fn incomplete_rich_and_deferred_map_are_counted_and_reported() {
+    let f = Fixture::new(&[1, 6]).await;
+    let mut partial = message(2);
+    partial.message.clear();
+    partial.rich_message = Some(e::RichMessage::Message(t::RichMessage {
+        rtl: false,
+        part: true,
+        photos: vec![],
+        documents: vec![],
+        blocks: vec![
+            t::PageBlockParagraph {
+                text: t::TextPlain {
+                    text: "partial rich text".into(),
+                }
+                .into(),
+            }
+            .into(),
+        ],
+    }));
+
+    let mut loc = message(3);
+    loc.message.clear();
+    loc.media = Some(e::MessageMedia::Geo(t::MessageMediaGeo {
+        geo: e::GeoPoint::Point(t::GeoPoint {
+            long: -3.7038,
+            lat: 40.4168,
+            access_hash: 12345,
+            accuracy_radius: None,
+        }),
+    }));
+
+    let custom_page = Ok(Page {
+        received: Utc::now().naive_utc(),
+        messages: vec![partial.into(), loc.into()],
+        names: [(CHAT, "Fixture".to_string())].into(),
+        profiles: Default::default(),
+        next: None,
+    });
+
+    let log = ta_say::capture();
+    let report = f.scan([(1, 6, custom_page)]).run(None).await.unwrap();
+    let lines = log.take();
+
+    assert_eq!(report.incomplete_rich, 1);
+    assert_eq!(report.deferred_maps, 1);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("1 long rich message(s) stored incomplete")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l
+            .contains("1 map picture(s) deferred (run backfill-details --apply to fetch them)")),
+        "{lines:?}"
+    );
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    report.print(&mut out, &mut err).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("Incomplete rich messages: 1"), "{out}");
+    assert!(
+        out.contains("Deferred map pictures: 1 (run backfill-details --apply to fetch them)"),
+        "{out}"
+    );
 }

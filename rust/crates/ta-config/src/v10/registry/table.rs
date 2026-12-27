@@ -256,6 +256,18 @@ pub(super) static SETTINGS: &[Setting] = &[
     )
     .backup(),
     row(
+        "EVENT_WEBHOOK_RETRY_HOURS",
+        Some("24"),
+        "Hours to keep sending an event that did not arrive. 0 gives up after the first attempts.",
+    )
+    .backup(),
+    row(
+        "EVENT_WEBHOOK_RETRY_MAX_SECONDS",
+        Some("900"),
+        "Longest wait in seconds between two of these retries. At least 30.",
+    )
+    .backup(),
+    row(
         "EVENT_WEBHOOK_URL",
         Some(""),
         "Address the events go to.",
@@ -337,6 +349,12 @@ pub(super) static SETTINGS: &[Setting] = &[
     .backup(),
     row("HASH_ALGORITHM", None, "Never implemented.").unused(),
     row(
+        "HEALTHCHECK_REQUIRE_AUTH",
+        Some("false"),
+        "Fail check-health if any account has lost its Telegram login or the scheduler has no recent login report. Leave this off if failed checks restart the container.",
+    )
+    .backup(),
+    row(
         "HEALTHCHECK_URL",
         Some("http://127.0.0.1:8000/api/health"),
         "URL the viewer health check requests.",
@@ -409,6 +427,11 @@ pub(super) static SETTINGS: &[Setting] = &[
         "Name chats in progress log lines.",
     )
     .backup(),
+    row(
+        "LOG_FORMAT",
+        Some("text"),
+        "Set json for one JSON object per log line with time, level, logger and message. LOG_CHAT_TITLES still controls chat titles.",
+    ),
     row(
         "LOG_LEVEL",
         Some("INFO"),

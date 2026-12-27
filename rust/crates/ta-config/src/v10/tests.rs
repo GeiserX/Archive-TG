@@ -649,16 +649,31 @@ fn only_a_valid_webhook_asks_for_the_listener() {
     );
 }
 
-/// Previews of 10.0 listed LOG_FORMAT, and nothing read it.
 #[test]
-fn a_leftover_log_format_is_silent() {
-    assert!(super::registry::lookup("LOG_FORMAT").is_none());
+fn both_roles_accept_json_logs_and_default_to_text() {
+    assert_eq!(
+        registry::lookup("LOG_FORMAT").unwrap().default,
+        Some("text")
+    );
     for role in [Role::Backup, Role::Viewer] {
-        let said = |values: &[(&str, &str)]| {
-            let report = read(role, values).report;
-            (report.errors, report.warnings)
-        };
-        assert_eq!(said(&[("LOG_FORMAT", "json")]), said(&[]));
+        for format in ["text", "json"] {
+            let loaded = read(role, &[("LOG_FORMAT", format)]);
+            assert!(loaded.config().is_some());
+            assert_eq!(loaded.get("LOG_FORMAT").map(String::as_str), Some(format));
+        }
+        // Compose passes on an empty value, and that must not stop a container.
+        for blank in ["LOG_FORMAT", "HEARTBEAT_MAX_AGE_SECONDS"] {
+            assert!(read(role, &[(blank, "")]).config().is_some(), "{blank}");
+        }
+        let invalid = read(role, &[("LOG_FORMAT", "unknown")]);
+        assert!(invalid.config().is_none());
+        assert!(
+            invalid
+                .report
+                .errors
+                .iter()
+                .any(|e| e.contains("LOG_FORMAT"))
+        );
     }
 }
 
@@ -1564,10 +1579,15 @@ fn a_compose_name_counts_only_in_the_process_environment() {
     assert!(!loaded.report.values.contains_key("TELEGRAM_API_HASH"));
     assert!(loaded.report.notices.is_empty());
     assert!(loaded.report.rollback.is_empty());
+    assert_eq!(
+        loaded.report.warnings,
+        ["COMPOSE_TELEGRAM_API_HASH in a settings file is ignored. Use TELEGRAM_API_HASH."]
+    );
     // Control: the same name in the process environment counts.
     let process = [("COMPOSE_TELEGRAM_API_HASH".into(), "own-canary".into())];
     let loaded = Loaded::read(Role::Backup, process.into(), Some(&path), true);
     assert_eq!(loaded.report.values["TELEGRAM_API_HASH"], "own-canary");
+    assert!(loaded.report.warnings.is_empty());
     assert_eq!(loaded.report.notices.len(), 1);
 }
 
@@ -1604,4 +1624,78 @@ fn an_empty_viewer_port_is_not_set_and_blanks_do_not_count() {
         let loaded = read(role, &[("VIEWER_PORT", "x")]);
         assert_eq!(loaded.report.errors.len(), 1);
     }
+}
+
+#[test]
+fn runtime_readers_get_the_same_numbers_as_the_typed_config() {
+    let viewer = [
+        (
+            "DISPLAY_CHAT_IDS",
+            "-1_000, +2_000, -1_000",
+            "-1000,2000,-1000",
+        ),
+        ("AUTH_SESSION_DAYS", "1_2", "12"),
+        ("MAX_WS_CONNECTIONS", " 1_000 ", "1000"),
+        ("MAX_WS_SUBSCRIPTIONS_PER_CONNECTION", "2_000", "2000"),
+        ("STATS_CALCULATION_HOUR", "1_0", "10"),
+        ("MEDIA_MAX_DOWNLOAD_ATTEMPTS", "1_2", "12"),
+        ("VIEWER_PORT", "8_088", "8088"),
+        ("POSTGRES_PORT", "5_432", "5432"),
+        ("DATABASE_TIMEOUT", "1_0.0_5", "10.05"),
+    ];
+    let backup = [
+        ("MAX_FLOOD_RETRIES", "1_0", "10"),
+        ("MAX_FLOOD_WAIT_SECONDS", "1_000", "1000"),
+        ("FLOOD_WAIT_LOG_THRESHOLD", "2_0", "20"),
+        ("MEDIA_REFRESH_MAX_ATTEMPTS", "1_2", "12"),
+        ("MEDIA_REFRESH_TIMEOUT_SECONDS", "1_20", "120"),
+        ("BACKOFF_MIN_SECONDS", "1_2.3_4", "12.34"),
+        ("BACKOFF_MAX_SECONDS", "3_0e1", "30e1"),
+        ("HEARTBEAT_MAX_AGE_SECONDS", "1_80", "180"),
+    ];
+    for (role, cases) in [
+        (Role::Viewer, viewer.as_slice()),
+        (Role::Backup, backup.as_slice()),
+    ] {
+        let items: Vec<_> = cases.iter().map(|&(k, v, _)| (k, v)).collect();
+        let loaded = read(role, &items);
+        let cfg = loaded
+            .config()
+            .unwrap_or_else(|| panic!("{:?}", loaded.report.errors));
+        if role == Role::Viewer {
+            assert_eq!(cfg.viewer.stats_calculation_hour, 10);
+            assert_eq!(cfg.viewer.display_chat_ids, [-1000, 2000].into());
+            assert_eq!(cfg.database_timeout, 10.05);
+        }
+        for &(key, _, expected) in cases {
+            assert_eq!(loaded.get(key).map(String::as_str), Some(expected), "{key}");
+            let invalid = read(role, &[(key, "1__0"), ("DB_TYPE", "postgresql")]);
+            assert!(
+                invalid.report.errors.iter().any(|e| e.contains(key)),
+                "{key}"
+            );
+            assert!(invalid.config().is_none());
+        }
+    }
+    assert_eq!(
+        crate::parse_backoff_seconds("1_0"),
+        Some(std::time::Duration::from_secs(10))
+    );
+    assert_eq!(crate::parse_backoff_seconds("1__0"), None);
+}
+
+#[test]
+fn the_probe_reads_the_auth_switch_without_opening_credential_files() {
+    let vars = [
+        ("HEALTHCHECK_REQUIRE_AUTH".into(), "yes".into()),
+        ("TELEGRAM_API_HASH_FILE".into(), "/missing".into()),
+    ];
+    let probe = Loaded::heartbeat_from(vars.into(), None, true).unwrap();
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe["HEALTHCHECK_REQUIRE_AUTH"], "yes");
+    assert!(
+        read(Role::Backup, &[("HEALTHCHECK_REQUIRE_AUTH", "typo")])
+            .config()
+            .is_none()
+    );
 }

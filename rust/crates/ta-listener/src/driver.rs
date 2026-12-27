@@ -228,25 +228,11 @@ impl<'a> Listener<'a> {
                         || crate::Receipt::new(Utc::now().naive_utc()),
                         |(_, receipt)| receipt,
                     );
-                    // First, so that the event of a message comes before that of
-                    // its edit. Again after it, for a backup that came between.
-                    let mut retry = Retry::new(S::PAUSES);
-                    while let Err(e) = self.announce_stored(batch).await {
-                        if retry.stopped(e, &self.db, &mut shutdown).await? {
-                            return Ok(());
-                        }
-                    }
                     let mut retry = Retry::new(S::PAUSES);
                     while let Err(e) = self
                         .apply_envelope(client, batch, receipt, timed.then_some(&mut window), None)
                         .await
                     {
-                        if retry.stopped(e, &self.db, &mut shutdown).await? {
-                            return Ok(());
-                        }
-                    }
-                    let mut retry = Retry::new(S::PAUSES);
-                    while let Err(e) = self.announce_stored(batch).await {
                         if retry.stopped(e, &self.db, &mut shutdown).await? {
                             return Ok(());
                         }

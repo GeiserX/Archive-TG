@@ -9,7 +9,10 @@ use chrono::Utc;
 use futures_util::FutureExt;
 use std::{
     num::NonZeroUsize,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use ta_command::{Context, Environment, Failure, HandlerResult};
 use ta_config::Config;
@@ -82,6 +85,7 @@ async fn resume_until(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unresumed {
     Held,
+    SignedOut,
     Failed,
 }
 
@@ -145,11 +149,11 @@ async fn try_resume(
                     "Account {index}: {}{account_only} {AUTH_COMMAND}",
                     ta_backup::SIGN_IN
                 );
-                Unresumed::Failed
+                Unresumed::SignedOut
             }
             ta_telegram::Error::Unauthorized | ta_telegram::Error::CodeExpired => {
                 ta_say::say!(Error, "connection", "{}", signed_out(index));
-                Unresumed::Failed
+                Unresumed::SignedOut
             }
             e => {
                 let store = ta_telegram::telethon::store_dir(&account.session_path);
@@ -381,7 +385,7 @@ async fn sweep_held<S: Sweeps>(
                     return Err(Failure::Reported);
                 }
                 // As 9.14.2's run_backup: this account fails, the others run.
-                Err(Unresumed::Failed) => {
+                Err(Unresumed::Failed | Unresumed::SignedOut) => {
                     let _ = ta_say::say_to!(
                         err,
                         Error,
@@ -580,7 +584,7 @@ pub async fn schedule(ctx: Context<'_>) -> HandlerResult {
             path: heartbeat(ctx.env),
             env: ctx.env,
             drain: AsyncMutex::new(None),
-            slots: cfg.accounts.iter().map(|_| Slot::default()).collect(),
+            slots: slots(heartbeat(ctx.env), cfg.accounts.len()),
             starting: cfg.accounts.iter().map(|_| Default::default()).collect(),
             retiring: cfg.accounts.iter().map(|_| Default::default()).collect(),
         };
@@ -649,11 +653,18 @@ impl Jobs<'_> {
     /// waiting is shut down there.
     async fn start(&self, i: usize) -> JobResult<Client> {
         let cfg = self.cfg.clone();
+        let signed_out = self.slot(i).signed_out.clone();
         let resume = move |stopped: oneshot::Receiver<()>| async move {
-            resume_until(&cfg, i, async {
+            let result = try_resume(&cfg, i, async {
                 let _ = stopped.await;
             })
-            .await
+            .await;
+            match &result {
+                Ok(_) => signed_out.store(false, Ordering::Relaxed),
+                Err(Unresumed::SignedOut) => signed_out.store(true, Ordering::Relaxed),
+                Err(_) => {}
+            }
+            result.map_err(|_| JobError)
         };
         handoff::start(&self.starting[i - 1], resume, shut_down).await
     }
@@ -700,12 +711,42 @@ impl Jobs<'_> {
             .await
             .map_err(|e| {
                 if matches!(e, ta_backup::Error::Unauthorized) {
+                    self.slot(account.index)
+                        .signed_out
+                        .store(true, Ordering::Relaxed);
                     ta_say::say!(Error, "connection", "{}", signed_out(account.index));
                 }
                 e.to_string()
             })?;
         Ok((summary.errors as u64, summary.total_recovered as u64))
     }
+}
+
+/// The accounts at a start. The last report can say that a login was lost, but
+/// not which one. A restart brings none back, so each account counts as lost
+/// until its login works.
+fn slots<C>(path: &str, count: usize) -> Vec<slot::Slot<C>> {
+    let report = std::fs::read(ta_schedule::status::auth_path(path));
+    let lost = report.is_ok_and(|state| state == b"lost");
+    let slot = |_| {
+        let slot = slot::Slot::default();
+        slot.signed_out.store(lost, Ordering::Relaxed);
+        slot
+    };
+    (0..count).map(slot).collect()
+}
+
+/// Publish only the aggregate result. A probe never sees a partial write.
+fn publish_auth<C>(path: &str, slots: &[slot::Slot<C>]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = ta_schedule::status::auth_path(path);
+    let mut file = tempfile::NamedTempFile::new_in(
+        path.parent().unwrap_or_else(|| std::path::Path::new(".")),
+    )?;
+    let lost = slots.iter().any(|s| s.signed_out.load(Ordering::Relaxed));
+    file.write_all(if lost { b"lost" } else { b"ok" })?;
+    file.persist(path)?;
+    Ok(())
 }
 
 #[async_trait]
@@ -727,7 +768,15 @@ impl BackupJobs for Jobs<'_> {
     }
 
     async fn heartbeat(&self, seconds: i64) -> JobResult {
-        runtime::write_heartbeat(self.path, seconds)
+        runtime::write_heartbeat(self.path, seconds)?;
+        // Only the opt-in check reads the report, and a HEARTBEAT_FILE such as
+        // /dev/null or a single mounted file has no room beside it.
+        let key = "HEALTHCHECK_REQUIRE_AUTH";
+        let needed = ta_config::environment::var(key).unwrap_or_default();
+        match publish_auth(self.path, &self.slots) {
+            Err(_) if ta_config::boolean(key, &needed, false).unwrap_or(true) => Err(JobError),
+            _ => Ok(()),
+        }
     }
 
     fn connection(&self, i: usize) -> Connection {
@@ -800,11 +849,13 @@ impl BackupJobs for Jobs<'_> {
                 return Err(self.backup_failed(i, e));
             }
             Err(ta_capture::CaptureError::Unauthorized) => {
+                slot.signed_out.store(true, Ordering::Relaxed);
                 ta_say::say!(Error, "connection", "{}", signed_out(i));
                 return Err(self.backup_failed(i, "authorization required"));
             }
             Err(e) => return Err(self.backup_failed(i, e)),
         };
+        slot.signed_out.store(false, Ordering::Relaxed);
         drop(client);
         let same = i64::from(report.account_id) == account.id;
         if same
@@ -1010,6 +1061,14 @@ async fn twice<R: Repeat>(mut tries: R) -> Result<R::Report, ta_capture::Capture
 /// A flood from the probe holds the slot until the wait ends.
 fn probed<C, T>(slot: &slot::Slot<C>, probe: Result<T, ta_telegram::Error>) -> bool {
     match probe {
+        Err(ta_telegram::Error::Unauthorized) => {
+            slot.signed_out.store(true, Ordering::Relaxed);
+            false
+        }
+        Ok(_) => {
+            slot.signed_out.store(false, Ordering::Relaxed);
+            false
+        }
         Err(ta_telegram::Error::Stopped) => true,
         Err(ta_telegram::Error::Flood { seconds, .. }) => {
             slot.defer(seconds);
@@ -1389,6 +1448,51 @@ mod sweep_tests;
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    #[test]
+    fn only_the_opt_in_probe_fails_on_a_lost_login_until_that_account_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("beat");
+        let path = path.to_str().unwrap();
+        let slots = super::slots::<()>(path, 2);
+        let check = |setting: Option<&str>| {
+            let mut vars = vec![
+                ("HEARTBEAT_FILE", path),
+                ("HEARTBEAT_MAX_AGE_SECONDS", "1_80"),
+            ];
+            if let Some(value) = setting {
+                vars.push(("HEALTHCHECK_REQUIRE_AUTH", value));
+            }
+            crate::check_health(&Environment::from_map(vars), &[])
+        };
+        runtime::write_heartbeat(path, Utc::now().timestamp()).unwrap();
+        assert_eq!(check(None), 0);
+        assert_eq!(check(Some("true")), 1);
+        publish_auth(path, &slots).unwrap();
+        assert_eq!(check(Some("true")), 0);
+        assert_eq!(check(Some("bad")), 1);
+        assert!(!probed(&slots[1], Err::<(), _>(Error::Unauthorized)));
+        assert!(!probed(&slots[0], Ok(())));
+        assert!(probed(&slots[1], Err::<(), _>(Error::Stopped)));
+        publish_auth(path, &slots).unwrap();
+        assert_eq!(check(None), 0);
+        assert_eq!(check(Some("false")), 0);
+        assert_eq!(check(Some("true")), 1);
+        // A restart without a network tells nothing about a login.
+        let slots = super::slots::<()>(path, 2);
+        assert!(!probed(
+            &slots[0],
+            Err::<(), _>(std::io::Error::other("offline").into())
+        ));
+        assert!(!probed(&slots[0], Ok(())));
+        publish_auth(path, &slots).unwrap();
+        assert_eq!(check(Some("true")), 1);
+        assert!(!probed(&slots[1], Ok(())));
+        publish_auth(path, &slots).unwrap();
+        assert_eq!(check(Some("yes")), 0);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(check(Some("true")), 1);
+    }
 
     #[test]
     fn an_empty_indexed_phone_is_not_the_setting_of_the_login() {

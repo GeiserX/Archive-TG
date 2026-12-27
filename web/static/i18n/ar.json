@@ -492,7 +492,6 @@
   "The last backup did not finish": "لم يكتمل آخر نسخ احتياطي",
   "The server dropped the job before it finished": "أسقط الخادم المهمة قبل انتهائها",
   "The size limit is a whole number of MB from 1 to 3900.": "حد الحجم عدد صحيح بالميجابايت من 1 إلى 3900.",
-  "The token may appear in server access logs when the link is opened.": "قد يظهر الرمز في سجلات الوصول على الخادم عند فتح الرابط.",
   "The transcription server no longer knows this job": "لم يعد خادم النسخ النصي يعرف هذه المهمة",
   "Theme": "المظهر",
   "These results": "هذه النتائج",

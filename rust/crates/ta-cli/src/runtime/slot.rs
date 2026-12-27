@@ -25,6 +25,8 @@ use tokio::{
 pub(super) enum Failure {
     /// Telegram asked for this many seconds before the next request.
     Flood(u32),
+    /// Telegram refused the login. The cause is fit for the log too.
+    SignedOut(String),
     /// The cause in fixed words, fit for the log.
     Other(String),
 }
@@ -33,7 +35,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Flood(seconds) => write!(f, "rate limited for {seconds} seconds"),
-            Self::Other(reason) => f.write_str(reason),
+            Self::SignedOut(reason) | Self::Other(reason) => f.write_str(reason),
         }
     }
 }
@@ -44,6 +46,8 @@ pub(super) type Outcome = Result<(), Failure>;
 /// synchronous, so the watchdog never waits on a sweep to see a dead listener.
 pub(super) struct Slot<C> {
     pub(super) client: AsyncMutex<Option<Arc<C>>>,
+    /// Only a confirmed login failure sets this. A network error leaves it alone.
+    pub(super) signed_out: Arc<AtomicBool>,
     state: Mutex<State>,
 }
 
@@ -51,6 +55,7 @@ impl<C> Default for Slot<C> {
     fn default() -> Self {
         Self {
             client: AsyncMutex::new(None),
+            signed_out: Arc::default(),
             state: Mutex::new(State::default()),
         }
     }
@@ -180,7 +185,13 @@ impl<C> Slot<C> {
         if state.worker.is_some() {
             return Err(JobError);
         }
-        let task = tokio::spawn(task);
+        let signed_out = self.signed_out.clone();
+        // At once: the next restart can be minutes away.
+        let task = tokio::spawn(task.inspect(move |outcome| {
+            if matches!(outcome, Err(Failure::SignedOut(_))) {
+                signed_out.store(true, Ordering::Relaxed);
+            }
+        }));
         let handle = task.abort_handle();
         let done = task
             .map(|joined| joined.unwrap_or_else(|_| Err(Failure::Other("the task stopped".into()))))
@@ -372,6 +383,34 @@ mod tests {
         assert!(until >= Instant::now() + Duration::from_secs(299));
         slot.defer(10);
         assert_eq!(slot.retry_at(), Some(until), "a shorter wait never wins");
+    }
+
+    /// The health check reads the flag before anyone closes the listener.
+    #[tokio::test]
+    async fn only_a_refused_login_that_ends_the_listener_signs_the_account_out() {
+        for (failure, lost) in [
+            (Failure::SignedOut("not signed in".into()), true),
+            (Failure::Other("I/O error".into()), false),
+            (Failure::Flood(3), false),
+        ] {
+            let slot = connected().await;
+            let ended = Err(failure);
+            worker(&slot, true, |_| async { ended }.boxed())
+                .await
+                .send(())
+                .unwrap();
+            settle(&slot).await;
+            assert_eq!(slot.signed_out.load(Ordering::Relaxed), lost);
+            assert_eq!(slot.close().await, Err(JobError));
+            // Any other end leaves a known loss alone.
+            slot.signed_out.store(true, Ordering::Relaxed);
+            worker(&slot, true, |_| async { Ok(()) }.boxed())
+                .await
+                .send(())
+                .unwrap();
+            settle(&slot).await;
+            assert!(slot.signed_out.load(Ordering::Relaxed));
+        }
     }
 
     #[tokio::test]

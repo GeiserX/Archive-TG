@@ -570,6 +570,13 @@ impl<'a> Listener<'a> {
         }
         let stored = stored.as_ref();
         let mut unnamed = stored.map_or_else(Vec::new, |s| self.unnamed(msg, peers, &row, s));
+        // After a gap, an edit comes before its own new message in one envelope.
+        let new = |(update, _): &(tl::Update, _)| {
+            matches!(classify(update), Event::New(tl::Message::Message(m))
+                if (marked(&m.peer_id), i64::from(m.id)) == (chat, id))
+        };
+        let arrives = !edit || batch.is_some_and(|batch| batch.0.iter().any(new));
+        let (mut failure, mut unannounced) = (None, false);
         // The insert has committed. Media and snapshots can fail and
         // replay this same envelope without inserting a second row.
         if !service && matches!(outcome, store::Outcome::Inserted) {
@@ -580,15 +587,8 @@ impl<'a> Listener<'a> {
                 self.stats.new_messages_saved += 1;
             }
             self.log_save(msg, file.as_ref(), edit);
-            // Before the media, which can take minutes or fail. After a gap, an
-            // edit comes before its own new message in one envelope.
-            let new = |(update, _): &(tl::Update, _)| {
-                matches!(classify(update), Event::New(tl::Message::Message(m))
-                    if (marked(&m.peer_id), i64::from(m.id)) == (chat, id))
-            };
-            if self.wants(Hook::MessageNew, chat)
-                && (!edit || batch.is_some_and(|batch| batch.0.iter().any(new)))
-            {
+            // Before the media, which can take minutes or fail.
+            if self.wants(Hook::MessageNew, chat) && arrives {
                 // The name is asked for now, not with the viewer's after the media.
                 let waits = stored.map_or_else(Vec::new, |s| self.unnamed(msg, peers, &row, s));
                 let field = |name| row[name].as_str().map(str::to_owned);
@@ -600,6 +600,7 @@ impl<'a> Listener<'a> {
                     outgoing: row["is_outgoing"] == 1,
                     date: Some(msg.date().format("%FT%T+00:00").to_string()),
                     unnamed: !waits.is_empty(),
+                    unannounced: false,
                     cut: cut.as_ref().map(|cut| cut.request((chat, id))),
                 };
                 let held = self
@@ -610,6 +611,19 @@ impl<'a> Listener<'a> {
                     self.names.push(row);
                 }
             }
+        } else if !service && arrives {
+            match self.announce_stored(msg, &row, kind).await {
+                // The edit is committed. A new try finds its text unchanged and
+                // would deliver nothing. So its event waits here for that try.
+                Err(e) if edit => {
+                    unannounced = true;
+                    failure = Some(e);
+                }
+                announced => {
+                    announced?;
+                    self.outlet().announced((chat, id));
+                }
+            }
         }
         let mut shown = storage
             .clone()
@@ -617,7 +631,6 @@ impl<'a> Listener<'a> {
         if let Some(storage) = &shown {
             own.unwrap_or(&mut self.replacing).insert(storage.clone());
         }
-        let mut failure = None;
         if let (Some(file), Some(storage)) = (file, storage)
             && file.wanted(&self.config, chat)
             // The row waits for the retry of a backup.
@@ -725,6 +738,7 @@ impl<'a> Listener<'a> {
                 preserved,
                 mut prior,
             } => {
+                prior.unannounced = unannounced;
                 prior.cut = cut.as_ref().map(|cut| cut.request((chat, id)));
                 let kind = kind.or_else(|| msg.metadata_kind());
                 self.edited(msg, &mut row, kind, preserved, Some(prior))

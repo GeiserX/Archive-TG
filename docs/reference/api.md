@@ -144,7 +144,7 @@ Logins with `no_download` set get 403 `Downloads disabled for this account` on m
 | `GET /api/status` | Master | Backup, listener, media and database health in one call |
 | `POST /api/stats/refresh` | Master | Recalculate the stats now and return them |
 
-`GET /api/health` answers `{"status": "ok", "database": "connected"}`. When the database probe fails it answers HTTP 503 with `{"status": "degraded", "database": "unreachable"}`. The viewer container's health check calls this route.
+`GET /api/health` answers `{"status": "ok", "database": "connected"}`. When the database probe fails it answers HTTP 503 with `{"status": "degraded", "database": "unreachable"}`. With the [event webhook](../configuration/event-webhook.md#monitoring-deliveries) on, the first answer also has `event_webhook` with its `pending`, `failed` and `dropped` counts. The viewer container's health check calls this route.
 
 `GET /api/stats` answers the stored daily figures and some runtime settings and flags:
 
@@ -721,7 +721,7 @@ Only `POST /api/admin/sessions/end-all` ends a session of the master login. Chan
 |-----------------|-----------|----------|
 | `GET /api/admin/audit` | `limit` default 100, up to 500. `offset`. `username`. `action`. | `{logs, limit, offset}` |
 | `GET /api/admin/settings` | None | `{settings}` |
-| `PUT /api/admin/settings/{key}` | Body `{"value": ...}` | `{key, value}`. The value is stored as a string. |
+| `PUT /api/admin/settings/{key}` | Body `{"value": ...}` | `{key, value}`. The value is stored as a string. A key that starts with `event_webhook.` returns `400`. |
 
 ## Internal endpoints
 

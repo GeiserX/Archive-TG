@@ -1,4 +1,4 @@
-use crate::env::{Env, integer};
+use crate::env::{Env, integer, number};
 use crate::{Ids, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,21 @@ pub struct ViewerConfig {
 
 impl ViewerConfig {
     pub(crate) fn parse(env: &Env, warnings: &mut Vec<&'static str>) -> Result<Self> {
+        for key in [
+            "AUTH_SESSION_DAYS",
+            "MAX_WS_CONNECTIONS",
+            "MAX_WS_SUBSCRIPTIONS_PER_CONNECTION",
+        ] {
+            if let Some(raw) = env.get(key)
+                // As the viewer reads it later. An unsigned number takes no -0.
+                && !number(raw.trim()).is_some_and(|n| n.parse::<u32>().is_ok())
+            {
+                return Err(crate::ConfigError::invalid(
+                    key,
+                    "expected a nonnegative integer",
+                ));
+            }
+        }
         Ok(Self {
             display_chat_ids: env.ids("DISPLAY_CHAT_IDS")?,
             viewer_timezone: env

@@ -4,6 +4,8 @@ use ta_db::{optional_viewer_startup, viewer_startup};
 use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
 
 pub fn serve() -> ExitCode {
+    // LOG_FORMAT can come from .env. The start below reports a bad file.
+    let _ = ta_config::environment::load();
     ta_db::viewer_log::install();
     // CatchPanicLayer protects the response, but the default hook prints the payload first.
     std::panic::set_hook(Box::new(|_| ta_db::viewer_log::error("Viewer panicked")));

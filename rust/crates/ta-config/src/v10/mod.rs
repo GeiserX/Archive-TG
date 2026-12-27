@@ -60,6 +60,9 @@ fn compose_names(input: &mut Values, report: &mut Report) {
             .get(&second)
             .is_none_or(|s| s != "environment")
         {
+            report.warnings.push(format!(
+                "{second} in a settings file is ignored. Use {name}."
+            ));
             continue;
         }
         if !blank(input.get(&format!("{name}_FILE"))) {
@@ -473,7 +476,12 @@ impl Loaded {
         if let Some(error) = report.errors.into_iter().next() {
             return Err(error);
         }
-        input.retain(|k, _| matches!(k.as_str(), "HEARTBEAT_FILE" | "HEARTBEAT_MAX_AGE_SECONDS"));
+        input.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "HEARTBEAT_FILE" | "HEARTBEAT_MAX_AGE_SECONDS" | "HEALTHCHECK_REQUIRE_AUTH"
+            )
+        });
         Ok(input)
     }
 
