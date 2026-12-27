@@ -26,6 +26,19 @@ const requestAnimationFrame = (fn) => setTimeout(fn, 1)
 const GONE = new Set()
 const SERVICE = new Set()
 let ON_REQUEST = async () => {}
+// Block exactly the next matching request, letting competing requests finish.
+const holdRequest = (part) => {
+    let arrive, release
+    const started = new Promise(resolve => { arrive = resolve })
+    const response = new Promise(resolve => { release = resolve })
+    ON_REQUEST = url => {
+        if (!url.includes(part)) return
+        ON_REQUEST = async () => {}
+        arrive()
+        return response
+    }
+    return { started, release }
+}
 let FAIL = () => false
 let LOGOUT_URL = null
 const URLS = []
@@ -312,10 +325,11 @@ class TestTheReadingPosition(unittest.TestCase):
                 out = self._run(
                     f"""
                     await readTo100()
-                    ON_REQUEST = () => sleep(20)
+                    const request = holdRequest('/api/chats/a/messages?limit=50')
                     const opening = selectChat(A)
-                    await sleep(5)
+                    await request.started
                     {leave}
+                    request.release()
                     await opening
                     OUT.push(saved()['a#'])
                     """
@@ -329,12 +343,13 @@ class TestTheReadingPosition(unittest.TestCase):
                 out = self._run(
                     f"""
                     await readTo100()
-                    ON_REQUEST = (url) => sleep(url.includes('_id=') ? 40 : 0)
+                    const request = holdRequest('before_id=102')
                     const opening = {opening}
-                    await sleep(15)
+                    await request.started
                     OUT.push(messages.value.length)
                     saveCurrentChatPosition()
                     closeChat()
+                    request.release()
                     await opening
                     OUT.push(saved())
                     """
@@ -508,14 +523,12 @@ class TestTheReadingPosition(unittest.TestCase):
                 out = self._run(
                     f"""
                     await readTo100()
-                    let jump = null
-                    ON_REQUEST = async (url) => {{
-                        if (!jump && url.includes('before_id=102')) jump = jumpToReply({jump_target})
-                        await sleep(url.includes('before_id=102') ? 30 : 5)
-                    }}
-                    await selectChat(A)
-                    await jump
-                    await sleep(20)
+                    const request = holdRequest('before_id=102')
+                    const opening = selectChat(A)
+                    await request.started
+                    await jumpToReply({jump_target})
+                    request.release()
+                    await opening
                     OUT.push(jumpTarget.value.id, lowest() - {jump_target})
                     """
                 )
