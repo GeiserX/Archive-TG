@@ -1,0 +1,63 @@
+name: Rust Advisory Audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/Cargo.lock'
+      - '.github/workflows/rust-audit.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rust/Cargo.lock'
+      - '.github/workflows/rust-audit.yml'
+  schedule:
+    # Run weekly on Mondays at 05:00 UTC
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+# A newer push to a pull request or branch cancels the run it replaces. Each run
+# on main gets its own group, so it is never cancelled or dropped while queued.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Advisory check only: intentionally NOT a required status check on main so a
+  # newly published advisory does not block unrelated pull requests.
+  audit:
+    name: Cargo Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned cargo-audit binary
+        env:
+          CARGO_AUDIT_VERSION: "0.23.0"
+          CARGO_AUDIT_ARCHIVE: "cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz"
+          CARGO_AUDIT_SHA256: "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811"
+        run: |
+          set -euo pipefail
+          url="https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${CARGO_AUDIT_VERSION}/${CARGO_AUDIT_ARCHIVE}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$CARGO_AUDIT_ARCHIVE"
+          printf '%s  %s\n' "$CARGO_AUDIT_SHA256" "$RUNNER_TEMP/$CARGO_AUDIT_ARCHIVE" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cargo-audit-bin"
+          tar -xzf "$RUNNER_TEMP/$CARGO_AUDIT_ARCHIVE" -C "$RUNNER_TEMP/cargo-audit-bin" --strip-components=1
+          echo "$RUNNER_TEMP/cargo-audit-bin" >> "$GITHUB_PATH"
+
+      - name: Audit rust/Cargo.lock against RustSec
+        run: |
+          set -euo pipefail
+          # Ignore RUSTSEC-2023-0071 (Marvin Attack in rsa 0.9.10): pulled in
+          # transitively by openidconnect, fix requires rsa >= 0.10.0, and this
+          # repository performs no RSA private-key operations (no RsaPrivateKey
+          # anywhere in rust/).
+          cargo-audit audit --file rust/Cargo.lock --ignore RUSTSEC-2023-0071

@@ -26,6 +26,15 @@ on:
         required: false
         type: string
 
+# Pushes to main share one non-cancelling group so two quick merges cannot leave
+# :edge on the older commit. Tags and manual workflow_dispatch runs each get
+# their own group (github.run_id) so a merge to main never cancels or displaces
+# a release or a queued manual republish. (Other workflows here use github.run_id
+# on main because they never race on a floating tag.)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  cancel-in-progress: false
+
 env:
   DOCKER_IMAGE: drumsergio/telegram-archive-viewer
 
@@ -104,7 +113,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Same source rule as the resolve job: the dispatch tag input is
           # authoritative for the content, not just the image label.
@@ -188,13 +197,14 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [resolve, build]
     permissions:
       contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit that was tested and built, for its manifest checker.
           ref: ${{ needs.resolve.outputs.resolved_sha }}
@@ -279,6 +289,7 @@ jobs:
     needs: build-and-push
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     # Keep the versioned builds independent. Queue all release lines so

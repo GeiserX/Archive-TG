@@ -12,6 +12,7 @@ permissions:
 jobs:
   update-description:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       # One missing repository must not stop the other pages from updating.
       fail-fast: false

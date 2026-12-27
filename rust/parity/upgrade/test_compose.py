@@ -404,10 +404,19 @@ class IgnoreFilesTest(unittest.TestCase):
             self.assertTrue(ignored(rules, path), path)
         for path in self.EXAMPLES:
             self.assertFalse(ignored(rules, path), path)
+        self.assertTrue(ignored(rules, ".worktrees/ai-task/file.txt"))
 
     def test_build_contexts_never_receive_env_files(self):
         root = _read(".dockerignore")
         for path in self.SECRETS:
+            self.assertTrue(ignored(root, path), path)
+        for path in (
+            ".beads/issues.jsonl",
+            ".worktrees/ai-task/file.txt",
+            ".omc/state.json",
+            ".venv/bin/python",
+            ".venv-docs/bin/python",
+        ):
             self.assertTrue(ignored(root, path), path)
         for path in (
             "rust/Cargo.toml",

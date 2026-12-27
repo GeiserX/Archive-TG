@@ -57,6 +57,7 @@ env/
 
 # Local agent tooling state
 .omc/
+.worktrees/
 
 # IDE
 .vscode/

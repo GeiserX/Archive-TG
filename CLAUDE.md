@@ -106,7 +106,6 @@ A new or wider removal path needs a config flag that defaults to keeping data, a
 ### Security Tooling
 
 - Dependabot (dependency updates)
-- Renovate (dependency updates)
 
 ### Data Handling & Compliance
 
@@ -200,8 +199,8 @@ Only stable tags publish wheels to PyPI through the `pypi` environment. Publish 
 
 - Store marked chat IDs. Use `PeerId::bot_api_dialog_id` as in `ta-capture/src/mapping.rs` and `marked_peer_id` for JSON in `ta-messages/src/identity.rs`.
 - Convert times to UTC before dropping the zone. Use `ta_db::Stamp` for archive timestamps. See `ta-db/src/stamp.rs`. Apply the same conversions on insert and update.
-- `ta-db/src/schema.rs` accepts three-digit revisions from `001` through `HEAD`. Keep `HEAD` at `044` throughout 10.0.x. `scripts/prepare_viewer_rollback.py` requires that exact stamp. Never edit the stamp by hand.
-- **Every migration must be idempotent.** Update fresh SQL for both engines and `sql/columns.txt` in `ta-db`. Guard changes in `src/migrate.rs` by inspecting the schema. Cover both older archives and the separate `HEAD` path. Keep `V10_COLUMNS` in sync with `tests/parity.py`. See the [database checklist](docs/development.md#database-changes).
+- `ta-db/src/schema.rs` accepts three-digit revisions from `001` through `HEAD`. Keep `HEAD` at `044` throughout 10.0.x and 10.1.x. `scripts/prepare_viewer_rollback.py` requires that exact stamp. Never edit the stamp by hand.
+- **Every migration must be idempotent.** Update fresh SQL for both engines and `sql/columns.txt` in `ta-db`. Guard changes in `src/migrate.rs` by inspecting the schema. Cover both older archives and the separate `HEAD` path. Keep `V10_COLUMNS` in sync with `rust/crates/ta-db/tests/parity.py`. See the [database checklist](docs/development.md#database-changes).
 - Test new archives, upgrades, repeat runs and rollback on SQLite and PostgreSQL.
 
 ---

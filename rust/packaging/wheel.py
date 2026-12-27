@@ -389,11 +389,16 @@ def _verify_record(z, label, info):
     if not names or names[-1] != f"{info}/RECORD":
         raise PackagingError(f"{label}: RECORD must be the last entry")
     rows = list(csv.reader(io.StringIO(z.read(f"{info}/RECORD").decode())))
+    for row in rows:
+        if len(row) != 3:
+            raise PackagingError(f"{label}: RECORD row must have 3 fields, got {len(row)}")
     recorded = {row[0]: row for row in rows}
     if set(recorded) != set(names) or len(rows) != len(names):
         raise PackagingError(f"{label}: RECORD does not list exactly the files in the wheel")
     for name in names:
         if name == f"{info}/RECORD":
+            if recorded[name][1:] != ["", ""]:
+                raise PackagingError(f"{label}: RECORD must have an empty hash and size")
             continue
         content = z.read(name)
         if recorded[name][1:] != [_hash(content), str(len(content))]:

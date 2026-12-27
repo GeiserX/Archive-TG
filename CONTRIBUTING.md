@@ -100,7 +100,7 @@ before changing a write or removal path.
 - Scope queries by account. Store marked chat IDs and UTC timestamps.
   Apply the same conversions on insert and update.
 - Update the SQL and migration code in `rust/crates/ta-db/`.
-  Keep revision `044` for 10.0.x. Cover existing archives at `044` too.
+  Keep revision `044` for 10.0.x and 10.1.x. Cover existing archives at `044` too.
 - Test fresh databases, upgrades and a second migration on SQLite and PostgreSQL.
   Follow the [database checklist](docs/development.md#database-changes).
 

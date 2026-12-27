@@ -1,5 +1,7 @@
 # Archive-TG release checklist
 
+> **Historical record:** The v10.0 rename and cut-over completed with v10.0.0. Retained here for reference.
+
 ## Before release day
 
 - [ ] **Lead** requests ONE CodeRabbit review per PR on its final head.

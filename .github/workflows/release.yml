@@ -21,6 +21,7 @@ jobs:
     name: Publish the versioned upgrade notes
     needs: [native, wheels]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
