@@ -395,12 +395,44 @@ class SenderSource(enum.Enum):
     stored: the name kept on the message, then that account's private chat with
     the sender, and only the photos that account recorded.
 
+    ``ONLY_ACCOUNT`` is for a restricted reader of an archive with one account.
+    It reads what ``ARCHIVE`` reads, but the statement that reads the names
+    counts the accounts again: when a second one came in since the source was
+    decided, it finds no ``users`` row.
+
     Every read that shows a sender takes one as a required argument, and only
-    the exact ``ARCHIVE`` member reads ``users``.
+    the members in ``SHARED_SENDERS`` read ``users``.
     """
 
     ARCHIVE = "archive"
+    ONLY_ACCOUNT = "only_account"
     ACCOUNT = "account"
+
+
+SHARED_SENDERS = frozenset({SenderSource.ARCHIVE, SenderSource.ONLY_ACCOUNT})
+
+# Rises when this process may have added an account, through any adapter.
+_account_set_generation = 0
+
+
+def account_set_generation() -> int:
+    """A number that stays the same while this process adds no account.
+
+    Another process can add one too, so an account count kept under this number
+    is a hint, never the permission to read ``users``
+    (``DatabaseAdapter.get_user_if_only_account``).
+    """
+    return _account_set_generation
+
+
+def _account_set_changed() -> None:
+    global _account_set_generation
+    _account_set_generation += 1
+
+
+def _is_only_account() -> Any:
+    """SQL condition: the archive holds exactly one account, as the same statement sees it."""
+    return select(func.count(Account.id)).scalar_subquery() == 1
 
 
 async def archive_has_one_account(db: Any) -> bool:
@@ -417,14 +449,14 @@ async def sender_source_for(db: Any, accounts: Collection[int] | None, refs: Col
 
     ``accounts`` and ``refs`` are the parsed ``allowed_accounts`` and
     ``allowed_chat_refs`` (``parse_entitlement_column``), None for no
-    restriction. A reader without a restriction, and an archive with a single
-    account, read ``ARCHIVE``. Everything else reads ``ACCOUNT``, also when the
-    number of accounts cannot be read. ``DISPLAY_CHAT_IDS`` is not part of a
-    grant, so it has no say here.
+    restriction. A reader without a restriction reads ``ARCHIVE``, and any other
+    reader of an archive with a single account ``ONLY_ACCOUNT``. Everything else
+    reads ``ACCOUNT``, also when the number of accounts cannot be read.
+    ``DISPLAY_CHAT_IDS`` is not part of a grant, so it has no say here.
     """
     if accounts is None and refs is None:
         return SenderSource.ARCHIVE
-    return SenderSource.ARCHIVE if await archive_has_one_account(db) else SenderSource.ACCOUNT
+    return SenderSource.ONLY_ACCOUNT if await archive_has_one_account(db) else SenderSource.ACCOUNT
 
 
 # The private chat the message's own account holds with the sender. Its id is
@@ -441,6 +473,8 @@ def _sender_details(senders: SenderSource) -> tuple[Any, Any]:
     """
     if senders is SenderSource.ARCHIVE:
         return User, Message.sender_id == User.id
+    if senders is SenderSource.ONLY_ACCOUNT:
+        return User, and_(Message.sender_id == User.id, _is_only_account())
     return _SenderChat, and_(
         _SenderChat.account_id == Message.account_id,
         _SenderChat.id == Message.sender_id,
@@ -826,7 +860,7 @@ def _chat_preview(row: Any, chat_type: str | None, senders: SenderSource) -> dic
         elif chat_type != PRIVATE_CHAT_TYPE:
             first_name = row.first_name.strip() if isinstance(row.first_name, str) else ""
             stored_name = None
-            if senders is not SenderSource.ARCHIVE:
+            if senders not in SHARED_SENDERS:
                 # The name the account stored on the message comes first.
                 stored_name = resolve_sender_display_name(row.sender_name, None, None, None)
             sender = (
@@ -2256,7 +2290,11 @@ class DatabaseAdapter:
 
             account = Account(label=label, telegram_user_id=telegram_user_id)
             session.add(account)
-            await session.commit()
+            try:
+                await session.commit()
+            finally:
+                # Also after an error: the commit may have reached the database.
+                _account_set_changed()
             logger.debug(f"account {env_index} -> row {account.id} (new)")
             return account.id
 
@@ -9689,6 +9727,7 @@ class DatabaseAdapter:
                     Media.skip_reason.label("media_skip_reason"),
                     Media.downloaded.label("media_downloaded"),
                 )
+                .select_from(Message)
                 .outerjoin(sender, is_sender)
                 .outerjoin(
                     Media,
@@ -9885,6 +9924,7 @@ class DatabaseAdapter:
                     Media.skip_reason.label("media_skip_reason"),
                     Media.downloaded.label("media_downloaded"),
                 )
+                .select_from(Message)
                 .outerjoin(sender, is_sender)
                 .outerjoin(
                     Media,
@@ -10020,18 +10060,35 @@ class DatabaseAdapter:
         """Get a user by ID."""
         async with self.db_manager.async_session_factory() as session:
             result = await session.execute(select(User).where(User.id == user_id))
-            user = result.scalar_one_or_none()
-            if not user:
-                return None
-            return {
-                "id": user.id,
-                "username": user.username,
-                "first_name": user.first_name,
-                "last_name": user.last_name,
-                "phone": user.phone,
-                "is_bot": user.is_bot,
-                "account_deleted_at": user.account_deleted_at,
-            }
+            return self._user_to_dict(result.scalar_one_or_none())
+
+    async def get_user_if_only_account(self, user_id: int) -> tuple[bool, dict[str, Any] | None]:
+        """``(whether the archive holds one account, the user's row)``; the row only when it does.
+
+        One statement answers both. An account added a moment earlier, by any
+        process, therefore never gets its names read as those of the only account.
+        """
+        async with self.db_manager.async_session_factory() as session:
+            only = select(_is_only_account().label("only")).subquery()
+            result = await session.execute(
+                select(only.c.only, User).select_from(only.outerjoin(User, and_(User.id == user_id, only.c.only)))
+            )
+            is_only, user = result.one()
+            return bool(is_only), self._user_to_dict(user)
+
+    @staticmethod
+    def _user_to_dict(user: User | None) -> dict[str, Any] | None:
+        if not user:
+            return None
+        return {
+            "id": user.id,
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "phone": user.phone,
+            "is_bot": user.is_bot,
+            "account_deleted_at": user.account_deleted_at,
+        }
 
     async def get_messages_for_export(
         self,

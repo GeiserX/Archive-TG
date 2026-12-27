@@ -21,7 +21,7 @@ from py_vapid import Vapid
 from py_vapid.utils import b64urlencode
 from pywebpush import WebPushException, webpush
 
-from ..db.adapter import SenderSource, parse_entitlement_column, sender_source_for
+from ..db.adapter import SHARED_SENDERS, SenderSource, parse_entitlement_column, sender_source_for
 from ..message_utils import utcnow_naive
 
 logger = logging.getLogger(__name__)
@@ -358,15 +358,25 @@ class PushNotificationManager:
 
             # Outside the session: this can read the account count, and holding
             # one connection while waiting for a second could drain the pool.
-            return [
-                {
-                    "endpoint": sub.endpoint,
-                    "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
-                    "senders": await sender_source_for(self.db, accounts, refs),
-                }
-                for sub, accounts, refs in entitled
-                if not sub.username or sub.username in live
-            ]
+            # The answer is the same for every restricted subscriber, so it is
+            # asked once per message. It is asked after the names were read, so
+            # "one account" was still true when they were.
+            sources: dict[bool, SenderSource] = {}
+            wanted = []
+            for sub, accounts, refs in entitled:
+                if sub.username and sub.username not in live:
+                    continue
+                restricted = accounts is not None or refs is not None
+                if restricted not in sources:
+                    sources[restricted] = await sender_source_for(self.db, accounts, refs)
+                wanted.append(
+                    {
+                        "endpoint": sub.endpoint,
+                        "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
+                        "senders": sources[restricted],
+                    }
+                )
+            return wanted
 
         except Exception as e:
             logger.error(f"Failed to get push subscriptions: {e}")
@@ -493,7 +503,7 @@ class PushNotificationManager:
                 vapid_headers = self._vapid.sign({"sub": self.config.vapid_contact, "aud": audience})
 
                 senders = sub.get("senders")
-                text = body if senders is SenderSource.ARCHIVE else account_body
+                text = body if senders in SHARED_SENDERS else account_body
 
                 async with semaphore:
                     # webpush() blocks: run it off the event loop and bound it,

@@ -18,7 +18,7 @@ import secrets
 import shlex
 import time
 import traceback
-from collections.abc import AsyncGenerator, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -50,6 +50,7 @@ from ..db.adapter import (
     PER_ACCOUNT_CHAT_COUNTS_KEY,
     PER_ACCOUNT_CHAT_MEDIA_BYTES_KEY,
     PER_ACCOUNT_CHAT_MEDIA_COUNTS_KEY,
+    SHARED_SENDERS,
     ChatScope,
     SenderSource,
     parse_account_chat_stats_key,
@@ -410,6 +411,23 @@ async def _account_sender_name(sender_id: Any, account_id: int | None) -> str | 
     return resolve_sender_display_name(None, row.get("first_name"), row.get("last_name"), row.get("username"))
 
 
+async def _archive_sender_name(sender_id: Any) -> str | None:
+    """The sender's name from the ``users`` row every account writes, or None."""
+    row = await db.get_user_by_id(sender_id)
+    if not row:
+        return None
+    return resolve_sender_display_name(None, row.get("first_name"), row.get("last_name"), row.get("username"))
+
+
+async def _name_or_none(lookup: Awaitable[str | None]) -> str | None:
+    """A name for a notification. One that cannot be read must not cost anyone the notification."""
+    try:
+        return await lookup
+    except Exception as e:
+        logger.warning(f"Sender name not readable ({type(e).__name__}); the notification goes out without it")
+        return None
+
+
 async def handle_realtime_notification(payload: dict):
     """Handle real-time notifications and broadcast to WebSocket clients + push notifications."""
     notification_type = payload.get("type")
@@ -471,12 +489,11 @@ async def handle_realtime_notification(payload: dict):
             )
             account_sender_name = sender_name
             if sender_name is None and message.get("sender_id") and db:
-                sender = await db.get_user_by_id(message.get("sender_id"))
-                if sender:
-                    sender_name = resolve_sender_display_name(
-                        None, sender.get("first_name"), sender.get("last_name"), sender.get("username")
-                    )
-                account_sender_name = await _account_sender_name(message.get("sender_id"), chat.get("account_id"))
+                # Read apart: neither name ever stands in for the other.
+                sender_name = await _name_or_none(_archive_sender_name(message["sender_id"]))
+                account_sender_name = await _name_or_none(
+                    _account_sender_name(message["sender_id"], chat.get("account_id"))
+                )
             sender_name = sender_name or ""
 
             await push_manager.notify_new_message(
@@ -2081,7 +2098,7 @@ def _avatar_file_response(avatar_path: str, *, senders: SenderSource):
         raise HTTPException(status_code=404, detail="File not found")
     if not resolved.is_relative_to(_media_root) or not resolved.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    if senders is SenderSource.ARCHIVE:
+    if senders in SHARED_SENDERS:
         return GatedFileResponse(resolved)
     photo = hashlib.sha256(resolved.name.encode()).hexdigest()[:32]
     return GatedFileResponse(resolved, etag=f'"photo-{photo}"')
@@ -2184,7 +2201,7 @@ async def serve_sender_avatar(
     if kind is None:
         raise HTTPException(status_code=404, detail="File not found")
     senders = await _sender_source(user)
-    if senders is not SenderSource.ARCHIVE:
+    if senders not in SHARED_SENDERS:
         return await _recorded_avatar_response(chat.account_id, sender_id, kind)
     # The photo this chat's account sees for the sender, when it holds a DM
     # with them (or for the chat itself, when the group is the sender); any
@@ -2250,7 +2267,7 @@ async def _chat_avatar_urls(rows: list[tuple], senders: SenderSource) -> list[st
     The bytes route re-resolves at serve time by the same rule; this only
     decides whether the viewer renders an <img> at all.
     """
-    if senders is SenderSource.ARCHIVE:
+    if senders in SHARED_SENDERS:
         removed = await _avatar_removals_for((account_id, chat_id, photo) for account_id, chat_id, _, _, photo in rows)
         return [
             _chat_avatar_url(chat_id, chat_type, ref, photo, seen_removed=(account_id, chat_id) in removed)
@@ -2309,7 +2326,7 @@ async def serve_chat_avatar(
             raise HTTPException(status_code=404, detail="File not found")
         return _avatar_file_response(avatar_path, senders=senders)
 
-    if senders is not SenderSource.ARCHIVE:
+    if senders not in SHARED_SENDERS:
         return await _recorded_avatar_response(chat.account_id, chat.chat_id, chat.type or "private")
     if recorded is None and await _avatar_seen_removed(chat.chat_id, chat.account_id):
         raise HTTPException(status_code=404, detail="File not found")
@@ -3578,7 +3595,7 @@ async def _mask_unentitled_sender_accounts(rows: list, user: UserContext) -> Non
 
 async def _sender_photos(messages: list, chat: ChatContext, senders: SenderSource) -> Callable[[int, str], str | None]:
     """``(sender_id, kind) -> photo file`` for one page of ``chat``'s messages."""
-    if senders is SenderSource.ARCHIVE:
+    if senders in SHARED_SENDERS:
         return _get_cached_avatar_path
     wanted = set()
     for message in messages:

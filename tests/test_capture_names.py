@@ -61,6 +61,8 @@ def person(first: str | None, last: str | None = None, username: str | None = No
 class Archive:
     def __init__(self, adapter, tmp_path):
         self.db, self.tmp_path, self.backups = adapter, tmp_path, {}
+        # Every run of every account: a new run replaces its account's entry in ``backups``.
+        self.runs = []
 
     async def seed(self, accounts=(1, 2)) -> None:
         async with self.db.db_manager.async_session_factory() as session:
@@ -113,6 +115,7 @@ class Archive:
             )
             backup.client.session = SQLiteSession(str(self.tmp_path / f"account{account}"))
             self.backups[account] = backup
+            self.runs.append(backup)
         return self.backups[account]
 
     async def capture(
@@ -140,14 +143,14 @@ class Archive:
         return json.loads(raw).get("forward_from_name") if kind == "forward" else text
 
     def requests(self) -> int:
-        return sum(backup.client.get_entity.await_count for backup in self.backups.values())
+        return sum(backup.client.get_entity.await_count for backup in self.runs)
 
 
 @pytest.fixture
 async def archive(real_adapter, tmp_path):
     archive = Archive(real_adapter, tmp_path)
     yield archive
-    for backup in archive.backups.values():
+    for backup in archive.runs:
         backup.client.session.close()
 
 
@@ -233,6 +236,15 @@ async def test_a_second_backup_keeps_a_good_name(archive, kind, album):
     await archive.shared("Newarchfirst", "Newarchlast")
     assert await archive.capture(2, kind, album=album) == good
     assert archive.requests() == 0
+
+
+async def test_the_requests_of_an_earlier_run_count(archive):
+    """Without this, the check above says nothing about the first of its two runs."""
+    await archive.seed()
+    await archive.capture(2, "forward")
+    assert archive.requests() == 1
+    archive.backup(2, new_run=True)
+    assert archive.requests() == 1
 
 
 @pytest.mark.parametrize("kind", KINDS)

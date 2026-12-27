@@ -34,6 +34,11 @@ from telegram_archive.telegram_backup import TelegramBackup
 DatabaseMock = partial(AsyncMock, **{"insert_messages_batch.return_value": {}})
 
 
+async def _read_with_one_account(db, user_id):
+    """``get_user_if_only_account`` of a mocked archive with one account."""
+    return True, await db.get_user_by_id(user_id)
+
+
 async def test_buffered_history_preserves_newer_listener_reactions(real_adapter, monkeypatch):
     """A listener update can land while the rest of a received page waits for processing."""
     from sqlalchemy import select
@@ -1685,6 +1690,7 @@ class TestProcessMessage(unittest.TestCase):
         self.backup.account_id = 1
         self.backup.db = DatabaseMock()
         self.backup.db.get_account_ids = AsyncMock(return_value=[1])
+        self.backup.db.get_user_if_only_account = partial(_read_with_one_account, self.backup.db)
         self.backup.config = MagicMock()
         self.backup.config.should_download_media_for_chat = MagicMock(return_value=False)
         self.backup.client = AsyncMock()
@@ -2632,6 +2638,7 @@ class TestForwardSourceNameResolution(unittest.TestCase):
         self.backup.account_id = 1
         self.backup.db = DatabaseMock()
         self.backup.db.get_account_ids = AsyncMock(return_value=[1])
+        self.backup.db.get_user_if_only_account = partial(_read_with_one_account, self.backup.db)
         self.backup.db.get_user_by_id = AsyncMock(return_value=None)
         self.backup.db.get_chat_by_id = AsyncMock(return_value=None)
         self.backup.config = MagicMock()
