@@ -492,7 +492,6 @@
   "The last backup did not finish": "上次備份未完成",
   "The server dropped the job before it finished": "伺服器在完成前捨棄了工作",
   "The size limit is a whole number of MB from 1 to 3900.": "大小限制為 1 到 3900 之間的整數 MB。",
-  "The token may appear in server access logs when the link is opened.": "開啟連結時，權杖可能會出現在伺服器存取記錄中。",
   "The transcription server no longer knows this job": "轉錄伺服器已不再認得此工作",
   "Theme": "主題",
   "These results": "這些結果",

@@ -492,7 +492,6 @@
   "The last backup did not finish": "The last backup did not finish",
   "The server dropped the job before it finished": "The server dropped the job before it finished",
   "The size limit is a whole number of MB from 1 to 3900.": "The size limit is a whole number of MB from 1 to 3900.",
-  "The token may appear in server access logs when the link is opened.": "The token may appear in server access logs when the link is opened.",
   "The transcription server no longer knows this job": "The transcription server no longer knows this job",
   "Theme": "Theme",
   "These results": "These results",
