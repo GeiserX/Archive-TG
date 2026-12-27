@@ -20,7 +20,7 @@ In 10.0 the backup and viewer share one native Rust program. Run `archive-tg sch
 
 With pip, install `telegram-archive`. To upgrade 9.x in place, run `python -m pip install -U "telegram-archive<11"`. The PyPI package `archive-tg` has no files of its own: it installs the same version of `telegram-archive`.
 
-To stay on Python 9.x, pin both images to `:9` (see the [9.x README](https://github.com/GeiserX/Telegram-Archive/blob/v9.16.2/README.md) and [9.x Compose file](https://github.com/GeiserX/Telegram-Archive/blob/v9.16.2/docker-compose.yml)). Read [Upgrading to 10.0](https://geiserx.github.io/Archive-TG/operations/upgrading/#upgrading-to-100) before switching.
+To stay on Python 9.x, pin both images to `:9` (see the [9.x README](https://github.com/GeiserX/Archive-TG/blob/v9.16.2/README.md) and [9.x Compose file](https://github.com/GeiserX/Archive-TG/blob/v9.16.2/docker-compose.yml)). Read [Upgrading to 10.0](https://geiserx.github.io/Archive-TG/operations/upgrading/#upgrading-to-100) before switching.
 
 ## Android testers wanted
 

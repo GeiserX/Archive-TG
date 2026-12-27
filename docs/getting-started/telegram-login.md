@@ -137,13 +137,11 @@ Do not run the login again and again: Telegram limits how often you can ask for 
 
 ## Helper scripts
 
-These two helper scripts describe the 9.x Docker login.
+`./init_auth.sh` and `init_auth.bat` wrap the 10.0 Docker login command (`docker compose run --rm telegram-backup auth`).
 
-`./init_auth.sh` checks that `.env` exists in the current directory, creates `data/backups` and runs the Docker login command above.
+Each script checks that `.env` exists in the current directory (mentioning `telegram.env` for 10.0 Compose setups, while still allowing 9.x upgraders to keep credentials in `.env`), creates `data/backups` and `data/session`, runs `auth`, and returns the command's exit code.
 
-The script creates `data/backups` as your own user, and the container runs as uid 1000. If your uid is not 1000, see [Permission errors](#permission-errors).
-
-`init_auth.bat` does the same on Windows but runs `python -m telegram_archive.setup_auth`. The image does not treat that as the login command, so it updates the database schema first.
+The scripts create `data/backups` and `data/session` as your own user, and the container runs as uid 1000. If your uid is not 1000, see [Permission errors](#permission-errors).
 
 ## Log in without a terminal
 

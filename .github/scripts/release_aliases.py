@@ -6,7 +6,7 @@ import re
 import subprocess
 
 # The major that owns `latest`. The 9.x branch holds the same constant.
-# RENAME-CHECKLIST.md lists the steps for moving it.
+# docs/rust-rewrite/RENAME-CHECKLIST.md lists the steps for moving it.
 LATEST_MAJOR = 10
 
 NUMBER = r"(0|[1-9][0-9]*)"
