@@ -169,6 +169,7 @@ def test_api_stats_routes_specify_downloaded_media():
     stats_m = re.search(r"`GET /api/stats` answers(.*?)(?=`GET /api/status`)", text, re.S)
     assert stats_m, "Missing GET /api/stats description"
     assert "downloaded" in stats_m.group(1).lower()
+    assert "on disk" in stats_m.group(1).lower() and "SQLite" in stats_m.group(1)
     chat_stats_row = [line for line in text.splitlines() if line.startswith("| `GET /api/chats/{chat_ref}/stats` |")]
     assert chat_stats_row
     assert "downloaded" in chat_stats_row[0].lower()

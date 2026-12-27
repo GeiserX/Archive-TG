@@ -151,10 +151,12 @@ Logins with `no_download` set get 403 `Downloads disabled for this account` on m
 
 | Kind | Fields |
 |------|--------|
-| Daily figures | `chats`, `messages`, `media_files`, `total_size_mb`, `stats_calculated_at`, `last_backup_time` (`media_files` and `total_size_mb` count downloaded files only) |
+| Daily figures | `chats`, `messages`, `media_files`, `total_size_mb`, `stats_calculated_at`, `last_backup_time` |
 | Settings and flags | `timezone`, `stats_calculation_hour`, `show_stats`, `listener_active`, `listener_active_since`, `backup_in_progress`, `push_notifications`, `push_enabled`, `enable_notifications` |
 
-For a restricted login the counts cover only its chats: `chats` is counted at the time of the request, and the other figures are the stored daily ones. `POST /api/stats/refresh` recounts the whole archive, which takes a while on a large one. Do not call it on a schedule.
+`media_files` counts downloaded files only. For unrestricted logins, `total_size_mb` measures the archive on disk, including the SQLite database in the backup folder. If the viewer cannot measure the archive, it uses the recorded sizes of downloaded files.
+
+For a restricted login the counts cover only its chats. The viewer checks the chat count and visible media size at request time. The message and file counts come from the daily figures. `POST /api/stats/refresh` recounts the whole archive, which takes a while on a large one. Do not call it on a schedule.
 
 `GET /api/status` holds counts and timestamps only, never chat names or content. It is sent with `Cache-Control: private, no-store`.
 
