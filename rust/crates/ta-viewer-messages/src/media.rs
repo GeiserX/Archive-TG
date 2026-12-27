@@ -595,6 +595,17 @@ mod tests {
         std::fs::write(dir.join("10_1.jpg"), b"a").unwrap();
         let mtime = std::fs::metadata(&dir).unwrap().modified().unwrap();
 
+        let restore_mtime = || {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_WRITE_ATTRIBUTES and FILE_FLAG_BACKUP_SEMANTICS for a directory.
+                options.access_mode(0x100).custom_flags(0x0200_0000);
+            }
+            options.open(&dir).unwrap().set_modified(mtime).unwrap();
+        };
         let avatars = Avatars::default();
         // First read happens in the same timestamp tick as the directory mtime.
         let first = avatars.ids_at(&dir, mtime).await.unwrap();
@@ -603,10 +614,7 @@ mod tests {
 
         // Add a second avatar and reset the folder's mtime back to the same tick.
         std::fs::write(dir.join("20_1.jpg"), b"b").unwrap();
-        std::fs::File::open(&dir)
-            .unwrap()
-            .set_modified(mtime)
-            .unwrap();
+        restore_mtime();
         let second = avatars
             .ids_at(&dir, mtime + Duration::from_secs(1))
             .await
@@ -622,10 +630,7 @@ mod tests {
         let settled = avatars.ids_at(&dir, settled_now).await.unwrap();
         assert!(settled.contains_key(&20));
         std::fs::write(dir.join("30_1.jpg"), b"c").unwrap();
-        std::fs::File::open(&dir)
-            .unwrap()
-            .set_modified(mtime)
-            .unwrap();
+        restore_mtime();
         let cached = avatars.ids_at(&dir, settled_now).await.unwrap();
         assert!(
             !cached.contains_key(&30),

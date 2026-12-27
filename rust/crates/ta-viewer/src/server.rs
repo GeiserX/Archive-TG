@@ -119,25 +119,23 @@ where
         ta_viewer_events::clean_stop::settle(db)
     });
     tokio::pin!(settle);
-    let mut stopped = false;
-    let cleared = loop {
-        if stopped {
-            break settle.await?;
-        }
-        tokio::select! {
-            biased;
-            result = &mut *shutdown => {
-                result.map_err(str::to_owned)?;
-                stopped = true;
-            }
-            result = &mut settle => break result?,
-        }
-    };
-    if stopped {
-        record_clean_stop(db, record_timeout).await;
-        return Ok(None);
+    tokio::select! {
+        biased;
+        result = &mut *shutdown => result.map_err(str::to_owned)?,
+        result = &mut settle => return result.map(Some),
     }
-    Ok(Some(cleared))
+    // Startup retries lock contention indefinitely. Once stopped, give the
+    // in-flight transaction time to finish, but never certify an unsettled DB.
+    match tokio::time::timeout(record_timeout, settle).await {
+        Ok(result) => {
+            result?;
+            record_clean_stop(db, record_timeout).await;
+        }
+        Err(_) => ta_db::viewer_log::warn(
+            "Clean stop not recorded: timed out checking push subscriptions during startup",
+        ),
+    }
+    Ok(None)
 }
 
 /// What a clean stop does once the requests have drained or their time is up.
@@ -623,6 +621,31 @@ mod tests {
             1,
             "without a clean-stop record, the next start must clear stored push subscriptions"
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_settle_stops_waiting_for_a_persistent_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, locker) = sqlite_with_push_subscription(&dir).await;
+        let held = locker.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let shutdown = std::future::ready(Ok(()));
+        tokio::pin!(shutdown);
+        let lines = ta_db::viewer_log::capture(|| async {
+            let stop = settle_or_record_on_shutdown(&db, &mut shutdown, Duration::from_millis(150));
+            let result = tokio::time::timeout(Duration::from_secs(1), stop).await;
+            held.rollback().await.unwrap();
+            assert_eq!(
+                result.expect("shutdown must have a deadline").unwrap(),
+                None
+            );
+        })
+        .await;
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("timed out checking push subscriptions"))
+        );
+        assert_eq!(ta_viewer_events::clean_stop::settle(&db).await.unwrap(), 1);
     }
 
     #[tokio::test]
