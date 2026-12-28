@@ -1,1 +1,0 @@
-- Checklists are archived with their title, tasks and check marks, and so are tasks that someone adds later. Before, the archive stored an empty message. A checklist that is already stored as an empty message is filled in when it is edited and the archive sees that edit.

@@ -1,8 +1,0 @@
-- Saving a viewer with no chats keeps that account empty. Select **All chats** to grant access to every chat.
-- Chat exports include both dates you pick in the viewer’s time zone, even when the clocks change. Chat and archive statistics count only downloaded files.
-- Open a pinned message in its chat with **Show in chat**. Search results stay in view as pictures load. Albums show photos in the order they were sent, and the viewer explains when a file is missing.
-- The main menu fits narrow sidebars, and voice message times no longer cover Download on phones. Screen readers can identify the main area and report pane widths.
-- Signing out clears the chat from the address bar. Opening a share link while signed in keeps your session and removes the token from the address. Revoking a new link removes its copy button.
-- Sign-in errors explain missing fields and unverified email addresses. Viewers with no chats see whom to ask for access. Only the master login sees transcription setup instructions.
-- Admin settings show when share links expire and which sessions ended. The API rejects viewer names and token labels over 255 characters with a 400 response.
-- The upgrade guide puts the backup before the first 9.x check. The demo shows how to list chats and check statistics. A missing SQLite database warning names the file the viewer tried to open.

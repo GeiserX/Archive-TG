@@ -10,8 +10,8 @@ Archive-TG (formerly Telegram Archive) keeps your existing archive folders, data
 
 On PyPI the package is still `telegram-archive`. It holds the native program, both command names and the `telegram_archive` import. The new package `archive-tg` only installs it. [Upgrade in place](#upgrading-a-pip-install) or use a fresh environment.
 
-- The two images contain the same native program. `drumsergio/telegram-archive:10.1.0` starts `archive-tg schedule`. `drumsergio/telegram-archive-viewer:10.1.0` starts `archive-tg viewer`. Both run as UID 1000 on AMD64 and ARM64 Linux, with a read-only application directory and their own health checks.
-- SQLite and PostgreSQL remain at revision 044 throughout 10.0.x and 10.1.x. A 9.14.2 archive already has that revision. Upgrade older archives to 9.14.2 first. An unknown revision stops startup. For example, “The archive is at schema revision 999. This release supports revision 044. Use the release that wrote this archive, or restore a backup.” If the archive has multiple stamps, the error lists them. Never edit the stamps to force an upgrade.
+- The two images contain the same native program. `drumsergio/telegram-archive:10.2.0` starts `archive-tg schedule`. `drumsergio/telegram-archive-viewer:10.2.0` starts `archive-tg viewer`. Both run as UID 1000 on AMD64 and ARM64 Linux, with a read-only application directory and their own health checks.
+- SQLite and PostgreSQL remain at revision 044 throughout 10.0.x, 10.1.x and 10.2.x. A 9.14.2 archive already has that revision. Upgrade older archives to 9.14.2 first. An unknown revision stops startup. For example, “The archive is at schema revision 999. This release supports revision 044. Use the release that wrote this archive, or restore a backup.” If the archive has multiple stamps, the error lists them. Never edit the stamps to force an upgrade.
 - The backup imports existing Telegram logins on first start. Keep a verified 9.x snapshot for rollback. Owners can still approve a new sign-in by QR or phone.
 - If you installed the viewer as a web app, Chrome may ask once to approve the new name, Archive-TG. On iOS, remove the old Home Screen icon and add the viewer again to see the new name.
 - Viewer logins use a SHA-256 digest in the existing session table. Every viewer start needs write access to the database, and the viewer stops without it. Rolling back signs everyone out of the viewer when you keep the 10.0 database.
@@ -153,7 +153,7 @@ Stop if the restore fails or the inventory differs. Rehearse steps 3 through 6 h
 
 #### 3. Change both image tags { #settings-100 }
 
-Set `drumsergio/telegram-archive:10.1.0` and `drumsergio/telegram-archive-viewer:10.1.0`. Upgrade all viewers together. Check that UID 1000 can write the database directory and the private session folder. Keep session files out of viewer mounts. Review any custom viewer mounts before starting a container. On Unraid, change **Repository** in each container's **Edit** form, as [Unraid](#unraid-100) shows.
+Set `drumsergio/telegram-archive:10.2.0` and `drumsergio/telegram-archive-viewer:10.2.0`. Upgrade all viewers together. Check that UID 1000 can write the database directory and the private session folder. Keep session files out of viewer mounts. Review any custom viewer mounts before starting a container. On Unraid, change **Repository** in each container's **Edit** form, as [Unraid](#unraid-100) shows.
 
 ```bash
 docker compose pull telegram-backup telegram-viewer
@@ -295,8 +295,8 @@ Pin the restored viewer image to the exact 9.x release you ran before, 9.14.2 or
 
 ```sh
 mkdir -p ../ta-rollback
-curl -fsSLo ../ta-rollback/rollback-viewer.sh https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.1.0/scripts/rollback-viewer.sh
-curl -fsSLo ../ta-rollback/prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.1.0/scripts/prepare_viewer_rollback.py
+curl -fsSLo ../ta-rollback/rollback-viewer.sh https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.2.0/scripts/rollback-viewer.sh
+curl -fsSLo ../ta-rollback/prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.2.0/scripts/prepare_viewer_rollback.py
 ```
 
 The script needs `python3` on the host to read the viewer image from the Compose configuration. If you renamed either Compose service, append `--viewer-service NAME` or `--backup-service NAME` to the command below. The defaults are `telegram-viewer` and `telegram-backup`.
@@ -313,14 +313,14 @@ For a native rollback, run `python ../ta-rollback/prepare_viewer_rollback.py --r
 
 ```bat
 if not exist ..\ta-rollback mkdir ..\ta-rollback
-curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.1.0/scripts/prepare_viewer_rollback.py
+curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.2.0/scripts/prepare_viewer_rollback.py
 ```
 
 In PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force ..\ta-rollback | Out-Null
-curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.1.0/scripts/prepare_viewer_rollback.py
+curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.2.0/scripts/prepare_viewer_rollback.py
 ```
 
 Type `curl.exe`, not `curl`: in Windows PowerShell 5.1, `curl` is another name for `Invoke-WebRequest`. Windows 10 version 1803 and later include `curl.exe`.
@@ -338,9 +338,9 @@ To return to 10.0 later, stop 9.x first, as in [step 1](#record-100). Returning 
     ```yaml
     services:
       telegram-backup:
-        image: drumsergio/telegram-archive:10.1.0
+        image: drumsergio/telegram-archive:10.2.0
       telegram-viewer:
-        image: drumsergio/telegram-archive-viewer:10.1.0
+        image: drumsergio/telegram-archive-viewer:10.2.0
     ```
 
 4. Pull the images. Start the backup and wait for its startup migration to finish. Then start the viewer.
@@ -389,9 +389,9 @@ docker compose exec telegram-backup alembic current
 
 | Tag | What it is |
 |-----|------------|
-| `10.1.0` | A release. The backup and viewer images publish release tags for `linux/amd64` and `linux/arm64`. |
+| `10.2.0` | A release. The backup and viewer images publish release tags for `linux/amd64` and `linux/arm64`. |
 | `10` | The latest stable 10.x release. 10.x is the current supported release line: every fix lands there. |
-| `10.1` | The latest stable 10.1.x release. |
+| `10.2` | The latest stable 10.2.x release. |
 | `9` | The latest stable 9.x release. 9.x is the Python maintenance and rollback line for people who are moving from 9.x. It gets critical and security fixes only, and no new features. We have not set an end date and promise none. For a rollback, use the exact release you recorded. |
 | `edge` | A test build from the main branch. |
 | `latest` | The latest stable 10.x release. Use `9` to stay on 9.x. Candidates and manual rebuilds leave this tag unchanged. |
@@ -399,7 +399,7 @@ docker compose exec telegram-backup alembic current
 
 ## Upgrading a pip install
 
-Use a clean virtual environment and keep the 9.x environment for rollback. Run `python -m pip install "telegram-archive==10.1.0"` and check `archive-tg --version`. A missing wheel for your platform should stop this installation. An unpinned install may select an older compatible release.
+Use a clean virtual environment and keep the 9.x environment for rollback. Run `python -m pip install "telegram-archive==10.2.0"` and check `archive-tg --version`. A missing wheel for your platform should stop this installation. An unpinned install may select an older compatible release.
 
 Follow [the backup and verification steps](#moving-to-rust) using the native commands. Pass `--env-file PATH` before the command if the settings live outside the working directory. Run `archive-tg migrate` before starting `archive-tg viewer`. See [Install from PyPI](../getting-started/pip.md).
 
@@ -425,6 +425,7 @@ The stock `docker-compose.yml`, `init_auth.sh` and `init_auth.bat` use the new n
 
 | Release | What to do |
 |---------|------------|
+| 10.2.0 | From 10.0.x or 10.1.x, follow [the routine upgrade](#the-routine-upgrade). No database migration is needed. If you use 10.0.x, check the numeric settings described below. |
 | 10.1.0 | From 10.0.x, follow [the routine upgrade](#the-routine-upgrade). No database migration is needed. Non-numeric values in numeric environment variables now stop startup instead of silently using defaults. |
 | 10.0.1 | From 10.0.0, follow the routine upgrade. No database migration is needed. From 9.x, follow [Upgrading to 10.0](#upgrading-to-100). |
 | 10.0.0 | Back up 9.x before upgrading in place. Check each account and review the settings. Follow [Upgrading to 10.0](#upgrading-to-100). |
