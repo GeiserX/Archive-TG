@@ -1,2 +1,0 @@
-- `init_auth.sh` and `init_auth.bat` now invoke `docker compose run --rm telegram-backup auth`, create `data/session`, and return the command's exit code on failure.
-- Updated repository links in `README.md` and the upgrade guide to `GeiserX/Archive-TG`, and clarified that schema revision `044` covers both 10.0.x and 10.1.x.

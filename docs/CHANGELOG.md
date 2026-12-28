@@ -6,6 +6,54 @@ See [Upgrading](operations/upgrading.md) for the steps for each release.
 
 ## [Unreleased]
 
+## [10.2.0] - 2026-12-28
+
+From 10.0.x or 10.1.x, follow [the routine upgrade](operations/upgrading.md#the-routine-upgrade). The database stays at revision 044. If you use 10.0.x, check the numeric settings before upgrading. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).
+
+### Added
+
+- The archive now saves checklist titles, tasks, check marks and permissions to add or complete tasks. It also saves tasks added later. When the archive sees an edit to a checklist it previously stored as an empty message, it fills in the missing content. ([#1171](https://github.com/GeiserX/Archive-TG/pull/1171), #1173)
+- When someone completes or reopens a task, the service message records the affected task IDs. In messages about new tasks, select the sender’s name to see their details. (#1173)
+- Select **Show in chat** to open a pinned message, even if the viewer has yet to load that part of the chat. (#1173, #1174)
+
+### Changed
+
+- The viewer tracks failed sign-ins from up to 10,000 addresses. When the list fills up, the viewer drops the oldest entries first. Locked addresses stay locked. (#1170, #1172)
+- The viewer loads the current chat photo without reading its history. Slow media storage no longer delays other requests. The viewer also reuses sorted messages when checking for updates. (#1170)
+- Searches run faster in chats with many deleted messages. The media gallery loads transcripts faster on SQLite archives that lack query planner statistics. (#1172, #1173)
+
+### Fixed
+
+#### Backups and live updates
+
+- The archive keeps earlier versions of messages when only the formatting or checklist layout changes. If you remove a caption during a backup, the archive keeps the caption only in the edit history. (#1170, #1173)
+- The proxy adapter retries temporary connection failures. You can keep using the account without restarting. (#1170)
+
+#### Startup and command line
+
+- `archive-tg merge` now copies records of cleared chats, pending edits, incomplete long messages, pending reactions and `refused_messages` from 9.16.3 archives. This prevents a later check with `DELETION_MODE=hard` from deleting archived messages after someone clears the chat on Telegram. (#1170, #1172)
+- Repeating an import skips pending attachments for messages you deleted and continues with the next file. (#1172)
+- `init_auth.sh` and `init_auth.bat` create `data/session`, run `docker compose run --rm telegram-backup auth` and return the command’s exit code on failure. (#1168)
+- The archive keeps transcription API keys, phone numbers and Telegram API IDs out of the environment for `MEDIA_OPEN_CMD` and `MEDIA_OPEN_PATH_CMD`. (#1170)
+
+#### Viewer and sign-in
+
+- If older messages fail to load, **Retry** keeps your place. If a chat fails to open, typing in search leaves **Retry** visible. Retrying restores your place even if new messages arrived. ([#1164](https://github.com/GeiserX/Archive-TG/pull/1164), #1170, #1172)
+- Retrying a chat search keeps your message results and selection. In global search, Enter and the arrow keys act only on current results. Failed searches clear the old count. Paging skips duplicates and continues past pages of repeats. (#1164, #1172)
+- The viewer scrolls once to a distant result and holds it in view as pictures load. Albums show photos in the order sent. The viewer explains when a file is missing. (#1170, #1174)
+- When you reopen a chat, late responses cannot replace its pins or statistics. The viewer refreshes pins after reconnecting and keeps them if the refresh fails. It marks soft-deleted pins, removes hard-deleted pins and hides chat pins inside topics. (#1170, #1173)
+- Arrow keys and sideways swipes keep the current video on screen in fullscreen mode. The menu fits narrow sidebars. Voice message times leave **Download** visible on phones. Screen readers identify the main area and report pane widths. (#1170, #1174)
+- Chat exports include both dates you select in the viewer’s time zone, even across clock changes. Chat and archive statistics count only downloaded files. A warning for a missing SQLite database names the file the viewer tried to open. (#1174)
+
+- Saving a viewer with no chats keeps the account empty. Select **All chats** to grant access to every chat. Viewers without chats see whom to ask for access. Only the master login sees transcription setup instructions. ([#1174](https://github.com/GeiserX/Archive-TG/pull/1174))
+- Signing out clears the chat from the address bar. Opening a share link while signed in keeps your session and removes the token from the address. Revoking a new link removes its copy button. (#1174)
+- Sign-in errors identify missing fields and unverified email addresses. Admin settings show when links expire and which sessions ended. The API returns HTTP 400 for viewer names or token labels over 255 characters. (#1174)
+
+#### Diagnostics and API documentation
+
+- The [upgrade guide](operations/upgrading.md) starts with a backup and directs 9.x users to the Python steps before 10.0. The setup and upgrade guides use `v9.16.3` for 9.x. The README and upgrade guide link to the renamed repository. The demo shows how to list chats and check statistics. (#1168, #1172, #1173, #1174)
+- The database guide covers checking viewer usernames, restoring profile photos with `--only-avatar-history` and resetting PostgreSQL sequences for IDs up to and including 2000000000. The API reference describes `raw_data` in checklist service messages. (#1172, #1173)
+
 ## [10.1.0] - 2026-12-27
 
 From 10.0.x, follow [the routine upgrade](operations/upgrading.md#the-routine-upgrade). The database stays at revision 044. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).

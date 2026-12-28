@@ -192,7 +192,7 @@ If a vendored file has no license header, put its license notice beside it and l
 
 Work in `rust/crates/ta-db/`. `Database::migrate` calls the Rust migrator in `src/migrate.rs`.
 `src/schema.rs` reads a single three-digit revision from `alembic_version.version_num`.
-It accepts `001` through `HEAD`. [10.0.x and 10.1.x keep revision `044`](operations/upgrading.md#upgrading-to-100) for 9.x compatibility.
+It accepts `001` through `HEAD`. [10.0.x, 10.1.x and 10.2.x keep revision `044`](operations/upgrading.md#upgrading-to-100) for 9.x compatibility.
 An archive at `044` can still lack v10 additions.
 
 1. Update the relevant SQLite and PostgreSQL definitions in `sql/`. Keep `sql/columns.txt` in sync with columns and ordered primary keys.
