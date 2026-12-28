@@ -244,18 +244,19 @@ The sandbox has no live Telegram account, so the test archive was seeded directl
 
 The six data-seeding shortcuts below remain unverified against live Telegram capture:
 
-1. Multi-account and shared group rows: two accounts (`Personal` and `Club`, both Robin Vale) and the shared group `Trail Volunteers` were seeded directly in `accounts`, `users`, `chats`, and `sync_status`.
+1. Multi-account and shared group rows: two accounts (`Personal` and `Club`, both Test Owner) and the shared group `Trail Volunteers` were seeded directly in `accounts`, `users`, `chats`, and `sync_status`.
 2. Checklist and follow-up events: the "Packing for the ridge" checklist and its tick (`Rope`) and append (`Head torches`) events were seeded directly into `messages.raw_data`. Because the seed kept the original checklist body instead of updating it as the live listener does, `A06` caused three checklist walks to fail in both rounds.
 3. Pins, forum topics, folders, and archived flag: five pinned messages, four forum topics in `Riverside Club`, three chat folders, and the archived `Old Flatmates` group were seeded directly into their tables.
 4. Edited and deleted messages: seven-day edit history and deleted markers were seeded directly into `messages` and `message_versions`.
 5. Media files and failure states: synthetic H.264/AAC video, OGG/Opus voice notes, and JPEGs were generated with `ffmpeg` and seeded with SHA-256 hashes. One `skip_reason=oversize` row and one `downloaded=1` row intentionally missing on disk were also seeded directly.
-6. 9.16.2 upgrade baseline (`w09`): created by copying the seeded SQLite database, stamping `alembic_version=043`, and adding a placeholder `.session` file so `w09` exercised the `043 -> 044` upgrade without Telegram credentials.
+6. 9.16.2 upgrade baseline (`w09`): created by copying the already-`044`-schema SQLite database, stamping `alembic_version=043`, and adding a placeholder `.session` file. That tests revision-stamp handling without Telegram credentials, not schema migration from a real `043` database.
 
 ### Surfaces and conditions not reached
 
 | Area not reached | What would reach it |
 | --- | --- |
 | Live MTProto capture, SMS/QR/2FA login, listener, backfills, `run_backup` | A dedicated test Telegram account and a person to complete sign-in |
+| Schema migration from a genuine Alembic `043` (9.16.2) database | A real `043`-schema SQLite or PostgreSQL archive upgraded through `044` |
 | Real Web Push delivery | Public HTTPS viewer and a real browser push service (APNs, FCM, or Mozilla) |
 | Live WebSocket updates, voice transcription server, event webhook receiver | Live capture or a dedicated mock-receiver run |
 | Telegram Desktop export import and `merge` | A dedicated CLI walk or sweep on a sample export |
@@ -273,7 +274,7 @@ These journeys and automated sweeps were tested hard across both SQLite and Post
 - Themes and accessibility: all 12 themes passed with 0 axe WCAG 2 AA non-contrast violations. Every screen exposed one `<main>` landmark and valid splitter ARIA values.
 - Languages and RTL: all 5 languages matched with 838 keys, 0 missing keys, and 0 extra keys. The Arabic right-to-left main menu rendered without clipping at all desktop widths.
 - Forced error states and destructive prompts: the viewer handled `slow_3s`, `slow_15s`, HTTP 500, HTML 502, offline mode, expired 401, and forbidden 403 cleanly. Viewer deletion and share-link revocation required confirmation.
-- Access control and isolation: one-chat logins (`w03`), scoped share links (`w05`, `w06`), viewer-only proxy enforcement (`w10`), OIDC verified vs unverified emails (`w10`), and ending sessions (`w05`) held without data leaks.
+- Access control and isolation: scoped share links (`w05`, `w06`), viewer-only proxy enforcement (`w10`), OIDC verified vs unverified emails (`w10`), and ending sessions (`w05`) held without data leaks. On one-chat logins (`w03`), no leaks appeared on the checked surfaces. Both walks hit the 20-action budget before checking export, categories, Voice, and Files.
 - Six-check browser verification: all 6 targeted browser checks passed on a fresh throwaway container. They confirmed `A04a`, `A13`, `A10` (7 of 7 album jumps), `A01a` (UTC and New York exports), `B12`, and served docs (`V23`, `V17`, `V12`).
 - Power search and API recovery: prefix search (`trail`, 37 hits), hashtag search (`#gear`, 9 and 14), forum topics, and chat folders all worked. API recovery after injected 503, 401, and 15 s stall faults also succeeded.
 
@@ -297,4 +298,4 @@ Use Archive-TG 10.1 for one real task you care about: find an old message, share
 - Mode: `--no-fix` parity comparison on copies of the same three-account archive (12 planned walks, 1 probe walk, plus API, access, search, and media sweeps, and 0 security findings).
 - Context cap: product memory appeared in every walker's context, capping all completed journeys at "done with help". Scorer outputs for `w05` to `w12` and sweeps after `s03` were not aggregated into that report.
 - Findings filed: 8 major issues (`#932`, `#935`, `#937` to `#942`) and 45 minor issues were filed as `NEEDS-FIX` on GitHub. API parity (63 operations across 8 roles) and access control (46 routes across 6 login kinds) held. Search parity (30 terms) and media parity (about 1,900 media rows and 400 avatars) also held.
-- Status of the 9 surface-inventory notes by 10.1.0: 4 were fixed before Round 1 (language list parity, `search-count` and `oidc/login` routes, legacy `run`/`scheduler` words, and `after_date` docs). Three were fixed in PR `#1174` (`V20` SSO login mode table, `V21` `generate-dummy-db` in CLI docs, and `/api/oidc/*` public routes). One is intentional and documented (Unraid `:9` default), and 2 remain open as `NEEDS-FIX` (`V22` Python `>=3.14` vs `>=3.10`, and `V27` mobile app links on the docs site).
+- Status of the 9 surface-inventory notes by 10.1.0: 4 were fixed before Round 1 (language list parity, `search-count` and `oidc/login` routes, legacy `run`/`scheduler` words, and `after_date` docs). Two were fixed in PR `#1174` (`V20` SSO login modes and `/api/oidc/*` routes, and `V21` `generate-dummy-db` in CLI docs). One is intentional and documented (Unraid `:9` default), and 2 remain open as `NEEDS-FIX` (`V22` Python `>=3.14` vs `>=3.10`, and `V27` mobile app links on the docs site).
