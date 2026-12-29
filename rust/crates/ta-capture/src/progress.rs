@@ -11,8 +11,11 @@ use ta_config::Ids;
 pub(crate) struct Progress {
     silent: bool,
     main: usize,
-    archived: Vec<i64>,
+    archived: HashSet<i64>,
     started: HashSet<i64>,
+    // How many chats of each list have started. One queue can mix both lists.
+    main_started: usize,
+    archived_started: usize,
     topics: bool,
 }
 
@@ -68,20 +71,21 @@ impl Progress {
             "title": dialog.name,
         });
         let title = ta_messages::chat_title_for_log(&entity, &json!({ "log_chat_titles": titles }));
-        let total = self.archived.len();
-        match self.archived.iter().position(|&id| id == chat) {
-            Some(at) => {
-                if at == 0 {
-                    info!("Backing up {total} additional archived dialogs...");
-                }
-                info!("  [Archived {}/{total}]{title}", at + 1);
+        if self.archived.contains(&chat) {
+            let total = self.archived.len();
+            if self.archived_started == 0 {
+                info!("Backing up {total} additional archived dialogs...");
             }
-            None => info!(
+            self.archived_started += 1;
+            info!("  [Archived {}/{total}]{title}", self.archived_started);
+        } else {
+            self.main_started += 1;
+            info!(
                 "[{}/{}] Backing up{}{title}",
-                self.started.len(),
+                self.main_started,
                 self.main,
                 if dialog.archived { " (archived)" } else { "" }
-            ),
+            );
         }
     }
 

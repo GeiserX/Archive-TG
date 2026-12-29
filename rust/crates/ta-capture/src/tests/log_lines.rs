@@ -134,6 +134,63 @@ fn a_private_chat_has_no_name_in_the_log() {
     );
 }
 
+/// PERSONAL_PRIORITY_CHAT_IDS puts both lists in one queue. Each list keeps its
+/// own count, in the order in which its chats start.
+#[test]
+fn a_mixed_queue_counts_regular_and_archived_chats_apart() {
+    let user = |id| User {
+        id,
+        first_name: String::new(),
+    };
+    let said = |regular: &[i64], hidden: &[i64], queue: &[i64]| {
+        let list = |ids: &[i64]| ids.iter().copied().map(user).collect::<Vec<_>>();
+        let mut progress = progress::Progress::default();
+        progress.list(false, &list(regular), &ta_config::Ids::new());
+        progress.list(true, &list(hidden), &ta_config::Ids::new());
+        let log = ta_say::capture();
+        for chat in queue {
+            let mut dialog = forum_dialog();
+            dialog.archived = hidden.contains(chat);
+            progress.start(*chat, &dialog, false, false);
+        }
+        log.take()
+            .iter()
+            .map(|l| l.rsplit_once("telegram_backup - ").unwrap().1.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        said(&[CHAT], &[8], &[8, CHAT]),
+        [
+            "Backing up 1 additional archived dialogs...",
+            "  [Archived 1/1]",
+            "[1/1] Backing up",
+        ]
+    );
+    // The archived chats start in another order than their list has.
+    assert_eq!(
+        said(&[CHAT, 5], &[8, 9, 10], &[10, 5, 8, CHAT, 9]),
+        [
+            "Backing up 3 additional archived dialogs...",
+            "  [Archived 1/3]",
+            "[1/2] Backing up",
+            "  [Archived 2/3]",
+            "[2/2] Backing up",
+            "  [Archived 3/3]",
+        ]
+    );
+    // The default order: every archived chat comes last.
+    assert_eq!(
+        said(&[CHAT, 5], &[8, 9], &[CHAT, 5, 8, 9]),
+        [
+            "[1/2] Backing up",
+            "[2/2] Backing up",
+            "Backing up 2 additional archived dialogs...",
+            "  [Archived 1/2]",
+            "  [Archived 2/2]",
+        ]
+    );
+}
+
 #[test]
 fn a_run_without_chats_says_so() {
     let mut progress = progress::Progress::default();
