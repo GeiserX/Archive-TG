@@ -107,18 +107,24 @@ type Fields = (
     // The stored message, when there is one, and its forum topic.
     Option<i64>,
     Option<i64>,
+    // 1 when the row has a width, a height and a duration.
+    i32,
 );
 
+/// `measured` is a row with a width, a height and a duration.
 pub(super) fn filtered(
     cfg: &MediaConfig,
     kind: &str,
     mime: Option<&str>,
     name: Option<&str>,
+    measured: bool,
 ) -> bool {
-    // Stored rows do not keep the document attributes. A round video or a
-    // video animation, video sticker or link preview stands in for Telegram's
-    // video attribute on old rows.
+    // Stored rows do not keep the document attributes. Only the video one gives
+    // all three measures: audio has no size in pixels, an image no duration.
+    // On old rows without them, a round video or a video animation, video
+    // sticker or link preview stands in for it.
     let video_attribute = kind == "video_note"
+        || measured && matches!(kind, "document" | "animation" | "sticker" | "webpage")
         || matches!(kind, "animation" | "sticker" | "webpage")
             && mime.is_some_and(|mime| {
                 mime.split(';')
@@ -184,7 +190,9 @@ impl Pass<'_> {
                 rows!(self.db, fetch_all,
                 "SELECT md.id,md.chat_id,md.message_id,md.type,md.downloaded,md.download_attempts,
                  md.skip_reason,md.mime_type,md.file_name,md.file_size,md.telegram_file_id,
-                 md.file_path,md.content_hash,ms.id,ms.reply_to_top_id FROM media md
+                 md.file_path,md.content_hash,ms.id,ms.reply_to_top_id,
+                 CASE WHEN md.width IS NOT NULL AND md.height IS NOT NULL
+                 AND md.duration IS NOT NULL THEN 1 ELSE 0 END FROM media md
                  LEFT JOIN messages ms ON ms.account_id=md.account_id AND ms.chat_id=md.chat_id
                  AND ms.id=md.message_id
                  WHERE md.account_id=$1 AND md.id>$2 AND md.type IS NOT NULL
@@ -209,6 +217,7 @@ impl Pass<'_> {
                 hash,
                 stored,
                 topic,
+                measured,
             ) in page
             {
                 if ta_messages::METADATA_ONLY_MEDIA_TYPES.contains(&kind.as_str()) {
@@ -216,7 +225,7 @@ impl Pass<'_> {
                 }
                 let over = size.is_some_and(|n| n > cfg.get_max_media_size_bytes());
                 let declined = chat.is_some_and(|c| self.skip.contains(&c))
-                    || filtered(cfg, &kind, mime.as_deref(), name.as_deref());
+                    || filtered(cfg, &kind, mime.as_deref(), name.as_deref(), measured != 0);
                 let old = reason.as_deref();
                 let new = match old {
                     Some("oversize" | "filtered") | None if saved != 0 => None,

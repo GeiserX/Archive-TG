@@ -3,6 +3,7 @@
 use super::*;
 
 const NONE: [(&str, &str); 0] = [];
+const NOBODY: ta_config::Ids = ta_config::Ids::new();
 
 /// The result of one sweep of the synthetic forum, and its lines.
 async fn sweep(
@@ -120,6 +121,61 @@ async fn only_log_chat_titles_puts_a_title_in_the_log() {
     );
 }
 
+/// PERSONAL_PRIORITY_CHAT_IDS orders the queue by chat type, so no priority chat
+/// is said to go first in the whole run.
+#[tokio::test]
+async fn personal_priority_says_that_priority_counts_within_a_chat_type() {
+    let chat = "-1000000000007";
+    for (config, archived, line) in [
+        (
+            &[
+                ("PRIORITY_CHAT_IDS", chat),
+                ("PERSONAL_PRIORITY_CHAT_IDS", "5"),
+            ][..],
+            false,
+            "0 personal priority and 1 priority chat(s) will be processed first within their chat type",
+        ),
+        // A chat in both settings is a personal priority chat.
+        (
+            &[
+                ("PRIORITY_CHAT_IDS", chat),
+                ("PERSONAL_PRIORITY_CHAT_IDS", chat),
+            ],
+            true,
+            "1 personal priority and 0 priority chat(s) will be processed first within their chat type",
+        ),
+    ] {
+        let mut dialog = forum_dialog();
+        dialog.archived = archived;
+        let (result, said) = sweep(Fake::default(), config, dialog).await;
+        result.unwrap();
+        let said: Vec<_> = said.iter().filter(|l| l.contains("priority")).collect();
+        let line = format!("INFO - telegram_archive.telegram_backup - \u{1f4cc} {line}");
+        assert_eq!(said, [&line]);
+    }
+    // Both lists count together, and a chat in both counts once.
+    let user = |id| User {
+        id,
+        first_name: String::new(),
+    };
+    let (personal, priority) = ([5, 8].into(), [5, 6, 9].into());
+    let mut progress = progress::Progress::default();
+    let log = ta_say::capture();
+    progress.list(false, &[5, 6, 7].map(user), &personal, &priority);
+    progress.list(true, &[6, 8, 9].map(user), &personal, &priority);
+    assert_eq!(
+        log.take(),
+        [
+            "INFO - telegram_archive.telegram_backup - Backing up 3 dialogs after filtering",
+            "INFO - telegram_archive.telegram_backup - \u{1f4cc} 2 personal priority and 2 priority chat(s) will be processed first within their chat type",
+        ]
+    );
+    // No listed chat has priority, so there is nothing to say.
+    let none = [("PERSONAL_PRIORITY_CHAT_IDS", "5")];
+    let (_, said) = sweep(Fake::default(), &none, forum_dialog()).await;
+    assert!(!said.iter().any(|l| l.contains("priority")), "{said:?}");
+}
+
 /// The other person of a private chat is not named, with the setting too.
 #[test]
 fn a_private_chat_has_no_name_in_the_log() {
@@ -145,8 +201,8 @@ fn a_mixed_queue_counts_regular_and_archived_chats_apart() {
     let said = |regular: &[i64], hidden: &[i64], queue: &[i64]| {
         let list = |ids: &[i64]| ids.iter().copied().map(user).collect::<Vec<_>>();
         let mut progress = progress::Progress::default();
-        progress.list(false, &list(regular), &ta_config::Ids::new());
-        progress.list(true, &list(hidden), &ta_config::Ids::new());
+        progress.list(false, &list(regular), &NOBODY, &NOBODY);
+        progress.list(true, &list(hidden), &NOBODY, &NOBODY);
         let log = ta_say::capture();
         for chat in queue {
             let mut dialog = forum_dialog();
@@ -195,8 +251,8 @@ fn a_mixed_queue_counts_regular_and_archived_chats_apart() {
 fn a_run_without_chats_says_so() {
     let mut progress = progress::Progress::default();
     let log = ta_say::capture();
-    progress.list(false, &[], &ta_config::Ids::new());
-    progress.list(true, &[], &ta_config::Ids::new());
+    progress.list(false, &[], &NOBODY, &NOBODY);
+    progress.list(true, &[], &NOBODY, &NOBODY);
     assert_eq!(
         log.take(),
         [

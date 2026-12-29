@@ -737,8 +737,9 @@ impl<S: Source> Client for TelegramClient<'_, S> {
         } else {
             self.has_primary = !list.is_empty();
         }
+        let personal = &self.config.personal_priority_chat_ids;
         let priority = &self.config.priority_chat_ids;
-        self.progress.list(archived, &list, priority);
+        self.progress.list(archived, &list, personal, priority);
         Ok(list)
     }
 
