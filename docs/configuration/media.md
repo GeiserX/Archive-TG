@@ -72,11 +72,15 @@ DOWNLOAD_DOCUMENT_MIME_TYPES=application/pdf,application/zip
 
 ### Exclude media types and formats
 
-Exclusions decline files without declining their messages. The message stays archived with the media row and its metadata, marked with skip reason `filtered`; only the file stays on Telegram. Relaxing an exclusion makes the next run download the pending row. The scheduled backup and the real-time listener apply these exclusions. Exclusions take precedence over `DOWNLOAD_MEDIA_TYPES` and `DOWNLOAD_DOCUMENT_MIME_TYPES`.
+Exclusions decline files without declining their messages. The scheduled backup archives the message and writes a media row with the file's metadata and skip reason `filtered`. Only the file stays on Telegram. When you relax an exclusion, the next run downloads the pending row.
+
+The real-time listener applies the same exclusions. It archives the message, skips the download and writes no media row, as it does for `DOWNLOAD_MEDIA_TYPES` and `DOWNLOAD_DOCUMENT_MIME_TYPES`. The next scheduled backup reads the message again. It then writes the `filtered` row, or downloads the file if you relaxed the exclusion in the meantime.
+
+Exclusions take precedence over `DOWNLOAD_MEDIA_TYPES` and `DOWNLOAD_DOCUMENT_MIME_TYPES`.
 
 - `EXCLUDE_MEDIA_TYPES` lists media types to skip, from the same names as `DOWNLOAD_MEDIA_TYPES`. Excluding `video` also declines an attachment carrying Telegram's video attribute, such as an ordinary video, a round video, a video animation or a video document Telegram gives no video MIME type.
-- `EXCLUDE_MEDIA_MIME_TYPES` lists `type/subtype` values or `type/*` wildcards such as `video/*`. It matches the media's declared MIME type. Known filename extensions for the listed MIME types are also matched, so a file Telegram labels `application/octet-stream` with such a name is declined too.
-- `EXCLUDE_MEDIA_EXTENSIONS` lists filename extensions such as `mp4,mov,mkv`, with or without a leading dot. Matching ignores case and trailing spaces.
+- `EXCLUDE_MEDIA_MIME_TYPES` lists `type/subtype` values or `type/*` wildcards such as `video/*`. It matches the media's declared MIME type. When Telegram gives no MIME type, or only `application/octet-stream` or `binary/octet-stream`, the known filename extensions of the listed types decide. So `video/*` declines `CLIP.MOV` sent as `application/octet-stream`, but not a TypeScript file `app.ts` sent as `text/plain`.
+- `EXCLUDE_MEDIA_EXTENSIONS` lists filename extensions such as `mp4,mov,mkv`, with or without a leading dot. They match the filename whatever MIME type the file declares. A file without a name counts under the name the archive gives it, such as `.jpg` for a photo. Matching ignores case and trailing spaces.
 
 ```bash
 EXCLUDE_MEDIA_TYPES=video,video_note

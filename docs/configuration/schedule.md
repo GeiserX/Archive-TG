@@ -130,7 +130,7 @@ For each account, in order:
     4. Sync edits and deletions, if [`SYNC_DELETIONS_EDITS`](#sync_deletions_edits) is on.
     5. Refresh pinned messages, up to 100 per chat.
     6. Re-check recent reactions, if the [reaction re-sweep](#reaction-re-sweep) is on.
-7. Back up archived chats that the main loop did not already cover.
+7. Back up archived chats that the main loop did not already cover. This is the default order. When `PERSONAL_PRIORITY_CHAT_IDS` is set, step 6 covers regular and archived chats in one queue ordered by type.
 8. Re-check a slice of older messages, if [`SYNC_DELETIONS_EDITS_OLDER_PER_RUN`](#sync-rotation) is set.
 9. Reconcile group-to-supergroup migrations.
 10. Refresh [forum topics and folders](#forum-topics-and-folders).
