@@ -95,6 +95,51 @@ async fn a_live_preview_with_a_cover_photo_and_a_video_stores_the_video() {
     }
 }
 
+#[tokio::test]
+async fn youtube_document_preview_is_absent_when_youtube_is_off_but_photo_preview_is_filtered() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    let cfg = config(&[("BACKUP_PATH", base), ("DOWNLOAD_YOUTUBE_VIDEOS", "false")]);
+    let (mut listener, pool) = setup(&cfg).await;
+    let m = preview(2, None, Some(40), "https://youtu.be/sample");
+    listener
+        .apply(&mut NoTransfer, &batch(vec![new(m)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        scalar(&pool, "SELECT count(*) FROM media WHERE account_id=1").await,
+        0
+    );
+
+    let cfg = config(&[
+        ("BACKUP_PATH", base),
+        ("DOWNLOAD_YOUTUBE_VIDEOS", "false"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", "jpg"),
+    ]);
+    let (mut listener, pool) = setup(&cfg).await;
+    let m = preview(2, Some(photo(12345, 3)), None, "https://youtu.be/sample");
+    listener
+        .apply(&mut NoTransfer, &batch(vec![new(m)]))
+        .await
+        .unwrap();
+    let rows: Vec<(String, Option<String>, i32, Option<String>)> = sqlx::query_as(
+        "SELECT type,file_name,downloaded,skip_reason
+         FROM media WHERE account_id=1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![(
+            "webpage".to_owned(),
+            Some("12345.jpg".to_owned()),
+            0,
+            Some("filtered".to_owned()),
+        )]
+    );
+}
+
 /// Keeps every envelope until its ack. When none is left it waits, as an open
 /// connection does.
 pub(super) struct Open {

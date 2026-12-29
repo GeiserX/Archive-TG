@@ -968,7 +968,8 @@ impl Listener<'_> {
         // filters is recorded as filtered without being downloaded, so
         // relaxing the setting later lets the retry pass recover it.
         if let (Some((file, _)), Some(row_id)) = (file, storage.clone()) {
-            let filtered = !file.allowed(&self.config.base.media);
+            let admitted = file.admitted(&self.config, c);
+            let filtered = admitted && file.excluded_by_policy(&self.config.base.media);
             let wanted = self.files.worker.is_none() && file.wanted(&self.config, c);
             if filtered || wanted {
                 let attr = |k: &str| file.attrs[k].as_i64().and_then(|v| i32::try_from(v).ok());

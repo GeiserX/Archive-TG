@@ -1502,6 +1502,48 @@ async fn excluded_live_photo_and_unnamed_voice_are_retained_filtered() {
     }
 }
 
+#[tokio::test]
+async fn excluded_live_media_respects_admission_gates() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    for (setting, value) in [
+        ("DOWNLOAD_MEDIA", "false"),
+        ("SKIP_MEDIA_CHAT_IDS", "7"),
+        ("LISTEN_NEW_MESSAGES_MEDIA", "false"),
+    ] {
+        let cfg = config(&[
+            ("BACKUP_PATH", base),
+            ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+            (setting, value),
+        ]);
+        let (mut listener, pool) = setup(&cfg).await;
+        let mut m = doc(12345);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(document)) = &mut media.document
+        {
+            document.mime_type = "video/mp4".into();
+        }
+        listener
+            .apply(&mut NoTransfer, &batch(vec![new(m)]))
+            .await
+            .unwrap();
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=7 AND id=2",
+            )
+            .await,
+            1,
+            "{setting}"
+        );
+        assert_eq!(
+            scalar(&pool, "SELECT count(*) FROM media WHERE account_id=1").await,
+            0,
+            "{setting}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn live_copy_of_a_shared_document_has_a_media_row_at_acknowledgement() {

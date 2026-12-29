@@ -80,7 +80,10 @@ fn excluded(cfg: &MediaConfig, row: &MediaRow, media: &e::MessageMedia) -> bool 
         return false;
     };
     let (id, kind, mime, allow_name, video_attribute) = match selected {
-        Selected::Photo(photo) => (photo.id, "photo", None, None, false),
+        // A photo-only link preview is stored with kind "webpage"; keep the
+        // logical kind for type filters while using the photo's MIME and no
+        // video attribute.
+        Selected::Photo(photo) => (photo.id, row.kind.as_str(), None, None, false),
         Selected::Document { document, cover } => {
             let allow_name = document.attributes.iter().find_map(|a| match a {
                 e::DocumentAttribute::Filename(f) => Some(f.file_name.as_str()),
@@ -1153,6 +1156,18 @@ mod tests {
         assert!(
             excluded(&cfg.media, &row, &media),
             "regular video rendition stays excluded"
+        );
+
+        let cfg = Config::from_map([("EXCLUDE_MEDIA_TYPES", "webpage")]).unwrap();
+        row.file_name = Some("41.jpg".into());
+        assert!(
+            excluded(&cfg.media, &row, &media),
+            "photo cover of a webpage keeps the webpage kind"
+        );
+        let cfg = Config::from_map([("DOWNLOAD_MEDIA_TYPES", "webpage")]).unwrap();
+        assert!(
+            !excluded(&cfg.media, &row, &media),
+            "photo cover of a webpage stays allowed with webpage type"
         );
 
         let cfg = Config::from_map([("EXCLUDE_MEDIA_EXTENSIONS", "jpg")]).unwrap();

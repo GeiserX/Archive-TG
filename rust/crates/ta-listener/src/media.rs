@@ -164,15 +164,20 @@ impl Attachment {
     // 9.x reports the kind even if live downloads are off, but respects
     // type, MIME and preview filters when choosing the indicator.
     pub fn allowed(&self, cfg: &ta_config::MediaConfig) -> bool {
+        (!self.youtube || cfg.download_youtube_videos) && !self.excluded_by_policy(cfg)
+    }
+
+    /// Reversible type, document MIME and exclusion policy declines this
+    /// attachment. It is still retained as filtered while admitted.
+    pub fn excluded_by_policy(&self, cfg: &ta_config::MediaConfig) -> bool {
         // The document allow-list reads the name Telegram sent. Extensions
         // match the stored or generated filename the archive would keep.
         let (mime, sent_name) = self.document.as_ref().map_or((None, None), |d| {
             (Some(d.mime_type.as_str()), Some(d.name.as_str()))
         });
-        cfg.should_download_media_type(Some(self.kind))
-            && (!self.youtube || cfg.download_youtube_videos)
-            && (self.kind != "document" || cfg.document_mime_allowed(mime, sent_name))
-            && !cfg.media_excluded(
+        !cfg.should_download_media_type(Some(self.kind))
+            || (self.kind == "document" && !cfg.document_mime_allowed(mime, sent_name))
+            || cfg.media_excluded(
                 Some(self.kind),
                 mime,
                 Some(&self.name),
@@ -180,13 +185,21 @@ impl Attachment {
             )
     }
 
+    /// Settings that let the listener store or download live media at all.
+    /// These are admission gates, not reversible filters: they never create a
+    /// media row. A photo-only YouTube preview has no document and passes.
+    pub fn admitted(&self, config: &ta_config::AccountScopedConfig<'_>, chat: i64) -> bool {
+        config.base.listener.listen_new_messages_media
+            && config.should_download_media_for_chat(chat)
+            && (!self.youtube || config.base.media.download_youtube_videos)
+    }
+
     /// Whether the settings let the listener download this file.
     pub fn wanted(&self, config: &ta_config::AccountScopedConfig<'_>, chat: i64) -> bool {
         let cfg = &config.base.media;
         let max = cfg.get_max_media_size_bytes() as u64;
-        config.base.listener.listen_new_messages_media
-            && config.should_download_media_for_chat(chat)
-            && self.allowed(cfg)
+        self.admitted(config, chat)
+            && !self.excluded_by_policy(cfg)
             && self.download.expected_bytes.is_some_and(|n| n <= max)
     }
 

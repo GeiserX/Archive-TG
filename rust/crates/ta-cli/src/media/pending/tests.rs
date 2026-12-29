@@ -109,7 +109,8 @@ fn media_exclusions_mark_matching_types_mimes_and_extensions_filtered() {
     .unwrap();
     for (kind, mime, name, declined) in [
         ("video", None, None, true),
-        ("video_note", None, None, true),
+        // An attribute-dependent kind waits for the fetched message.
+        ("video_note", None, None, false),
         ("animation", Some("video/mp4"), None, true),
         ("document", Some("video/mp4"), Some("clip.mp4"), true),
         (
@@ -139,6 +140,43 @@ fn media_exclusions_mark_matching_types_mimes_and_extensions_filtered() {
             "{kind} {mime:?} {name:?}"
         );
     }
+}
+
+#[test]
+fn stored_rows_do_not_guess_video_attribute_from_mime() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config::from_map([
+        ("BACKUP_PATH", dir.path().to_str().unwrap()),
+        ("EXCLUDE_MEDIA_TYPES", "video"),
+    ])
+    .unwrap();
+    for (kind, mime, name) in [
+        ("video_note", None, None),
+        (
+            "animation",
+            Some("application/octet-stream"),
+            Some("clip.bin"),
+        ),
+        ("webpage", Some("video/mp4"), Some("41.mp4")),
+        ("sticker", Some("video/webm"), Some("sticker.webm")),
+    ] {
+        assert!(
+            !filtered(&cfg.media, kind, mime, name),
+            "uncertain Video attribute: {kind} {mime:?} {name:?}"
+        );
+    }
+    assert!(filtered(&cfg.media, "video", None, None));
+    let cfg = Config::from_map([
+        ("BACKUP_PATH", dir.path().to_str().unwrap()),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+    ])
+    .unwrap();
+    assert!(filtered(
+        &cfg.media,
+        "webpage",
+        Some("video/mp4"),
+        Some("41.mp4")
+    ));
 }
 
 #[tokio::test]
@@ -470,6 +508,71 @@ async fn pending_media_revealed_as_excluded_records_filtered_without_spending_at
         .await
         .unwrap();
     assert_eq!((r.cleared, r.downloaded), (1, 1));
+}
+
+// A pending animation with Animated and Video attributes is excluded by
+// EXCLUDE_MEDIA_TYPES=video even when its MIME is generic. The fetched
+// message, not its MIME, decides the Video attribute.
+#[tokio::test]
+async fn pending_animation_uses_fetched_video_attribute_for_exclusion() {
+    let (dir, db) = fixture().await;
+    pending(&db).await;
+    sql(
+        &db,
+        "UPDATE media SET type='animation' WHERE account_id=1 AND id='v'",
+    )
+    .await;
+    let cfg = Config::from_map([
+        ("BACKUP_PATH", dir.path().to_str().unwrap()),
+        ("EXCLUDE_MEDIA_TYPES", "video"),
+    ])
+    .unwrap();
+    let mut animation = document(41, 3);
+    if let Some(e::MessageMedia::Document(media)) = &mut animation.media
+        && let Some(e::Document::Document(doc)) = &mut media.document
+    {
+        doc.mime_type = "application/octet-stream".into();
+        doc.attributes = vec![
+            e::DocumentAttribute::Animated,
+            t::DocumentAttributeVideo {
+                round_message: false,
+                supports_streaming: false,
+                nosound: false,
+                duration: 1.0,
+                w: 640,
+                h: 360,
+                preload_prefix_size: None,
+                video_start_ts: None,
+                video_codec: None,
+            }
+            .into(),
+            t::DocumentAttributeFilename {
+                file_name: "clip.bin".into(),
+            }
+            .into(),
+        ];
+    }
+    let r = pass(&db, &cfg)
+        .drain(&Fake(animation, Action::Unexpected), 1)
+        .await
+        .unwrap();
+    assert_eq!((r.skipped, r.failed, r.downloaded), (1, 0, 0));
+    let state: (String, String, String, i32) = rows!(
+        &db,
+        fetch_one,
+        "SELECT skip_reason,type,mime_type,download_attempts
+         FROM media WHERE account_id=1 AND id='v'"
+    )
+    .unwrap();
+    assert_eq!(
+        state,
+        (
+            "filtered".into(),
+            "animation".into(),
+            "application/octet-stream".into(),
+            0
+        )
+    );
 }
 
 fn rich(text: &str, part: bool) -> e::RichMessage {

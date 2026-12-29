@@ -122,46 +122,16 @@ pub(super) fn filtered_with(
         || cfg.media_excluded(Some(kind), mime, exclude_name, video_attribute)
 }
 
-fn stored_video_attribute(kind: &str, mime: Option<&str>) -> bool {
-    // Stored rows do not keep the document attributes. A round video or a
-    // video animation, video sticker or link preview stands in for Telegram's
-    // video attribute on old rows.
-    kind == "video_note"
-        || matches!(kind, "animation" | "sticker" | "webpage")
-            && mime.is_some_and(|mime| {
-                mime.split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-                    .starts_with("video/")
-            })
-}
-
-pub(super) fn filtered_names(
-    cfg: &MediaConfig,
-    kind: &str,
-    mime: Option<&str>,
-    allow_name: Option<&str>,
-    exclude_name: Option<&str>,
-) -> bool {
-    filtered_with(
-        cfg,
-        kind,
-        mime,
-        allow_name,
-        exclude_name,
-        stored_video_attribute(kind, mime),
-    )
-}
-
+/// Policy for a stored row, whose document attributes are not kept. Only
+/// known type, MIME and extension exclusions can be applied without the
+/// message; Video attribute exclusions wait for the fetched message.
 pub(super) fn filtered(
     cfg: &MediaConfig,
     kind: &str,
     mime: Option<&str>,
     name: Option<&str>,
 ) -> bool {
-    filtered_names(cfg, kind, mime, name, name)
+    filtered_with(cfg, kind, mime, name, name, false)
 }
 
 /// 9.x's SQL mirror of the document filter (`_document_mime_condition`). It is
@@ -489,21 +459,6 @@ fn observe(
         )
         .ok()?
     };
-    // The allow-list reads the name Telegram sent; extensions use the stored
-    // or generated filename that the archive would keep.
-    let reason = if filtered_names(
-        cfg,
-        kind,
-        Some(&doc.mime_type),
-        Some(&doc.name),
-        Some(&name),
-    ) {
-        Some("filtered")
-    } else if size > cfg.get_max_media_size_bytes() {
-        Some("oversize")
-    } else {
-        None
-    };
     let (photo, document) = match m.media.as_ref()? {
         e::MessageMedia::Photo(p) => (p.photo.as_ref(), None),
         e::MessageMedia::Document(d) => (None, d.document.as_ref()),
@@ -515,6 +470,31 @@ fn observe(
             (photo, document)
         }
         _ => return None,
+    };
+    let video_attribute = matches!(
+        document,
+        Some(e::Document::Document(d))
+            if d.attributes
+                .iter()
+                .any(|a| matches!(a, e::DocumentAttribute::Video(_)))
+    );
+    // The allow-list reads the name Telegram sent; extensions use the stored
+    // or generated filename that the archive would keep. Video attribute
+    // exclusions use the selected document's fetched attributes, never a MIME
+    // guess.
+    let reason = if filtered_with(
+        cfg,
+        kind,
+        Some(&doc.mime_type),
+        Some(&doc.name),
+        Some(&name),
+        video_attribute,
+    ) {
+        Some("filtered")
+    } else if size > cfg.get_max_media_size_bytes() {
+        Some("oversize")
+    } else {
+        None
     };
     let mut dimensions = None;
     let mut duration = None;
