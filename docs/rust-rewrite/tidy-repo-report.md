@@ -31,7 +31,7 @@ Every public contract surface was checked from `d5fedcc9` to `330a3f77`:
 
 Every guard below was proven to fail on the unfixed state before the fix landed:
 
-1. [rust-audit.yml](../../.github/workflows/rust-audit.yml): runs pinned `cargo-audit v0.23.0` (SHA-256 verified) with `--ignore RUSTSEC-2023-0071`.
+1. [rust-audit.yml](../../.github/workflows/rust-audit.yml): runs pinned `cargo-audit v0.23.0` (SHA-256 verified) without advisory exceptions.
 2. [test_workflow_pins.py](../../tests/repo/test_workflow_pins.py): enforces full commit SHA pins, `persist-credentials: false`, `timeout-minutes`, permissions, indentless `steps:` lists, and both `*.yml` and `*.yaml` workflows.
 3. [test_init_auth.py](../../tests/repo/test_init_auth.py): proves `init_auth.sh` propagates non-zero exit codes from `docker`.
 4. [test_release_name.py](../../tests/repo/test_release_name.py): forbids the old repository address in [README.md](../../README.md) and [upgrading.md](../operations/upgrading.md).

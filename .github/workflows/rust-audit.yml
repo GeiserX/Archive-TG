@@ -56,8 +56,4 @@ jobs:
       - name: Audit rust/Cargo.lock against RustSec
         run: |
           set -euo pipefail
-          # Ignore RUSTSEC-2023-0071 (Marvin Attack in rsa 0.9.10): pulled in
-          # transitively by openidconnect, fix requires rsa >= 0.10.0, and this
-          # repository performs no RSA private-key operations (no RsaPrivateKey
-          # anywhere in rust/).
-          cargo-audit audit --file rust/Cargo.lock --ignore RUSTSEC-2023-0071
+          cargo-audit audit --file rust/Cargo.lock
