@@ -523,6 +523,12 @@ mod tests {
                 (
                     "EXCLUDE_CHAT_IDS",
                     other,
+                    ("PERSONAL_PRIORITY_CHAT_IDS", id.to_string().as_str()),
+                    true,
+                ),
+                (
+                    "EXCLUDE_CHAT_IDS",
+                    other,
                     ("SKIP_MEDIA_CHAT_IDS", id.to_string().as_str()),
                     true,
                 ),
@@ -602,7 +608,7 @@ mod tests {
         if !delete_fixture::inspect_warnings(
             "dialogs::exclusions::tests::sqlite_exact_exclusions",
             "EXCLUDE_DELETE_EXISTING",
-            30,
+            36,
         ) {
             exact_exclusions(false).await;
         }
