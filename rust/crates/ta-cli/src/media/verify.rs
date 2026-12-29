@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
     Reader, e,
-    pending::{Transfer, download_limit, filtered, parallel, timed, waited, youtube},
+    pending::{Transfer, declined, download_limit, parallel, timed, waited, youtube},
     rows,
 };
 use std::{fs::File, io};
@@ -14,9 +14,13 @@ use ta_telegram::{Download, DownloadOptions, Error, FileOutcome};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 
-/// The file that the row with this file name holds.
-fn attachment(media: &e::MessageMedia, name: Option<&str>, max: u64) -> Option<(i64, Download)> {
-    let (photo, document, cover) = match media {
+/// The photo or the document that the row with this file name holds, and the ID
+/// of the cover photo that names a preview's document.
+fn rendition<'a>(
+    media: &'a e::MessageMedia,
+    name: Option<&str>,
+) -> Option<(Option<&'a e::Photo>, Option<&'a e::Document>, Option<i64>)> {
+    Some(match media {
         e::MessageMedia::Photo(p) => (p.photo.as_ref(), None, None),
         e::MessageMedia::Document(d) => (None, d.document.as_ref(), None),
         e::MessageMedia::WebPage(w) => {
@@ -32,7 +36,12 @@ fn attachment(media: &e::MessageMedia, name: Option<&str>, max: u64) -> Option<(
             }
         }
         _ => return None,
-    };
+    })
+}
+
+/// The file that the row with this file name holds.
+fn attachment(media: &e::MessageMedia, name: Option<&str>, max: u64) -> Option<(i64, Download)> {
+    let (photo, document, cover) = rendition(media, name)?;
     if let Some(e::Photo::Photo(p)) = photo {
         Some((p.id, Download::photo(p, max).ok()?))
     } else if let Some(e::Document::Document(d)) = document {
@@ -55,33 +64,28 @@ fn cover_photo(name: Option<&str>, document: &e::Document) -> bool {
 /// The download settings exclude this attachment now. The archived row and its
 /// file stay as they are.
 fn excluded(cfg: &MediaConfig, row: &MediaRow, media: &e::MessageMedia) -> bool {
-    let document = match media {
-        e::MessageMedia::Document(d) => d.document.as_ref(),
-        e::MessageMedia::WebPage(w) => match &w.webpage {
-            e::WebPage::Page(page) => page.document.as_ref(),
-            _ => None,
-        },
+    let document = match rendition(media, row.file_name.as_deref()) {
+        Some((_, Some(e::Document::Document(d)), _)) => Some(d),
         _ => None,
     };
-    let document = match document {
-        Some(e::Document::Document(d)) => Some(d),
-        _ => None,
-    };
-    let name = document.and_then(|d| {
-        d.attributes.iter().find_map(|a| match a {
-            e::DocumentAttribute::Filename(f) => Some(f.file_name.as_str()),
-            _ => None,
-        })
-    });
+    let mut original = None;
+    let mut video_attribute = false;
+    for attribute in document.iter().flat_map(|d| &d.attributes) {
+        match attribute {
+            e::DocumentAttribute::Filename(f) => {
+                original.get_or_insert(f.file_name.as_str());
+            }
+            e::DocumentAttribute::Video(_) => video_attribute = true,
+            _ => {}
+        }
+    }
     let mime = document.map(|d| d.mime_type.as_str());
-    let video_attribute = document.is_some_and(|d| {
-        d.attributes
-            .iter()
-            .any(|a| matches!(a, e::DocumentAttribute::Video(_)))
-    });
+    let stored = row.file_name.as_deref();
+    let name = original
+        .filter(|name| !name.is_empty())
+        .or_else(|| stored.map(ta_messages::media_display_filename));
     (!cfg.download_youtube_videos && youtube(media))
-        || filtered(cfg, &row.kind, mime, name)
-        || cfg.media_excluded(Some(&row.kind), mime, name, video_attribute)
+        || declined(cfg, &row.kind, mime, original, name, video_attribute)
 }
 
 async fn matches_current(
@@ -944,6 +948,50 @@ mod tests {
             }
             let seen = source.1.into_inner().unwrap();
             assert_eq!(seen, asked.into_iter().collect::<Vec<_>>(), "{key}={value}");
+        }
+    }
+
+    // An exclusion looks at the file that the row holds: the cover photo of a
+    // preview is no video, and a file without a name of its own has the one it
+    // was stored under.
+    #[tokio::test]
+    async fn verification_applies_an_exclusion_to_the_file_the_row_holds() {
+        use super::super::tests::{as_video, covered, photo};
+        let refresh = refresh_policy("MEDIA_REFRESH_MAX_ATTEMPTS", None);
+        let preview = || as_video(covered(41, 90), "video/mp4");
+        let (types, mimes, names) = (
+            "EXCLUDE_MEDIA_TYPES",
+            "EXCLUDE_MEDIA_MIME_TYPES",
+            "EXCLUDE_MEDIA_EXTENSIONS",
+        );
+        for (setting, value, kind, name, message, fetched) in [
+            (types, "video", "webpage", "41.jpg", preview(), true),
+            (mimes, "video/*", "webpage", "41.jpg", preview(), true),
+            (names, "mp4", "webpage", "41.jpg", preview(), true),
+            (types, "video", "webpage", "41.mp4", preview(), false),
+            (mimes, "video/*", "webpage", "41.mp4", preview(), false),
+            (names, "jpg", "webpage", "41.jpg", preview(), false),
+            (names, "jpg", "photo", "41.jpg", photo(41, 3), false),
+            (names, "png", "photo", "41.jpg", photo(41, 3), true),
+            (names, "txt", "document", "41.txt", document(41, 3), false),
+            (names, "pdf", "document", "41.txt", document(41, 3), true),
+        ] {
+            let (dir, db) = super::super::tests::fixture().await;
+            let root = dir.path().to_str().unwrap();
+            let cfg = Config::from_map([("BACKUP_PATH", root), (setting, value)]).unwrap();
+            std::fs::create_dir_all(&cfg.media_path).unwrap();
+            let source = Asked(message, Default::default());
+            let row = MediaRow {
+                kind: kind.into(),
+                file_name: Some(name.into()),
+                ..video()
+            };
+            let result = transfer(&db, &source, &cfg, &refresh, &row, 1)
+                .await
+                .unwrap();
+            assert_eq!(result.is_ok(), fetched, "{setting}={value} {name}");
+            let saves = source.1.into_inner().unwrap().len();
+            assert_eq!(saves, usize::from(fetched), "{setting}={value} {name}");
         }
     }
 

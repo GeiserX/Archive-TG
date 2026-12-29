@@ -516,9 +516,9 @@ fn media_exclusions_validate_and_match() {
     assert!(media.exclude_media_extensions.contains(".mp4"));
     assert!(media.exclude_media_extensions.contains(".mkv"));
     assert!(
-        media.exclude_media_extensions.contains(".webm"),
+        media.exclude_media_mime_extensions.contains(".webm"),
         "a wildcard MIME type adds its known extensions: {:?}",
-        media.exclude_media_extensions
+        media.exclude_media_mime_extensions
     );
     for (kind, mime, name, video, excluded) in [
         (Some("video"), None, None, false, true),
@@ -571,6 +571,40 @@ fn media_exclusions_validate_and_match() {
     ] {
         let error = Config::from_map([(key, bad)]).unwrap_err().to_string();
         assert!(error.contains(key), "{key}={bad}: {error}");
+    }
+}
+
+// `video/*` brings `.ts` with it, and most files with that ending are
+// TypeScript. So a name counts for a MIME exclusion only when the declared
+// type says nothing. A listed extension counts for every file.
+#[test]
+fn a_mime_exclusion_reads_the_name_only_without_a_useful_declared_type() {
+    let by_mime = Config::from_map([("EXCLUDE_MEDIA_MIME_TYPES", "video/*")]).unwrap();
+    let by_name = Config::from_map([("EXCLUDE_MEDIA_EXTENSIONS", "ts, mp4,mov")]).unwrap();
+    for (mime, name, mime_declines, name_declines) in [
+        (Some("text/plain"), "app.ts", false, true),
+        (Some("application/typescript"), "index.ts", false, true),
+        (Some("text/plain; charset=utf-8"), "app.ts", false, true),
+        (Some("application/octet-stream"), "CLIP.MOV", true, true),
+        (Some("Binary/Octet-Stream; a=b"), "clip.mp4 ", true, true),
+        (Some(""), "clip.mov", true, true),
+        (None, "clip.mp4", true, true),
+        (None, "dir.mp4/clip.mov", true, true),
+        // No extension: a hidden file, a folder and a bare word.
+        (None, ".mp4", false, false),
+        (None, "clip.mp4/notes", false, false),
+        (None, "mp4", false, false),
+        (Some("video/mp4"), "clip", true, false),
+    ] {
+        for (config, declines) in [(&by_mime, mime_declines), (&by_name, name_declines)] {
+            assert_eq!(
+                config
+                    .media
+                    .media_excluded(Some("document"), mime, Some(name), false),
+                declines,
+                "{mime:?} {name:?}"
+            );
+        }
     }
 }
 

@@ -2138,6 +2138,16 @@ fn excluded_media_keeps_metadata_and_filter_precedes_size() {
             false,
         ),
         ("application/pdf", "report.pdf", vec![], "document", false),
+        // The declared type says that it is no video.
+        ("text/plain", "app.ts", vec![], "document", false),
+        // A hidden file has no extension, also once its ID is in front.
+        (
+            "application/octet-stream",
+            ".mkv",
+            vec![],
+            "document",
+            false,
+        ),
     ] {
         let mut m = raw(8);
         let media = document(mime, name, attrs, if filtered { 2 << 20 } else { 3 });

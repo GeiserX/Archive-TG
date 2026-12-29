@@ -168,10 +168,12 @@ impl Attachment {
         let (mime, name) = self.document.as_ref().map_or((None, &self.name), |d| {
             (Some(d.mime_type.as_str()), &d.name)
         });
+        // A file without a name counts under the generated one, as in a backup.
+        let shown = if name.is_empty() { &self.name } else { name };
         cfg.should_download_media_type(Some(self.kind))
             && (!self.youtube || cfg.download_youtube_videos)
             && (self.kind != "document" || cfg.document_mime_allowed(mime, Some(name)))
-            && !cfg.media_excluded(Some(self.kind), mime, Some(name), self.video_attribute)
+            && !cfg.media_excluded(Some(self.kind), mime, Some(shown), self.video_attribute)
     }
 
     /// Whether the settings let the listener download this file.

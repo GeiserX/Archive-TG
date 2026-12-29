@@ -273,7 +273,9 @@ fn observe(media: &e::MessageMedia, config: &MediaConfig) -> Option<Observation>
         || config.media_excluded(
             Some(kind),
             meta.mime.as_deref(),
-            meta.name.as_deref(),
+            meta.name
+                .as_deref()
+                .map(ta_messages::media_display_filename),
             video_attribute,
         )
     {

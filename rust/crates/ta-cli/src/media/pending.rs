@@ -128,8 +128,23 @@ pub(super) fn filtered(
                     .to_ascii_lowercase()
                     .starts_with("video/")
             });
+    let shown = name.map(ta_messages::media_display_filename);
+    declined(cfg, kind, mime, name, shown, video_attribute)
+}
+
+/// [filtered] for a live attachment. The document filter reads `original`, the
+/// name that the sender gave. The exclusions read `name`, which is the generated
+/// one for a file without a name.
+pub(super) fn declined(
+    cfg: &MediaConfig,
+    kind: &str,
+    mime: Option<&str>,
+    original: Option<&str>,
+    name: Option<&str>,
+    video_attribute: bool,
+) -> bool {
     !cfg.should_download_media_type(Some(kind))
-        || (kind == "document" && !document_kept(cfg, mime, name))
+        || (kind == "document" && !document_kept(cfg, mime, original))
         || cfg.media_excluded(Some(kind), mime, name, video_attribute)
 }
 
@@ -447,13 +462,6 @@ fn observe(
     let size = i64::try_from(doc.size).ok()?;
     let kind = file.kind;
     file.download.max_bytes = cfg.get_max_media_size_bytes() as u64;
-    let reason = if filtered(cfg, kind, Some(&doc.mime_type), Some(&doc.name)) {
-        Some("filtered")
-    } else if size > cfg.get_max_media_size_bytes() {
-        Some("oversize")
-    } else {
-        None
-    };
     let id = file.id.to_string();
     let name = if doc.name.is_empty() {
         ta_messages::fallback_media_filename(Some(&id), kind, Some(&doc.mime_type), None)
@@ -479,6 +487,7 @@ fn observe(
     };
     let mut dimensions = None;
     let mut duration = None;
+    let mut video_attribute = false;
     if let Some(e::Photo::Photo(p)) = photo {
         dimensions = p.sizes.iter().find_map(|s| match s {
             e::PhotoSize::Size(v) if i64::from(v.size) == size => Some((v.w, v.h)),
@@ -492,6 +501,7 @@ fn observe(
             match attr {
                 e::DocumentAttribute::Audio(a) => duration = Some(a.duration),
                 e::DocumentAttribute::Video(v) => {
+                    video_attribute = true;
                     dimensions = Some((v.w, v.h));
                     // Unknown, as in 9.x, rather than a false length.
                     let seconds = v.duration.round_ties_even();
@@ -503,6 +513,20 @@ fn observe(
         }
     }
     let (width, height) = dimensions.unzip();
+    let reason = if declined(
+        cfg,
+        kind,
+        Some(&doc.mime_type),
+        Some(&doc.name),
+        Some(ta_messages::media_display_filename(&name)),
+        video_attribute,
+    ) {
+        Some("filtered")
+    } else if size > cfg.get_max_media_size_bytes() {
+        Some("oversize")
+    } else {
+        None
+    };
     Some(Live {
         file,
         name,
@@ -1201,6 +1225,10 @@ impl Pass<'_> {
         mapping.media.max_media_size_mb = 0;
         mapping.media.download_media_types.clear();
         mapping.media.download_document_mime_types.clear();
+        mapping.media.exclude_media_types.clear();
+        mapping.media.exclude_media_mime_types.clear();
+        mapping.media.exclude_media_mime_extensions.clear();
+        mapping.media.exclude_media_extensions.clear();
         let mut scope = mapping.for_account(index).ok_or(ArchiveError::Invalid)?;
         scope.filters.skip_media_chat_ids.clone_from(self.skip);
         'chats: for (chat, mut items) in chats {

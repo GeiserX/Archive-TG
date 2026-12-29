@@ -2,8 +2,8 @@
 use super::super::{
     Replies,
     tests::{
-        Scripted, archive, chunk, document, fixture, found, message, sql, strict, wait, wired,
-        youtube_page,
+        Scripted, archive, as_video, chunk, covered, document, fixture, found, message, photo, sql,
+        strict, wait, wired, youtube_page,
     },
 };
 use super::*;
@@ -430,6 +430,89 @@ async fn live_mime_and_size_are_saved_without_spending_attempts_and_relaxation_r
         .await
         .unwrap();
     assert_eq!((r.cleared, r.downloaded), (1, 1));
+}
+
+// An old row can hold no MIME type and no name, so only the live message shows
+// that an exclusion declines the file. That costs no attempt.
+#[tokio::test]
+async fn an_exclusion_that_only_the_live_message_shows_spends_no_attempt() {
+    let named = |name: &str| {
+        let mut m = document(41, 3);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(d)) = &mut media.document
+        {
+            let file_name = name.into();
+            d.mime_type = "application/octet-stream".into();
+            d.attributes = vec![t::DocumentAttributeFilename { file_name }.into()];
+        }
+        m
+    };
+    let (types, mimes, names) = (
+        "EXCLUDE_MEDIA_TYPES",
+        "EXCLUDE_MEDIA_MIME_TYPES",
+        "EXCLUDE_MEDIA_EXTENSIONS",
+    );
+    let unknown = "application/octet-stream";
+    for (case, kind, setting, value, live) in [
+        (
+            "MIME type",
+            "document",
+            mimes,
+            "video/*",
+            as_video(document(41, 3), "video/mp4"),
+        ),
+        (
+            "video attribute",
+            "document",
+            types,
+            "video",
+            as_video(document(41, 3), unknown),
+        ),
+        (
+            "video attribute of a preview",
+            "webpage",
+            types,
+            "video",
+            as_video(covered(41, 90), unknown),
+        ),
+        (
+            "name for a MIME type",
+            "document",
+            mimes,
+            "video/*",
+            named("CLIP.MOV"),
+        ),
+        ("name", "document", names, "mov", named("CLIP.MOV")),
+        ("name of a photo", "photo", names, "jpg", photo(41, 3)),
+    ] {
+        let (dir, db) = fixture().await;
+        pending(&db).await;
+        let _: (String,) = rows!(
+            &db,
+            fetch_one,
+            "UPDATE media SET type=$1,mime_type=NULL WHERE account_id=1 AND id='v' RETURNING id",
+            kind
+        )
+        .unwrap();
+        let root = dir.path().to_str().unwrap();
+        let cfg = Config::from_map([("BACKUP_PATH", root), (setting, value)]).unwrap();
+        // The second run finds the row as the first one left it.
+        for _ in 0..2 {
+            let source = Fake(live.clone(), Action::Unexpected);
+            pass(&db, &cfg).drain(&source, 1).await.unwrap();
+            let state: (Option<String>, i32) = rows!(
+                &db,
+                fetch_one,
+                "SELECT skip_reason,download_attempts FROM media WHERE account_id=1 AND id='v'"
+            )
+            .unwrap();
+            assert_eq!(state, (Some("filtered".into()), 0), "{case}");
+        }
+        let relaxed = config(&dir);
+        let source = Fake(live, Action::Save);
+        let report = pass(&db, &relaxed).drain(&source, 1).await.unwrap();
+        assert_eq!((report.cleared, report.downloaded), (1, 1), "{case}");
+    }
 }
 
 fn rich(text: &str, part: bool) -> e::RichMessage {

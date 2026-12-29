@@ -1358,6 +1358,39 @@ async fn excluded_live_video_is_recorded_without_a_download() {
     }
 }
 
+// A voice message has no name of its own. The extension of the name that it
+// would be stored under counts, as in the scheduled backup.
+#[tokio::test]
+async fn an_excluded_extension_declines_a_live_file_without_a_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    let cfg = config(&[("BACKUP_PATH", base), ("EXCLUDE_MEDIA_EXTENSIONS", "ogg")]);
+    let (mut listener, pool) = setup(&cfg).await;
+    let mut m = doc(12345);
+    if let Some(e::MessageMedia::Document(media)) = &mut m.media
+        && let Some(e::Document::Document(document)) = &mut media.document
+    {
+        document.mime_type = "audio/ogg".into();
+        document.attributes = vec![
+            t::DocumentAttributeAudio {
+                voice: true,
+                duration: 1,
+                title: None,
+                performer: None,
+                waveform: None,
+            }
+            .into(),
+        ];
+    }
+    listener
+        .apply(&mut NoTransfer, &batch(vec![new(m)]))
+        .await
+        .unwrap();
+    let stored = "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=7 AND id=2";
+    assert_eq!(scalar(&pool, stored).await, 1);
+    assert_eq!(scalar(&pool, "SELECT count(*) FROM media").await, 0);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn live_copy_of_a_shared_document_has_a_media_row_at_acknowledgement() {

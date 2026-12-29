@@ -23,6 +23,9 @@ pub struct MediaConfig {
     pub download_document_mime_extensions: BTreeSet<String>,
     pub exclude_media_types: BTreeSet<String>,
     pub exclude_media_mime_types: BTreeSet<String>,
+    /// The known extensions of `exclude_media_mime_types`. They count only for a
+    /// file without a useful declared type.
+    pub exclude_media_mime_extensions: BTreeSet<String>,
     pub exclude_media_extensions: BTreeSet<String>,
     pub download_chat_description: bool,
     pub media_open_cmd: String,
@@ -63,6 +66,14 @@ fn media_types(key: &str, raw: &str) -> Result<BTreeSet<String>> {
     Ok(types)
 }
 
+/// The extension of a file name in lower case, with its dot. A hidden file such
+/// as `.mp4` has none.
+fn extension(file_name: &str) -> Option<String> {
+    let name = file_name.rsplit('/').next()?.trim_start_matches('.');
+    let (_, extension) = name.rsplit_once('.')?;
+    Some(format!(".{}", extension.to_lowercase()))
+}
+
 impl MediaConfig {
     pub(crate) fn parse(env: &Env, warnings: &mut Vec<&'static str>) -> Result<Self> {
         let download_media = env.flag("DOWNLOAD_MEDIA", true)?;
@@ -96,7 +107,7 @@ impl MediaConfig {
         let exclude_media_mime_types: BTreeSet<_> = csv(env.raw("EXCLUDE_MEDIA_MIME_TYPES"))
             .map(normalize_mime)
             .collect();
-        let mut exclude_media_extensions = BTreeSet::new();
+        let mut exclude_media_mime_extensions = BTreeSet::new();
         for mime in &exclude_media_mime_types {
             if !mime
                 .split_once('/')
@@ -108,10 +119,11 @@ impl MediaConfig {
                 ));
             }
             if let Some(exts) = mime_guess::get_mime_extensions_str(mime) {
-                exclude_media_extensions
+                exclude_media_mime_extensions
                     .extend(exts.iter().map(|e| format!(".{}", e.to_lowercase())));
             }
         }
+        let mut exclude_media_extensions = BTreeSet::new();
         for raw in csv(env.raw("EXCLUDE_MEDIA_EXTENSIONS")) {
             let extension = raw.trim().trim_start_matches('.').to_ascii_lowercase();
             if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -143,6 +155,7 @@ impl MediaConfig {
             download_document_mime_extensions: extensions,
             exclude_media_types,
             exclude_media_mime_types,
+            exclude_media_mime_extensions,
             exclude_media_extensions,
             download_chat_description: env.flag("DOWNLOAD_CHAT_DESCRIPTION", false)?,
             media_open_cmd: env.trimmed("MEDIA_OPEN_CMD").into(),
@@ -186,18 +199,10 @@ impl MediaConfig {
                     .contains(&normalize_mime(m))
             })
             || file_name
-                .and_then(|f| {
-                    f.rsplit('/')
-                        .next()?
-                        .trim_start_matches('.')
-                        .rsplit_once('.')
-                })
-                .map(|(_, extension)| extension)
-                .is_some_and(|e| {
-                    self.download_document_mime_extensions
-                        .contains(&format!(".{}", e.to_lowercase()))
-                })
+                .and_then(extension)
+                .is_some_and(|e| self.download_document_mime_extensions.contains(&e))
     }
+
     /// Whether any exclusion setting declines this attachment. A video
     /// document Telegram labels without a video MIME type still counts when
     /// the `video` type is excluded.
@@ -213,30 +218,29 @@ impl MediaConfig {
         {
             return true;
         }
-        if let Some(mime) = mime {
-            let mime = normalize_mime(mime);
-            if self.exclude_media_mime_types.contains(&mime)
-                || self.exclude_media_mime_types.iter().any(|pattern| {
-                    pattern.strip_suffix("/*").is_some_and(|top| {
-                        mime.strip_prefix(top)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                    })
+        let mime = mime.map(normalize_mime).unwrap_or_default();
+        if self.exclude_media_mime_types.contains(&mime)
+            || self.exclude_media_mime_types.iter().any(|pattern| {
+                pattern.strip_suffix("/*").is_some_and(|top| {
+                    mime.strip_prefix(top)
+                        .is_some_and(|rest| rest.starts_with('/'))
                 })
-            {
-                return true;
-            }
+            })
+        {
+            return true;
         }
-        if let Some(name) = file_name {
-            let name = name.trim_end().to_ascii_lowercase();
-            if self
-                .exclude_media_extensions
-                .iter()
-                .any(|extension| name.ends_with(extension))
-            {
-                return true;
-            }
-        }
-        false
+        // A MIME type names endings that other files have too: `.ts` is video
+        // and TypeScript. The declared type decides when it says anything.
+        let unknown = matches!(
+            mime.as_str(),
+            "" | "application/octet-stream" | "binary/octet-stream"
+        );
+        file_name
+            .and_then(|name| extension(name.trim_end()))
+            .is_some_and(|e| {
+                self.exclude_media_extensions.contains(&e)
+                    || (unknown && self.exclude_media_mime_extensions.contains(&e))
+            })
     }
 
     pub fn should_delete_youtube_videos(&self) -> bool {
