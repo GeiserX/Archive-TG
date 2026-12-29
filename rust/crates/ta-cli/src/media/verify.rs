@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
     Reader, e,
-    pending::{Transfer, download_limit, filtered, parallel, timed, waited, youtube},
-    rows,
+    pending::{Transfer, download_limit, filtered_with, parallel, timed, waited, youtube},
+    rows, t,
 };
 use std::{fs::File, io};
 use ta_capture::RefreshPolicy;
@@ -14,8 +14,16 @@ use ta_telegram::{Download, DownloadOptions, Error, FileOutcome};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 
-/// The file that the row with this file name holds.
-fn attachment(media: &e::MessageMedia, name: Option<&str>, max: u64) -> Option<(i64, Download)> {
+enum Selected<'a> {
+    Photo(&'a t::Photo),
+    Document {
+        document: &'a t::Document,
+        cover: Option<i64>,
+    },
+}
+
+/// The rendition the row with this file name holds.
+fn selected<'a>(media: &'a e::MessageMedia, name: Option<&str>) -> Option<Selected<'a>> {
     let (photo, document, cover) = match media {
         e::MessageMedia::Photo(p) => (p.photo.as_ref(), None, None),
         e::MessageMedia::Document(d) => (None, d.document.as_ref(), None),
@@ -34,12 +42,22 @@ fn attachment(media: &e::MessageMedia, name: Option<&str>, max: u64) -> Option<(
         _ => return None,
     };
     if let Some(e::Photo::Photo(p)) = photo {
-        Some((p.id, Download::photo(p, max).ok()?))
+        Some(Selected::Photo(p))
     } else if let Some(e::Document::Document(d)) = document {
-        let id = cover.unwrap_or(d.id);
-        Some((id, Download::document(d, max).ok()?))
+        Some(Selected::Document { document: d, cover })
     } else {
         None
+    }
+}
+
+/// The file that the row with this file name holds.
+fn attachment(media: &e::MessageMedia, name: Option<&str>, max: u64) -> Option<(i64, Download)> {
+    match selected(media, name)? {
+        Selected::Photo(p) => Some((p.id, Download::photo(p, max).ok()?)),
+        Selected::Document { document, cover } => {
+            let id = cover.unwrap_or(document.id);
+            Some((id, Download::document(document, max).ok()?))
+        }
     }
 }
 
@@ -55,33 +73,55 @@ fn cover_photo(name: Option<&str>, document: &e::Document) -> bool {
 /// The download settings exclude this attachment now. The archived row and its
 /// file stay as they are.
 fn excluded(cfg: &MediaConfig, row: &MediaRow, media: &e::MessageMedia) -> bool {
-    let document = match media {
-        e::MessageMedia::Document(d) => d.document.as_ref(),
-        e::MessageMedia::WebPage(w) => match &w.webpage {
-            e::WebPage::Page(page) => page.document.as_ref(),
-            _ => None,
-        },
-        _ => None,
+    if !cfg.download_youtube_videos && youtube(media) {
+        return true;
+    }
+    let Some(selected) = selected(media, row.file_name.as_deref()) else {
+        return false;
     };
-    let document = match document {
-        Some(e::Document::Document(d)) => Some(d),
-        _ => None,
+    let (id, kind, mime, allow_name, video_attribute) = match selected {
+        Selected::Photo(photo) => (photo.id, "photo", None, None, false),
+        Selected::Document { document, cover } => {
+            let allow_name = document.attributes.iter().find_map(|a| match a {
+                e::DocumentAttribute::Filename(f) => Some(f.file_name.as_str()),
+                _ => None,
+            });
+            let video_attribute = document
+                .attributes
+                .iter()
+                .any(|a| matches!(a, e::DocumentAttribute::Video(_)));
+            (
+                cover.unwrap_or(document.id),
+                row.kind.as_str(),
+                Some(document.mime_type.as_str()),
+                allow_name,
+                video_attribute,
+            )
+        }
     };
-    let name = document.and_then(|d| {
-        d.attributes.iter().find_map(|a| match a {
-            e::DocumentAttribute::Filename(f) => Some(f.file_name.as_str()),
-            _ => None,
-        })
-    });
-    let mime = document.map(|d| d.mime_type.as_str());
-    let video_attribute = document.is_some_and(|d| {
-        d.attributes
-            .iter()
-            .any(|a| matches!(a, e::DocumentAttribute::Video(_)))
-    });
-    (!cfg.download_youtube_videos && youtube(media))
-        || filtered(cfg, &row.kind, mime, name)
-        || cfg.media_excluded(Some(&row.kind), mime, name, video_attribute)
+    let exclude_name = if let Some(name) = row.file_name.as_deref().filter(|name| !name.is_empty())
+    {
+        name.to_owned()
+    } else {
+        let id = id.to_string();
+        match allow_name.filter(|name| !name.is_empty()) {
+            Some(name) => ta_messages::try_build_media_filename(
+                &id,
+                name,
+                cfg.max_filename_bytes.max(0) as usize,
+            )
+            .unwrap_or_else(|_| name.to_owned()),
+            None => ta_messages::fallback_media_filename(Some(&id), kind, mime, None),
+        }
+    };
+    filtered_with(
+        cfg,
+        kind,
+        mime,
+        allow_name,
+        Some(&exclude_name),
+        video_attribute,
+    )
 }
 
 async fn matches_current(
@@ -1017,6 +1057,130 @@ mod tests {
         }
     }
 
+    fn photo_media(id: i64, size: i32) -> e::MessageMedia {
+        t::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo: Some(
+                t::Photo {
+                    id,
+                    has_stickers: false,
+                    access_hash: 0,
+                    file_reference: vec![],
+                    date: 0,
+                    dc_id: 1,
+                    video_sizes: None,
+                    sizes: vec![
+                        t::PhotoSize {
+                            r#type: "x".into(),
+                            w: 4,
+                            h: 2,
+                            size,
+                        }
+                        .into(),
+                    ],
+                }
+                .into(),
+            ),
+            ttl_seconds: None,
+            video: None,
+        }
+        .into()
+    }
+
+    fn covered_video_media() -> e::MessageMedia {
+        let mut media = super::super::tests::covered(41, 90).media.unwrap();
+        if let e::MessageMedia::WebPage(w) = &mut media
+            && let e::WebPage::Page(page) = &mut w.webpage
+            && let Some(e::Document::Document(document)) = &mut page.document
+        {
+            document.mime_type = "video/mp4".into();
+            document.attributes = vec![
+                t::DocumentAttributeVideo {
+                    round_message: false,
+                    supports_streaming: false,
+                    nosound: false,
+                    duration: 1.0,
+                    w: 640,
+                    h: 360,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                }
+                .into(),
+            ];
+        }
+        media
+    }
+
+    struct CoveredVideo;
+
+    impl Source for CoveredVideo {
+        async fn lookup(&self, _: i64, _: &[i32]) -> ta_telegram::Result<Replies> {
+            let mut message = super::super::tests::covered(41, 90);
+            message.media = Some(covered_video_media());
+            Ok([(1, Some(message))].into())
+        }
+    }
+
+    impl Transfer for CoveredVideo {
+        async fn save(
+            &self,
+            file: &Download,
+            path: &Path,
+            _: &DownloadOptions<'_>,
+        ) -> ta_telegram::Result<FileOutcome> {
+            let bytes = &b"abc"[..file.expected_bytes.unwrap() as usize];
+            std::fs::write(path, bytes)?;
+            Ok(FileOutcome::Saved {
+                bytes: bytes.len() as u64,
+            })
+        }
+    }
+
+    #[test]
+    fn exclusions_use_selected_rendition_and_effective_filename() {
+        let cfg = Config::from_map([("EXCLUDE_MEDIA_TYPES", "video")]).unwrap();
+        let mut row = video();
+        row.kind = "webpage".into();
+        let media = covered_video_media();
+        row.file_name = Some("41.jpg".into());
+        assert!(
+            !excluded(&cfg.media, &row, &media),
+            "cover photo is not the excluded video"
+        );
+        row.file_name = Some("41.mp4".into());
+        assert!(
+            excluded(&cfg.media, &row, &media),
+            "regular video rendition stays excluded"
+        );
+
+        let cfg = Config::from_map([("EXCLUDE_MEDIA_EXTENSIONS", "jpg")]).unwrap();
+        let media = photo_media(41, 2);
+        let mut row = video();
+        row.kind = "photo".into();
+        row.file_name = Some("41.jpg".into());
+        assert!(
+            excluded(&cfg.media, &row, &media),
+            "stored photo filename is matched"
+        );
+        row.file_name = None;
+        assert!(
+            excluded(&cfg.media, &row, &media),
+            "generated photo filename is matched"
+        );
+
+        let cfg = Config::from_map([("EXCLUDE_MEDIA_EXTENSIONS", "txt")]).unwrap();
+        let media = document(41, 3).media.unwrap();
+        let mut row = video();
+        row.kind = "document".into();
+        row.file_name = None;
+        assert!(
+            excluded(&cfg.media, &row, &media),
+            "generated unnamed document filename is matched"
+        );
+    }
+
     // A 9.x archive holds the video of such a preview under the photo's id.
     // Verification fetches the same file again. A row from before the video came
     // holds the photo, and gets no video in its place.
@@ -1037,6 +1201,42 @@ mod tests {
             let staged = std::fs::read(staged.path().join("media")).unwrap();
             assert_eq!(staged, bytes, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn verification_excludes_the_selected_rendition_and_stored_photo_name() {
+        let (dir, db) = super::super::tests::fixture().await;
+        let refresh = refresh_policy("MEDIA_REFRESH_MAX_ATTEMPTS", None);
+        let mut row = video();
+        row.kind = "webpage".into();
+        let cfg = Config::from_map([
+            ("BACKUP_PATH", dir.path().to_str().unwrap()),
+            ("EXCLUDE_MEDIA_TYPES", "video"),
+        ])
+        .unwrap();
+        std::fs::create_dir_all(&cfg.media_path).unwrap();
+        row.file_name = Some("41.jpg".into());
+        let (staged, _) = transfer(&db, &CoveredVideo, &cfg, &refresh, &row, 1)
+            .await
+            .unwrap()
+            .expect("cover photo stays repairable");
+        assert_eq!(std::fs::read(staged.path().join("media")).unwrap(), b"ab");
+        row.file_name = Some("41.mp4".into());
+        assert!(matches!(
+            transfer(&db, &CoveredVideo, &cfg, &refresh, &row, 1).await,
+            Ok(Err(Fetch::Unavailable))
+        ));
+
+        let cfg = Config::from_map([
+            ("BACKUP_PATH", dir.path().to_str().unwrap()),
+            ("EXCLUDE_MEDIA_EXTENSIONS", "jpg"),
+        ])
+        .unwrap();
+        row.file_name = Some("41.jpg".into());
+        assert!(matches!(
+            transfer(&db, &CoveredVideo, &cfg, &refresh, &row, 1).await,
+            Ok(Err(Fetch::Unavailable))
+        ));
     }
 
     // As in the retry pass: the wait is outside the limits and costs nothing.

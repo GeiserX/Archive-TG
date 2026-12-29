@@ -120,6 +120,36 @@ async fn only_log_chat_titles_puts_a_title_in_the_log() {
     );
 }
 
+/// Personal ordering can put an archived chat before a regular one. Each
+/// queue keeps its own count, and the archived heading appears when its first
+/// chat starts rather than only at the archived list's first position.
+#[test]
+fn mixed_archive_queue_tracks_each_progress_counter_separately() {
+    let mut progress = progress::Progress::default();
+    let log = ta_say::capture();
+    let id = |id| ta_backup::User {
+        id,
+        first_name: String::new(),
+    };
+    progress.list(false, &[id(-1)], &ta_config::Ids::new());
+    progress.list(true, &[id(-2)], &ta_config::Ids::new());
+    let mut archived = forum_dialog();
+    archived.archived = true;
+    archived.name = "Archived".into();
+    let regular = forum_dialog();
+    progress.start(-2, &archived, false, false);
+    progress.start(-1, &regular, false, false);
+    assert_eq!(
+        log.take(),
+        [
+            "INFO - telegram_archive.telegram_backup - Backing up 1 dialogs after filtering",
+            "INFO - telegram_archive.telegram_backup - Backing up 1 additional archived dialogs...",
+            "INFO - telegram_archive.telegram_backup -   [Archived 1/1]",
+            "INFO - telegram_archive.telegram_backup - [1/1] Backing up",
+        ]
+    );
+}
+
 /// The other person of a private chat is not named, with the setting too.
 #[test]
 fn a_private_chat_has_no_name_in_the_log() {

@@ -13,6 +13,9 @@ pub(crate) struct Progress {
     main: usize,
     archived: Vec<i64>,
     started: HashSet<i64>,
+    started_main: usize,
+    started_archived: usize,
+    archived_heading: bool,
     topics: bool,
 }
 
@@ -68,20 +71,22 @@ impl Progress {
             "title": dialog.name,
         });
         let title = ta_messages::chat_title_for_log(&entity, &json!({ "log_chat_titles": titles }));
-        let total = self.archived.len();
-        match self.archived.iter().position(|&id| id == chat) {
-            Some(at) => {
-                if at == 0 {
-                    info!("Backing up {total} additional archived dialogs...");
-                }
-                info!("  [Archived {}/{total}]{title}", at + 1);
+        if !both && self.archived.contains(&chat) {
+            let total = self.archived.len();
+            self.started_archived += 1;
+            if !self.archived_heading {
+                self.archived_heading = true;
+                info!("Backing up {total} additional archived dialogs...");
             }
-            None => info!(
+            info!("  [Archived {}/{total}]{title}", self.started_archived);
+        } else {
+            self.started_main += 1;
+            info!(
                 "[{}/{}] Backing up{}{title}",
-                self.started.len(),
+                self.started_main,
                 self.main,
                 if dialog.archived { " (archived)" } else { "" }
-            ),
+            );
         }
     }
 

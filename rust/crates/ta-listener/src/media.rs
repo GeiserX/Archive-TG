@@ -164,14 +164,20 @@ impl Attachment {
     // 9.x reports the kind even if live downloads are off, but respects
     // type, MIME and preview filters when choosing the indicator.
     pub fn allowed(&self, cfg: &ta_config::MediaConfig) -> bool {
-        // As the file came, not as the archive stores it.
-        let (mime, name) = self.document.as_ref().map_or((None, &self.name), |d| {
-            (Some(d.mime_type.as_str()), &d.name)
+        // The document allow-list reads the name Telegram sent. Extensions
+        // match the stored or generated filename the archive would keep.
+        let (mime, sent_name) = self.document.as_ref().map_or((None, None), |d| {
+            (Some(d.mime_type.as_str()), Some(d.name.as_str()))
         });
         cfg.should_download_media_type(Some(self.kind))
             && (!self.youtube || cfg.download_youtube_videos)
-            && (self.kind != "document" || cfg.document_mime_allowed(mime, Some(name)))
-            && !cfg.media_excluded(Some(self.kind), mime, Some(name), self.video_attribute)
+            && (self.kind != "document" || cfg.document_mime_allowed(mime, sent_name))
+            && !cfg.media_excluded(
+                Some(self.kind),
+                mime,
+                Some(&self.name),
+                self.video_attribute,
+            )
     }
 
     /// Whether the settings let the listener download this file.

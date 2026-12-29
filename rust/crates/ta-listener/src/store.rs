@@ -963,29 +963,33 @@ impl Listener<'_> {
             }
             Outcome::Inserted
         };
-        // A file that downloads later: its row commits with the message, so
-        // whatever stops the download, the retry pass finds it.
-        if let (Some((file, _)), Some(row_id)) = (file, storage.clone())
-            && self.files.worker.is_none()
-            && file.wanted(&self.config, c)
-        {
-            let attr = |k: &str| file.attrs[k].as_i64().and_then(|v| i32::try_from(v).ok());
-            tx.mark(alone).await?;
-            let written: Result<()> = async {
-                write!(&mut tx,"INSERT INTO media(account_id,id,chat_id,message_id,type,telegram_file_id,file_name,file_size,
-                    mime_type,width,height,duration,downloaded,created_at)
-                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13) ON CONFLICT(account_id,id) DO NOTHING",
-                    a,row_id,c,id,file.kind,&file.id,&file.name,file.attrs["file_size"].as_i64(),
-                    file.attrs["mime_type"].as_str(),attr("width"),attr("height"),attr("duration"),Stamp(now));
-                Ok(())
+        // A file that downloads later keeps a pending row, so whatever stops
+        // the download the retry pass finds it. A file the media policy
+        // filters is recorded as filtered without being downloaded, so
+        // relaxing the setting later lets the retry pass recover it.
+        if let (Some((file, _)), Some(row_id)) = (file, storage.clone()) {
+            let filtered = !file.allowed(&self.config.base.media);
+            let wanted = self.files.worker.is_none() && file.wanted(&self.config, c);
+            if filtered || wanted {
+                let attr = |k: &str| file.attrs[k].as_i64().and_then(|v| i32::try_from(v).ok());
+                let reason = filtered.then_some("filtered");
+                tx.mark(alone).await?;
+                let written: Result<()> = async {
+                    write!(&mut tx,"INSERT INTO media(account_id,id,chat_id,message_id,type,telegram_file_id,file_name,file_size,
+                        mime_type,width,height,duration,downloaded,created_at,skip_reason)
+                        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14) ON CONFLICT(account_id,id) DO NOTHING",
+                        a,row_id,c,id,file.kind,&file.id,&file.name,file.attrs["file_size"].as_i64(),
+                        file.attrs["mime_type"].as_str(),attr("width"),attr("height"),attr("duration"),Stamp(now),reason);
+                    Ok(())
+                }
+                .await;
+                let code = tx.settle(alone, written).await?;
+                if code.is_some() {
+                    // Without a row there is nothing to download into.
+                    storage = None;
+                }
+                lose("file row", code);
             }
-            .await;
-            let code = tx.settle(alone, written).await?;
-            if code.is_some() {
-                // Without a row there is nothing to download into.
-                storage = None;
-            }
-            lose("file row", code);
         }
         for doc in ta_messages::custom_emoji_ids_from_entities(&incoming["entities"]) {
             tx.emoji(doc).await?

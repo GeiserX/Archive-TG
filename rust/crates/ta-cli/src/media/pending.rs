@@ -109,16 +109,24 @@ type Fields = (
     Option<i64>,
 );
 
-pub(super) fn filtered(
+pub(super) fn filtered_with(
     cfg: &MediaConfig,
     kind: &str,
     mime: Option<&str>,
-    name: Option<&str>,
+    allow_name: Option<&str>,
+    exclude_name: Option<&str>,
+    video_attribute: bool,
 ) -> bool {
+    !cfg.should_download_media_type(Some(kind))
+        || (kind == "document" && !document_kept(cfg, mime, allow_name))
+        || cfg.media_excluded(Some(kind), mime, exclude_name, video_attribute)
+}
+
+fn stored_video_attribute(kind: &str, mime: Option<&str>) -> bool {
     // Stored rows do not keep the document attributes. A round video or a
     // video animation, video sticker or link preview stands in for Telegram's
     // video attribute on old rows.
-    let video_attribute = kind == "video_note"
+    kind == "video_note"
         || matches!(kind, "animation" | "sticker" | "webpage")
             && mime.is_some_and(|mime| {
                 mime.split(';')
@@ -127,10 +135,33 @@ pub(super) fn filtered(
                     .trim()
                     .to_ascii_lowercase()
                     .starts_with("video/")
-            });
-    !cfg.should_download_media_type(Some(kind))
-        || (kind == "document" && !document_kept(cfg, mime, name))
-        || cfg.media_excluded(Some(kind), mime, name, video_attribute)
+            })
+}
+
+pub(super) fn filtered_names(
+    cfg: &MediaConfig,
+    kind: &str,
+    mime: Option<&str>,
+    allow_name: Option<&str>,
+    exclude_name: Option<&str>,
+) -> bool {
+    filtered_with(
+        cfg,
+        kind,
+        mime,
+        allow_name,
+        exclude_name,
+        stored_video_attribute(kind, mime),
+    )
+}
+
+pub(super) fn filtered(
+    cfg: &MediaConfig,
+    kind: &str,
+    mime: Option<&str>,
+    name: Option<&str>,
+) -> bool {
+    filtered_names(cfg, kind, mime, name, name)
 }
 
 /// 9.x's SQL mirror of the document filter (`_document_mime_condition`). It is
@@ -447,13 +478,6 @@ fn observe(
     let size = i64::try_from(doc.size).ok()?;
     let kind = file.kind;
     file.download.max_bytes = cfg.get_max_media_size_bytes() as u64;
-    let reason = if filtered(cfg, kind, Some(&doc.mime_type), Some(&doc.name)) {
-        Some("filtered")
-    } else if size > cfg.get_max_media_size_bytes() {
-        Some("oversize")
-    } else {
-        None
-    };
     let id = file.id.to_string();
     let name = if doc.name.is_empty() {
         ta_messages::fallback_media_filename(Some(&id), kind, Some(&doc.mime_type), None)
@@ -464,6 +488,21 @@ fn observe(
             cfg.max_filename_bytes.max(0) as usize,
         )
         .ok()?
+    };
+    // The allow-list reads the name Telegram sent; extensions use the stored
+    // or generated filename that the archive would keep.
+    let reason = if filtered_names(
+        cfg,
+        kind,
+        Some(&doc.mime_type),
+        Some(&doc.name),
+        Some(&name),
+    ) {
+        Some("filtered")
+    } else if size > cfg.get_max_media_size_bytes() {
+        Some("oversize")
+    } else {
+        None
     };
     let (photo, document) = match m.media.as_ref()? {
         e::MessageMedia::Photo(p) => (p.photo.as_ref(), None),
@@ -1201,6 +1240,12 @@ impl Pass<'_> {
         mapping.media.max_media_size_mb = 0;
         mapping.media.download_media_types.clear();
         mapping.media.download_document_mime_types.clear();
+        // Metadata extraction must see the attachment even when today's
+        // policy excludes it, so the row can be marked filtered here instead
+        // of spending an attempt and being dropped before classification.
+        mapping.media.exclude_media_types.clear();
+        mapping.media.exclude_media_mime_types.clear();
+        mapping.media.exclude_media_extensions.clear();
         let mut scope = mapping.for_account(index).ok_or(ArchiveError::Invalid)?;
         scope.filters.skip_media_chat_ids.clone_from(self.skip);
         'chats: for (chat, mut items) in chats {

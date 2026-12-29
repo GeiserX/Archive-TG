@@ -432,6 +432,46 @@ async fn live_mime_and_size_are_saved_without_spending_attempts_and_relaxation_r
     assert_eq!((r.cleared, r.downloaded), (1, 1));
 }
 
+// A pending row with no stored MIME or name passes the queue. When Telegram
+// reveals a video MIME, extraction must still see the attachment so the row
+// becomes filtered without spending an attempt; relaxing it downloads later.
+#[tokio::test]
+async fn pending_media_revealed_as_excluded_records_filtered_without_spending_attempts() {
+    let (dir, db) = fixture().await;
+    pending(&db).await;
+    let mut cfg = Config::from_map([
+        ("BACKUP_PATH", dir.path().to_str().unwrap()),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+    ])
+    .unwrap();
+    let mut video = document(41, 3);
+    if let Some(e::MessageMedia::Document(media)) = &mut video.media
+        && let Some(e::Document::Document(doc)) = &mut media.document
+    {
+        doc.mime_type = "video/mp4".into();
+    }
+    let r = pass(&db, &cfg)
+        .drain(&Fake(video, Action::Unexpected), 1)
+        .await
+        .unwrap();
+    assert_eq!((r.skipped, r.failed, r.downloaded), (1, 0, 0));
+    let state: (String, String, i32) = rows!(
+        &db,
+        fetch_one,
+        "SELECT skip_reason,mime_type,download_attempts FROM media WHERE account_id=1 AND id='v'"
+    )
+    .unwrap();
+    assert_eq!(state, ("filtered".into(), "video/mp4".into(), 0));
+    cfg.media.exclude_media_types.clear();
+    cfg.media.exclude_media_mime_types.clear();
+    cfg.media.exclude_media_extensions.clear();
+    let r = pass(&db, &cfg)
+        .drain(&Fake(document(41, 3), Action::Save), 1)
+        .await
+        .unwrap();
+    assert_eq!((r.cleared, r.downloaded), (1, 1));
+}
+
 fn rich(text: &str, part: bool) -> e::RichMessage {
     t::RichMessage {
         rtl: false,
@@ -944,6 +984,9 @@ async fn a_stalled_refresh_in_the_retry_pass_stops_at_media_refresh_timeout_seco
     mapping.media.max_media_size_mb = 0;
     mapping.media.download_media_types.clear();
     mapping.media.download_document_mime_types.clear();
+    mapping.media.exclude_media_types.clear();
+    mapping.media.exclude_media_mime_types.clear();
+    mapping.media.exclude_media_extensions.clear();
     let scope = mapping.for_account(1).unwrap();
     let live = observe(&scope, &cfg.media, &row, &document(41, 3)).unwrap();
     let path = dir.path().join("file");

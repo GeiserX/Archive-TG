@@ -1299,10 +1299,22 @@ async fn cached_venue_reaches_the_live_frame_only_when_media_is_enabled() {
 async fn excluded_live_video_is_recorded_without_a_download() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().to_str().unwrap();
-    for (setting, value) in [
-        ("EXCLUDE_MEDIA_TYPES", "video"),
-        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
-        ("EXCLUDE_MEDIA_EXTENSIONS", "mp4"),
+    for (setting, value, expected) in [
+        (
+            "EXCLUDE_MEDIA_TYPES",
+            "video",
+            ("video", "12345.mp4", "video/mp4"),
+        ),
+        (
+            "EXCLUDE_MEDIA_MIME_TYPES",
+            "video/*",
+            ("document", "12345_test.bin", "video/mp4"),
+        ),
+        (
+            "EXCLUDE_MEDIA_EXTENSIONS",
+            "mp4",
+            ("document", "12345_CLIP.MP4", "application/octet-stream"),
+        ),
     ] {
         let cfg = config(&[("BACKUP_PATH", base), (setting, value)]);
         let (mut listener, pool) = setup(&cfg).await;
@@ -1350,10 +1362,142 @@ async fn excluded_live_video_is_recorded_without_a_download() {
             1,
             "{setting}"
         );
+        type Row = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            i32,
+            Option<String>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT type,telegram_file_id,file_name,mime_type,file_size,downloaded,skip_reason
+             FROM media WHERE account_id=1 AND chat_id=7 AND message_id=2",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(
-            scalar(&pool, "SELECT count(*) FROM media WHERE account_id=1").await,
+            rows,
+            vec![(
+                expected.0.to_owned(),
+                "12345".to_owned(),
+                Some(expected.1.to_owned()),
+                Some(expected.2.to_owned()),
+                Some(3),
+                0,
+                Some("filtered".to_owned()),
+            )],
+            "{setting}"
+        );
+        assert_eq!(
+            scalar(&pool, "SELECT count(*) FROM media WHERE downloaded=1").await,
             0,
             "{setting}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn excluded_live_photo_and_unnamed_voice_are_retained_filtered() {
+    type Row = (String, Option<String>, Option<String>, i32, Option<String>);
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    for (kind, setting, value, build) in [
+        (
+            "photo",
+            "EXCLUDE_MEDIA_EXTENSIONS",
+            "jpg",
+            (|m: &mut t::Message| {
+                m.media = Some(
+                    t::MessageMediaPhoto {
+                        spoiler: false,
+                        live_photo: false,
+                        photo: Some(
+                            t::Photo {
+                                id: 12345,
+                                has_stickers: false,
+                                access_hash: 0,
+                                file_reference: vec![],
+                                date: 0,
+                                dc_id: 1,
+                                video_sizes: None,
+                                sizes: vec![
+                                    t::PhotoSize {
+                                        r#type: "x".into(),
+                                        w: 4,
+                                        h: 2,
+                                        size: 3,
+                                    }
+                                    .into(),
+                                ],
+                            }
+                            .into(),
+                        ),
+                        ttl_seconds: None,
+                        video: None,
+                    }
+                    .into(),
+                );
+            }) as fn(&mut t::Message),
+        ),
+        (
+            "voice",
+            "EXCLUDE_MEDIA_EXTENSIONS",
+            "ogg",
+            (|m: &mut t::Message| {
+                let mut source = doc(12345);
+                if let Some(e::MessageMedia::Document(media)) = &mut source.media
+                    && let Some(e::Document::Document(document)) = &mut media.document
+                {
+                    document.mime_type = "audio/ogg".into();
+                    document.attributes = vec![
+                        t::DocumentAttributeAudio {
+                            voice: true,
+                            duration: 1,
+                            title: None,
+                            performer: None,
+                            waveform: None,
+                        }
+                        .into(),
+                    ];
+                }
+                m.media = source.media;
+            }) as fn(&mut t::Message),
+        ),
+    ] {
+        let cfg = config(&[("BACKUP_PATH", base), (setting, value)]);
+        let (mut listener, pool) = setup(&cfg).await;
+        let mut m = msg(7, 2, "file");
+        build(&mut m);
+        listener
+            .apply(&mut NoTransfer, &batch(vec![new(m)]))
+            .await
+            .unwrap();
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT type,file_name,mime_type,downloaded,skip_reason
+             FROM media WHERE account_id=1 AND chat_id=7 AND message_id=2",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let name = if kind == "photo" {
+            "12345.jpg"
+        } else {
+            "12345.ogg"
+        };
+        let mime = (kind == "voice").then_some("audio/ogg".to_owned());
+        assert_eq!(
+            rows,
+            vec![(
+                kind.to_owned(),
+                Some(name.to_owned()),
+                mime,
+                0,
+                Some("filtered".to_owned()),
+            )],
+            "{kind} {setting}"
         );
     }
 }
