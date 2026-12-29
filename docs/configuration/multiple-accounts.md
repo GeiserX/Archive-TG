@@ -104,6 +104,7 @@ To set a chat filter for one account, add the `TG_ACCOUNT_<N>_` prefix. You can 
 | `GROUPS_INCLUDE_CHAT_IDS`, `GROUPS_EXCLUDE_CHAT_IDS` | the same names |
 | `CHANNELS_INCLUDE_CHAT_IDS`, `CHANNELS_EXCLUDE_CHAT_IDS` | the same names |
 | `PRIORITY_CHAT_IDS` | `PRIORITY_CHAT_IDS` |
+| `PERSONAL_PRIORITY_CHAT_IDS` | `PERSONAL_PRIORITY_CHAT_IDS` |
 | `SKIP_MEDIA_CHAT_IDS` | `SKIP_MEDIA_CHAT_IDS` |
 | `INCLUDE_FOLDER_IDS` | `GLOBAL_INCLUDE_FOLDER_IDS` |
 | `PRIVATE_INCLUDE_FOLDER_IDS`, `GROUPS_INCLUDE_FOLDER_IDS`, `CHANNELS_INCLUDE_FOLDER_IDS` | the same names |
@@ -135,7 +136,7 @@ A global include list turns off `CHAT_TYPES`. If you set `GLOBAL_INCLUDE_CHAT_ID
 
 ## Settings that stay global
 
-Everything that is not a chat filter applies to all accounts. That includes `DOWNLOAD_MEDIA`, `MAX_MEDIA_SIZE_MB`, the listener toggles, `SKIP_TOPIC_IDS` and the transcription settings.
+Everything that is not a chat filter applies to all accounts. That includes `DOWNLOAD_MEDIA`, `MAX_MEDIA_SIZE_MB`, the `EXCLUDE_MEDIA_*` filters, the listener toggles, `SKIP_TOPIC_IDS` and the transcription settings.
 
 ## How runs work
 

@@ -31,8 +31,8 @@ use std::{
 use store::Store;
 use ta_assets::map::{Location, Previews};
 use ta_backup::{
-    Archive, Client, Document, Error, Folder, ForumTopic, HistoryMetadata, Message, Result,
-    Running, SharedDialog, SharedKind, User,
+    Archive, Client, DialogOrder, Document, Error, Folder, ForumTopic, HistoryMetadata, Message,
+    Result, Running, SharedDialog, SharedKind, User,
 };
 use ta_config::AccountScopedConfig;
 use ta_db::Database;
@@ -208,7 +208,7 @@ fn normalize_capture(config: &mut AccountScopedConfig<'_>, chats: &[(i64, String
             }
         }
     }
-    let (skips, excludes, priorities) = config
+    let (skips, excludes, priorities, personal) = config
         .account
         .filters
         .conflicting_entries(&archived, &excluded);
@@ -234,6 +234,14 @@ fn normalize_capture(config: &mut AccountScopedConfig<'_>, chats: &[(i64, String
             Warn,
             "telegram_backup",
             "{priorities} {noun} in PRIORITY_CHAT_IDS could not be corrected because another entry uses the same number. To give the matching archived chat priority, write its full ID as shown in the archive."
+        );
+    }
+    if personal > 0 {
+        let noun = if personal == 1 { "entry" } else { "entries" };
+        ta_say::say!(
+            Warn,
+            "telegram_backup",
+            "{personal} {noun} in PERSONAL_PRIORITY_CHAT_IDS could not be corrected because another entry uses the same number. To give the matching archived chat personal priority, write its full ID as shown in the archive."
         );
     }
     if corrected > 0 {
@@ -732,6 +740,19 @@ impl<S: Source> Client for TelegramClient<'_, S> {
         let priority = &self.config.priority_chat_ids;
         self.progress.list(archived, &list, priority);
         Ok(list)
+    }
+
+    fn dialog_order(&self, chat: i64) -> Option<DialogOrder> {
+        if self.config.personal_priority_chat_ids.is_empty() {
+            return None;
+        }
+        let dialog = self.catalog.peers.get(&chat)?;
+        Some(DialogOrder {
+            category: dialog.order_category(),
+            personal: self.config.personal_priority_chat_ids.contains(&chat),
+            priority: self.config.priority_chat_ids.contains(&chat),
+            date: dialog.date,
+        })
     }
 
     fn shared_dialog(&self, chat: i64) -> Option<SharedDialog<'_>> {

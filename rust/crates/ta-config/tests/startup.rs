@@ -500,6 +500,81 @@ fn media_validation_and_parallel_thresholds() {
 }
 
 #[test]
+fn media_exclusions_validate_and_match() {
+    let config = Config::from_map([
+        ("EXCLUDE_MEDIA_TYPES", "VIDEO, video_note"),
+        (
+            "EXCLUDE_MEDIA_MIME_TYPES",
+            "video/*, application/x-synthetic",
+        ),
+        ("EXCLUDE_MEDIA_EXTENSIONS", ".MP4, mkv"),
+    ])
+    .unwrap();
+    let media = &config.media;
+    assert!(media.exclude_media_types.contains("video"));
+    assert!(media.exclude_media_types.contains("video_note"));
+    assert!(media.exclude_media_extensions.contains(".mp4"));
+    assert!(media.exclude_media_extensions.contains(".mkv"));
+    assert!(
+        media.exclude_media_extensions.contains(".webm"),
+        "a wildcard MIME type adds its known extensions: {:?}",
+        media.exclude_media_extensions
+    );
+    for (kind, mime, name, video, excluded) in [
+        (Some("video"), None, None, false, true),
+        (Some("video_note"), None, None, false, true),
+        (
+            Some("document"),
+            Some("VIDEO/MP4; codecs=x"),
+            None,
+            false,
+            true,
+        ),
+        (Some("document"), None, Some("clip.MOV"), false, true),
+        (Some("document"), None, Some("clip.mkv"), false, true),
+        (
+            Some("sticker"),
+            Some("application/octet-stream"),
+            None,
+            true,
+            true,
+        ),
+        (
+            Some("animation"),
+            Some("image/gif"),
+            Some("cat.gif"),
+            false,
+            false,
+        ),
+        (
+            Some("document"),
+            Some("application/pdf"),
+            Some("report.pdf"),
+            false,
+            false,
+        ),
+        (Some("photo"), None, None, false, false),
+    ] {
+        assert_eq!(
+            media.media_excluded(kind, mime, name, video),
+            excluded,
+            "{kind:?} {mime:?} {name:?} video={video}"
+        );
+    }
+    for (key, bad) in [
+        ("EXCLUDE_MEDIA_TYPES", "geo"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "pdf"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "*/*"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", "mp/4"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", ".."),
+    ] {
+        let error = Config::from_map([(key, bad)]).unwrap_err().to_string();
+        assert!(error.contains(key), "{key}={bad}: {error}");
+    }
+}
+
+#[test]
 fn python_decimal_digits_in_numbers_and_chat_ids() {
     let config = Config::from_map([
         ("BATCH_SIZE", "１_٢"),

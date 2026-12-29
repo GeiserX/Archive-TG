@@ -1295,6 +1295,69 @@ async fn cached_venue_reaches_the_live_frame_only_when_media_is_enabled() {
     }
 }
 
+#[tokio::test]
+async fn excluded_live_video_is_recorded_without_a_download() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    for (setting, value) in [
+        ("EXCLUDE_MEDIA_TYPES", "video"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", "mp4"),
+    ] {
+        let cfg = config(&[("BACKUP_PATH", base), (setting, value)]);
+        let (mut listener, pool) = setup(&cfg).await;
+        let mut m = doc(12345);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(document)) = &mut media.document
+        {
+            if setting == "EXCLUDE_MEDIA_TYPES" {
+                document.mime_type = "video/mp4".into();
+                document.attributes = vec![
+                    t::DocumentAttributeVideo {
+                        round_message: false,
+                        supports_streaming: false,
+                        nosound: false,
+                        duration: 1.0,
+                        w: 640,
+                        h: 360,
+                        preload_prefix_size: None,
+                        video_start_ts: None,
+                        video_codec: None,
+                    }
+                    .into(),
+                ];
+            } else if setting == "EXCLUDE_MEDIA_MIME_TYPES" {
+                document.mime_type = "video/mp4".into();
+            } else {
+                document.attributes = vec![
+                    t::DocumentAttributeFilename {
+                        file_name: "CLIP.MP4".into(),
+                    }
+                    .into(),
+                ];
+            }
+        }
+        listener
+            .apply(&mut NoTransfer, &batch(vec![new(m)]))
+            .await
+            .unwrap();
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=7 AND id=2",
+            )
+            .await,
+            1,
+            "{setting}"
+        );
+        assert_eq!(
+            scalar(&pool, "SELECT count(*) FROM media WHERE account_id=1").await,
+            0,
+            "{setting}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn live_copy_of_a_shared_document_has_a_media_row_at_acknowledgement() {

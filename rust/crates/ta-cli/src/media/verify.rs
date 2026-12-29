@@ -74,7 +74,14 @@ fn excluded(cfg: &MediaConfig, row: &MediaRow, media: &e::MessageMedia) -> bool 
         })
     });
     let mime = document.map(|d| d.mime_type.as_str());
-    (!cfg.download_youtube_videos && youtube(media)) || filtered(cfg, &row.kind, mime, name)
+    let video_attribute = document.is_some_and(|d| {
+        d.attributes
+            .iter()
+            .any(|a| matches!(a, e::DocumentAttribute::Video(_)))
+    });
+    (!cfg.download_youtube_videos && youtube(media))
+        || filtered(cfg, &row.kind, mime, name)
+        || cfg.media_excluded(Some(&row.kind), mime, name, video_attribute)
 }
 
 async fn matches_current(

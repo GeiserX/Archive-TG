@@ -4,7 +4,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use ta_backup::{Archive, Client, Document, Error, Folder, Message, Result, Update, User};
+use ta_backup::{
+    Archive, Client, DialogOrder, Document, Error, Folder, Message, Result, Update, User,
+};
 use ta_db::Database;
 
 fn user(id: i64) -> User {
@@ -35,6 +37,12 @@ struct Transport {
     messages: Vec<Message>,
     /// Every chat has the same messages.
     chats: Vec<i64>,
+    /// Archived chats, when separate from the regular list.
+    archived_chats: Vec<i64>,
+    /// Order keys returned by `dialog_order`.
+    orders: std::collections::HashMap<i64, DialogOrder>,
+    /// Chats in the order `history` was first requested.
+    visited: Vec<i64>,
     /// This database closes before the second message of the first chat.
     lost: Option<Database>,
     /// Another program holds the write lock of this file from the second
@@ -78,6 +86,9 @@ impl Transport {
         Self {
             messages,
             chats: vec![44],
+            archived_chats: vec![],
+            orders: Default::default(),
+            visited: vec![],
             lost: None,
             locks: None,
             held: Default::default(),
@@ -134,13 +145,25 @@ impl Client for Transport {
             std::future::pending::<()>().await;
         }
         assert!(!self.explode, "the transport failed");
-        Ok(if archived != self.archived_only {
-            vec![]
-        } else {
-            self.chats.iter().copied().map(user).collect()
-        })
+        if archived {
+            if !self.archived_chats.is_empty() {
+                return Ok(self.archived_chats.iter().copied().map(user).collect());
+            }
+            if !self.archived_only {
+                return Ok(vec![]);
+            }
+        } else if self.archived_only {
+            return Ok(vec![]);
+        }
+        Ok(self.chats.iter().copied().map(user).collect())
+    }
+    fn dialog_order(&self, peer: i64) -> Option<DialogOrder> {
+        self.orders.get(&peer).copied()
     }
     async fn history(&mut self, chat: i64, after: i64) -> Result<()> {
+        if !self.visited.contains(&chat) {
+            self.visited.push(chat);
+        }
         self.starts.push(after);
         if self.refused == Some(chat) {
             return Err(Error::Flood(4000));
@@ -251,6 +274,35 @@ async fn in_progress(pool: &sqlx::SqlitePool) -> String {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn personal_priority_orders_both_dialog_folders_by_type_and_tier() {
+    let (_db, _pool, _dir, a) = setup().await;
+    let mut client = Transport::new(vec![message(1)]);
+    client.chats = vec![10, 11, 30, -1_000_000_000_001];
+    client.archived_chats = vec![20, -1_000_000_000_002];
+    let order = |category, personal, priority, date| DialogOrder {
+        category,
+        personal,
+        priority,
+        date,
+    };
+    client.orders = [
+        (10, order(0, false, false, 10)),
+        (11, order(0, false, true, 1)),
+        (20, order(0, true, false, 1)),
+        (30, order(2, false, false, 100)),
+        (-1_000_000_000_001, order(4, false, true, 100)),
+        (-1_000_000_000_002, order(3, true, false, 1)),
+    ]
+    .into_iter()
+    .collect();
+    a.sweep(&mut client, time(), 2.try_into().unwrap())
+        .await
+        .unwrap();
+    let expected = [20, 11, 10, 30, -1_000_000_000_002, -1_000_000_000_001];
+    assert_eq!(client.visited, expected);
 }
 
 // 9.x clears the in-progress flag in `finally`, so a backup that is

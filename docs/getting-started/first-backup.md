@@ -6,7 +6,7 @@ This page shows what the first run does, what it writes to the log and how to fo
 
 The compose file runs the `schedule` command. It starts one backup as soon as it connects to Telegram. After that it waits for the cron schedule.
 
-The first run reads each chat from the start of its history, oldest message first. Chats listed in `PRIORITY_CHAT_IDS` go first. The rest follow in order of most recent activity.
+The first run reads each chat from the start of its history, oldest message first. Chats listed in `PRIORITY_CHAT_IDS` go first. The rest follow in order of most recent activity. When `PERSONAL_PRIORITY_CHAT_IDS` is set, chats are ordered by type first, with those chats and then `PRIORITY_CHAT_IDS` going first within each type.
 
 The backup writes messages in batches of 100 and saves its progress after each batch. If the container stops or restarts, the next run continues from the last saved batch instead of starting the chat again.
 

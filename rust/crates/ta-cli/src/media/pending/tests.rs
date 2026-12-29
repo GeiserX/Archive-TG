@@ -97,6 +97,50 @@ fn document_filter_folds_case_like_sqlite() {
     }
 }
 
+#[test]
+fn media_exclusions_mark_matching_types_mimes_and_extensions_filtered() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config::from_map([
+        ("BACKUP_PATH", dir.path().to_str().unwrap()),
+        ("EXCLUDE_MEDIA_TYPES", "video"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", "mkv"),
+    ])
+    .unwrap();
+    for (kind, mime, name, declined) in [
+        ("video", None, None, true),
+        ("video_note", None, None, true),
+        ("animation", Some("video/mp4"), None, true),
+        ("document", Some("video/mp4"), Some("clip.mp4"), true),
+        (
+            "document",
+            Some("application/octet-stream"),
+            Some("CLIP.MOV"),
+            true,
+        ),
+        (
+            "document",
+            Some("application/octet-stream"),
+            Some("clip.mkv"),
+            true,
+        ),
+        (
+            "document",
+            Some("application/pdf"),
+            Some("report.pdf"),
+            false,
+        ),
+        ("animation", Some("image/gif"), Some("cat.gif"), false),
+        ("photo", None, None, false),
+    ] {
+        assert_eq!(
+            filtered(&cfg.media, kind, mime, name),
+            declined,
+            "{kind} {mime:?} {name:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn filters_precede_limit_and_reclassify_even_capped_and_downloaded_rows() {
     let (dir, db) = fixture().await;

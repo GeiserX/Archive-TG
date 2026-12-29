@@ -188,6 +188,32 @@ pub struct User {
     pub first_name: String,
 }
 
+/// Sort order for a dialog in a type-ordered backup queue.
+/// `category`: 0 private, 1 Saved Messages, 2 bots, 3 groups, 4 channels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DialogOrder {
+    pub category: u8,
+    pub personal: bool,
+    pub priority: bool,
+    pub date: i32,
+}
+
+impl Ord for DialogOrder {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.category
+            .cmp(&other.category)
+            .then_with(|| other.personal.cmp(&self.personal))
+            .then_with(|| other.priority.cmp(&self.priority))
+            .then_with(|| other.date.cmp(&self.date))
+    }
+}
+
+impl PartialOrd for DialogOrder {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum SharedKind {
     Group,
@@ -321,6 +347,12 @@ pub trait Client {
         None
     }
     fn dialogs(&mut self, archived: bool) -> impl Future<Output = Result<Vec<User>>> + Send;
+    /// Sort key for `peer` when personal priority ordering is active. All
+    /// dialogs must return one key for the queue to be reordered; None keeps
+    /// the order returned by `dialogs`.
+    fn dialog_order(&self, _peer: i64) -> Option<DialogOrder> {
+        None
+    }
     fn history(&mut self, peer: i64, after: i64) -> impl Future<Output = Result<()>> + Send;
     fn next_message(&mut self) -> impl Future<Output = Result<Option<Message>>> + Send;
     /// Called only after a history batch commits. Excludes rows already present.
@@ -724,12 +756,22 @@ impl Archive {
         }
         let mut seen = HashSet::new();
         let mut senders = HashMap::new();
-        let mut chats: VecDeque<_> = regular
+        let mut chats: Vec<_> = regular
             .into_iter()
             .map(|p| (p, false, true))
             .chain(archived.into_iter().map(|p| (p, true, true)))
             .filter(|(peer, ..)| seen.insert(peer.id))
             .collect();
+        let orders: Vec<_> = chats
+            .iter()
+            .filter_map(|(peer, ..)| client.dialog_order(peer.id))
+            .collect();
+        if orders.len() == chats.len() {
+            let mut ranked: Vec<_> = chats.into_iter().zip(orders).collect();
+            ranked.sort_by_key(|(_, order)| *order);
+            chats = ranked.into_iter().map(|(chat, _)| chat).collect();
+        }
+        let mut chats: VecDeque<_> = chats.into();
         while let Some((peer, archived, first)) = chats.pop_front() {
             // As 9.x (telegram_backup.py:1846), an error costs only its chat,
             // whose cursor stays at its last stored page. As there, no log

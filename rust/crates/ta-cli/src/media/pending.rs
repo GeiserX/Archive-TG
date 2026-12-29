@@ -115,8 +115,22 @@ pub(super) fn filtered(
     mime: Option<&str>,
     name: Option<&str>,
 ) -> bool {
+    // Stored rows do not keep the document attributes. A round video or a
+    // video animation, video sticker or link preview stands in for Telegram's
+    // video attribute on old rows.
+    let video_attribute = kind == "video_note"
+        || matches!(kind, "animation" | "sticker" | "webpage")
+            && mime.is_some_and(|mime| {
+                mime.split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("video/")
+            });
     !cfg.should_download_media_type(Some(kind))
         || (kind == "document" && !document_kept(cfg, mime, name))
+        || cfg.media_excluded(Some(kind), mime, name, video_attribute)
 }
 
 /// 9.x's SQL mirror of the document filter (`_document_mime_condition`). It is

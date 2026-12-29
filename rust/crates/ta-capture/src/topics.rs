@@ -296,6 +296,7 @@ mod tests {
                     is_group: true,
                     ..Default::default()
                 },
+                is_self: false,
                 name: "Forum".into(),
                 last: None,
                 phone: None,

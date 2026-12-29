@@ -2,6 +2,18 @@ use crate::env::{Env, csv};
 use crate::{ConfigError, Result};
 use std::collections::BTreeSet;
 
+const MEDIA_TYPES: [&str; 9] = [
+    "photo",
+    "video",
+    "video_note",
+    "animation",
+    "voice",
+    "audio",
+    "sticker",
+    "document",
+    "webpage",
+];
+
 #[derive(Clone)]
 pub struct MediaConfig {
     pub download_media: bool,
@@ -9,6 +21,9 @@ pub struct MediaConfig {
     pub download_media_types: BTreeSet<String>,
     pub download_document_mime_types: BTreeSet<String>,
     pub download_document_mime_extensions: BTreeSet<String>,
+    pub exclude_media_types: BTreeSet<String>,
+    pub exclude_media_mime_types: BTreeSet<String>,
+    pub exclude_media_extensions: BTreeSet<String>,
     pub download_chat_description: bool,
     pub media_open_cmd: String,
     pub media_open_path_cmd: String,
@@ -40,32 +55,20 @@ fn mime_part(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
 }
 
+fn media_types(key: &str, raw: &str) -> Result<BTreeSet<String>> {
+    let types: BTreeSet<_> = csv(raw).map(str::to_lowercase).collect();
+    if types.iter().any(|s| !MEDIA_TYPES.contains(&s.as_str())) {
+        return Err(ConfigError::invalid(key, "unknown media type"));
+    }
+    Ok(types)
+}
+
 impl MediaConfig {
     pub(crate) fn parse(env: &Env, warnings: &mut Vec<&'static str>) -> Result<Self> {
         let download_media = env.flag("DOWNLOAD_MEDIA", true)?;
         let max_media_size_mb = env.int("MAX_MEDIA_SIZE_MB", 100)?;
-        let download_media_types: BTreeSet<_> = csv(env.raw("DOWNLOAD_MEDIA_TYPES"))
-            .map(str::to_lowercase)
-            .collect();
-        if download_media_types.iter().any(|s| {
-            !matches!(
-                s.as_str(),
-                "photo"
-                    | "video"
-                    | "video_note"
-                    | "animation"
-                    | "voice"
-                    | "audio"
-                    | "sticker"
-                    | "document"
-                    | "webpage"
-            )
-        }) {
-            return Err(ConfigError::invalid(
-                "DOWNLOAD_MEDIA_TYPES",
-                "unknown media type",
-            ));
-        }
+        let download_media_types =
+            media_types("DOWNLOAD_MEDIA_TYPES", env.raw("DOWNLOAD_MEDIA_TYPES"))?;
         let download_document_mime_types: BTreeSet<_> =
             csv(env.raw("DOWNLOAD_DOCUMENT_MIME_TYPES"))
                 .map(normalize_mime)
@@ -88,6 +91,37 @@ impl MediaConfig {
                 unknown.push(mime.as_str());
             }
         }
+        let exclude_media_types =
+            media_types("EXCLUDE_MEDIA_TYPES", env.raw("EXCLUDE_MEDIA_TYPES"))?;
+        let exclude_media_mime_types: BTreeSet<_> = csv(env.raw("EXCLUDE_MEDIA_MIME_TYPES"))
+            .map(normalize_mime)
+            .collect();
+        let mut exclude_media_extensions = BTreeSet::new();
+        for mime in &exclude_media_mime_types {
+            if !mime
+                .split_once('/')
+                .is_some_and(|(a, b)| a != "*" && mime_part(a) && (b == "*" || mime_part(b)))
+            {
+                return Err(ConfigError::invalid(
+                    "EXCLUDE_MEDIA_MIME_TYPES",
+                    "expected type/subtype or type/*",
+                ));
+            }
+            if let Some(exts) = mime_guess::get_mime_extensions_str(mime) {
+                exclude_media_extensions
+                    .extend(exts.iter().map(|e| format!(".{}", e.to_lowercase())));
+            }
+        }
+        for raw in csv(env.raw("EXCLUDE_MEDIA_EXTENSIONS")) {
+            let extension = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(ConfigError::invalid(
+                    "EXCLUDE_MEDIA_EXTENSIONS",
+                    "expected filename extensions such as mp4",
+                ));
+            }
+            exclude_media_extensions.insert(format!(".{extension}"));
+        }
         // One line for the whole list, as in 9.x.
         if !unknown.is_empty() {
             let warning = format!(
@@ -107,6 +141,9 @@ impl MediaConfig {
             download_media_types,
             download_document_mime_types,
             download_document_mime_extensions: extensions,
+            exclude_media_types,
+            exclude_media_mime_types,
+            exclude_media_extensions,
             download_chat_description: env.flag("DOWNLOAD_CHAT_DESCRIPTION", false)?,
             media_open_cmd: env.trimmed("MEDIA_OPEN_CMD").into(),
             media_open_path_cmd: env.trimmed("MEDIA_OPEN_PATH_CMD").into(),
@@ -161,6 +198,47 @@ impl MediaConfig {
                         .contains(&format!(".{}", e.to_lowercase()))
                 })
     }
+    /// Whether any exclusion setting declines this attachment. A video
+    /// document Telegram labels without a video MIME type still counts when
+    /// the `video` type is excluded.
+    pub fn media_excluded(
+        &self,
+        kind: Option<&str>,
+        mime: Option<&str>,
+        file_name: Option<&str>,
+        video_attribute: bool,
+    ) -> bool {
+        if kind.is_some_and(|k| self.exclude_media_types.contains(k))
+            || (video_attribute && self.exclude_media_types.contains("video"))
+        {
+            return true;
+        }
+        if let Some(mime) = mime {
+            let mime = normalize_mime(mime);
+            if self.exclude_media_mime_types.contains(&mime)
+                || self.exclude_media_mime_types.iter().any(|pattern| {
+                    pattern.strip_suffix("/*").is_some_and(|top| {
+                        mime.strip_prefix(top)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                })
+            {
+                return true;
+            }
+        }
+        if let Some(name) = file_name {
+            let name = name.trim_end().to_ascii_lowercase();
+            if self
+                .exclude_media_extensions
+                .iter()
+                .any(|extension| name.ends_with(extension))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn should_delete_youtube_videos(&self) -> bool {
         self.youtube_videos_delete_existing && !self.download_youtube_videos
     }

@@ -122,7 +122,7 @@ For each account, in order:
 2. Write the last backup time and set the "backup in progress" flag.
 3. Delete previously downloaded YouTube preview videos and their rows, when `YOUTUBE_VIDEOS_DELETE_EXISTING` is on and `DOWNLOAD_YOUTUBE_VIDEOS` is off. See [Media downloads](media.md#youtube-preview-videos).
 4. Correct configured chat ids that lack the `-100` prefix, and refresh folder membership for folder-based filters.
-5. Select the chats to back up, priority chats first. [Choosing chats](choosing-chats.md) explains the rules.
+5. Select the chats to back up, priority chats first. When `PERSONAL_PRIORITY_CHAT_IDS` is set, chats are ordered by type first, with personal priority chats and then priority chats going first within each type. [Choosing chats](choosing-chats.md) explains the rules.
 6. For each chat:
     1. Update the chat row. With [`DOWNLOAD_CHAT_DESCRIPTION=true`](../reference/environment-variables.md#download_chat_description), this includes the description and member count, at the cost of one extra request per chat. If that request hits a FloodWait, descriptions are skipped for the rest of the run and fetched again on the next one; the chat keeps the values it already has. The member count is filled in for channels and supergroups.
     2. Check the chat's avatar and download it when it changed.
