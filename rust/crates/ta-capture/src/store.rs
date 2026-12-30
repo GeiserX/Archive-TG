@@ -175,10 +175,13 @@ impl Store {
         Ok(())
     }
 
+    /// The details of a stored chat. As in `rename`, the first and last name
+    /// change only together, and only while they are still the ones in `seen`.
     pub async fn describe(
         &self,
         chat: i64,
         d: &Dialog,
+        seen: Option<&StoredName>,
         details: Option<(Option<String>, Option<i32>)>,
     ) -> Result<()> {
         let private = d.category() == "private";
@@ -208,12 +211,14 @@ impl Store {
             let mut tx = begin_write(p).await?;
             sqlx::query(concat!(
                 "UPDATE chats SET
-                first_name=",
+                first_name=CASE WHEN $13=0 OR (first_name IS NOT DISTINCT FROM $14
+                    AND last_name IS NOT DISTINCT FROM $15) THEN ",
                 update!("first_name", "$12", "$3", "first_name"),
-                ",
-                last_name=",
+                " ELSE first_name END,
+                last_name=CASE WHEN $13=0 OR (first_name IS NOT DISTINCT FROM $14
+                    AND last_name IS NOT DISTINCT FROM $15) THEN ",
                 update!("last_name", "$5", "$3", "last_name"),
-                ",
+                " ELSE last_name END,
                 username=",
                 update!("username", "$4", "$3", "username"),
                 ",
@@ -237,6 +242,9 @@ impl Store {
             .bind(i32::from(known))
             .bind(&description)
             .bind(first)
+            .bind(i32::from(seen.is_some()))
+            .bind(seen.and_then(|s| s.first_name.as_deref()))
+            .bind(seen.and_then(|s| s.last_name.as_deref()))
             .execute(&mut *tx)
             .await?;
             // A deleted account sends no more messages, so no sender write

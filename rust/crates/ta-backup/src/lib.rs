@@ -21,7 +21,7 @@ use std::{
     },
 };
 use store::Tx;
-use ta_db::{Database, clean};
+use ta_db::{Database, StoredName, clean};
 
 /// Match the entire account and chat components, including the final delimiter.
 pub fn reaction_prefix(account: i32, chat: i64) -> String {
@@ -311,6 +311,14 @@ pub struct Folder {
 pub trait Client {
     /// Available for both sweep and listener upserts. None means private.
     fn shared_dialog(&self, _peer: i64) -> Option<SharedDialog<'_>> {
+        None
+    }
+    /// The stored name of this chat from before the client asked for the
+    /// dialogs, which can be older than a rename stored since. A sweep then
+    /// replaces a title only while it is still this one, and leaves the name of
+    /// a private chat to the client, which also knows the last name.
+    /// With None a sweep always stores the name of the dialog.
+    fn stored_name(&self, _peer: i64) -> Option<&StoredName> {
         None
     }
     /// How many times a history sweep asks for a file that came back
@@ -839,7 +847,8 @@ impl Archive {
         let shared = client.shared_dialog(chat);
         let forum = shared.is_some_and(|d| d.forum);
         let mut tx = self.writer().await?;
-        let details = tx.chat(self.account, peer, shared, Some(archived), now);
+        let seen = client.stored_name(chat);
+        let details = tx.chat(self.account, peer, shared, seen, Some(archived), now);
         if !details_stored(details.await)? {
             tx = self.writer().await?;
             tx.bare_chat(self.account, chat, shared, now).await?;
@@ -1311,8 +1320,15 @@ impl Listener<'_> {
             item.media = None;
         }
         let mut tx = db.writer().await?;
-        tx.chat(db.account, peer, client.shared_dialog(chat), None, now)
-            .await?;
+        tx.chat(
+            db.account,
+            peer,
+            client.shared_dialog(chat),
+            None,
+            None,
+            now,
+        )
+        .await?;
         if let Some(profile) = item.metadata.as_ref().and_then(|f| f.sender.as_ref()) {
             tx.profile(item.message.sender.id, profile, now).await?;
         } else if item.metadata.is_none() && item.message.sender.id > 0 {

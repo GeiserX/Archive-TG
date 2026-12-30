@@ -94,3 +94,119 @@ async fn a_rename_during_discovery_stays_on_postgres() {
     let (_cluster, db) = people::postgres().await;
     a_rename_during_discovery_stays(db).await;
 }
+
+/// The same for a whole sweep. It writes each chat long after discovery, so the
+/// listener can store a rename before the sweep starts and while it runs.
+async fn a_rename_stays_through_the_sweep(db: Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::from_map([
+        ("BATCH_SIZE", "50"),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "excluded*"),
+    ])
+    .unwrap();
+    let archive = Archive::open(db.clone(), dir.path().into(), OWNER, 1, "A")
+        .await
+        .unwrap();
+    // Chat 11 has its whole name in the first field.
+    run(
+        &db,
+        "INSERT INTO chats(account_id,id,type,ref,title,first_name,last_name,last_synced_message_id)
+         VALUES(1,-6,'group','a','Old',NULL,NULL,0),(1,-7,'group','b','Old',NULL,NULL,0),
+               (1,-8,'group','c','Old',NULL,NULL,0),(1,7,'private','d',NULL,'Old','Name',0),
+               (1,8,'private','e',NULL,'Old','Name',0),(1,9,'private','f',NULL,'Old','Name',0),
+               (1,10,'private','g',NULL,'Old','Name',0),(1,11,'private','h',NULL,'New Name',NULL,0)",
+    )
+    .await;
+    let mut catalog = Catalog::default();
+    catalog.names = ta_db::chat_names(&db, 1)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    for id in [-6, -7, -8, 7, 8, 9, 10, 11] {
+        let mut d = if id < 0 {
+            super::migration::group(-id, None)
+        } else {
+            let person = super::usernames::user(id);
+            let peer = PeerId::user(id).unwrap().into();
+            Dialog::entity(&peer, &[person.into()], &[]).unwrap()
+        };
+        d.name = "New".into();
+        d.last = (id > 0).then(|| "Name".into());
+        d.username = Some("handle".into());
+        // Group 6 comes first.
+        d.date = i32::from(id == -6);
+        catalog.insert(id, d);
+    }
+    // The live renames before the sweep. In chat 10 only the last name changes.
+    for sql in [
+        "UPDATE chats SET title='Excluded' WHERE id=-7",
+        "UPDATE chats SET first_name='Excluded',last_name=NULL WHERE id=8",
+        "UPDATE chats SET last_name='Excluded' WHERE id=10",
+    ] {
+        run(&db, sql).await;
+    }
+    let during = "UPDATE chats SET title=CASE WHEN id<0 THEN 'Excluded' END,
+        first_name=CASE WHEN id>0 THEN 'Excluded' END,last_name=NULL WHERE id IN (-8,9)";
+    let report = TelegramClient::new(
+        Fake {
+            sweep_target: PeerId::chat(6),
+            meanwhile: Mutex::new(Some((db.clone(), during))),
+            ..Default::default()
+        },
+        Store {
+            db: db.clone(),
+            account: 1,
+        },
+        config.for_account(1).unwrap(),
+        OWNER,
+        catalog,
+        NonZeroUsize::new(2).unwrap(),
+    )
+    .run(&archive)
+    .await
+    .unwrap();
+    assert_eq!(report.completed.len(), 8);
+    const SQL: &str = "SELECT id,title,first_name,last_name,username FROM chats ORDER BY id";
+    type Row = (
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = match &db {
+        Database::Sqlite(p) => sqlx::query_as(SQL).fetch_all(p).await,
+        Database::Postgres(p) => sqlx::query_as(SQL).fetch_all(p).await,
+    }
+    .unwrap();
+    let row = |id, title: Option<&str>, first: Option<&str>, last: Option<&str>| {
+        let own = |s: Option<&str>| s.map(str::to_owned);
+        // The other details of a renamed chat are still updated.
+        (id, own(title), own(first), own(last), own(Some("handle")))
+    };
+    let expected = [
+        row(-8, Some("Excluded"), None, None),
+        row(-7, Some("Excluded"), None, None),
+        row(-6, Some("New"), None, None),
+        row(7, None, Some("New"), Some("Name")),
+        row(8, None, Some("Excluded"), None),
+        row(9, None, Some("Excluded"), None),
+        row(10, None, Some("Old"), Some("Excluded")),
+        row(11, None, Some("New"), Some("Name")),
+    ];
+    assert_eq!(rows, expected);
+}
+
+#[tokio::test]
+async fn a_rename_stays_through_the_sweep_sqlite() {
+    a_rename_stays_through_the_sweep(people::sqlite().await).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_rename_stays_through_the_sweep_on_postgres() {
+    let (_cluster, db) = people::postgres().await;
+    a_rename_stays_through_the_sweep(db).await;
+}

@@ -778,6 +778,10 @@ impl<S: Source> Client for TelegramClient<'_, S> {
         })
     }
 
+    fn stored_name(&self, chat: i64) -> Option<&ta_db::StoredName> {
+        self.catalog.names.get(&chat)
+    }
+
     async fn topics(&mut self, chat: i64) -> Result<Vec<ForumTopic>> {
         // A failed write leaves the count of the listing before.
         self.listed_topics = None;
@@ -935,7 +939,8 @@ impl<S: Source> Client for TelegramClient<'_, S> {
             None
         };
         let d = self.dialog(chat)?;
-        ta_backup::details_stored(self.store.describe(chat, d, details).await)?;
+        let seen = self.stored_name(chat);
+        ta_backup::details_stored(self.store.describe(chat, d, seen, details).await)?;
         let root = &self.config.base.media_path;
         if let Some(avatar) = d.avatar
             && !ta_backup::media_offline(&self.store.db, root).await?

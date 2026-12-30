@@ -21,6 +21,9 @@ version 1 backup parity harness. It never opens a Telegram session.
    Supply the rendered text in `Message::text`. The replay transport uses
    `ta-messages` to convert the original wire data.
    Return `Client::shared_dialog` metadata for marked groups and channels.
+   If another writer can store a rename while the client lists the dialogs,
+   return the name stored before that from `Client::stored_name`. The sweep
+   then keeps a newer title, and the client stores the names of people.
    For forums, `Client::topics` lists the topics before history and again
    after pins. The transport handles pagination and icon resolution.
    Use `Client::take_metadata` for full sender profiles, separate topic

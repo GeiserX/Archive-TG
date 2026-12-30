@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Sqlite, Transaction};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use ta_db::{Stamp, begin_write, clean};
+use ta_db::{Stamp, StoredName, begin_write, clean};
 
 fn iso(t: Time) -> String {
     t.format(if t.nanosecond() == 0 {
@@ -270,6 +270,7 @@ impl Tx {
         a: i32,
         peer: &User,
         shared: Option<SharedDialog<'_>>,
+        seen: Option<&StoredName>,
         archived: Option<bool>,
         now: Time,
     ) -> Result<()> {
@@ -277,26 +278,30 @@ impl Tx {
         let pg = self.pg();
         let name = |s| clean::text(pg, s, 255);
         let kind = chat_kind(shared);
+        let guarded = i32::from(seen.is_some());
         if let Some(d) = shared {
             // Listener observations only carry basic identity. Leave sweep
             // fields and the stable opaque reference untouched on conflict.
             run!(self,"INSERT INTO chats(account_id,id,ref,type,title,username,participants_count,is_forum,
                 is_archived,last_synced_message_id,created_at,updated_at)
                 VALUES($1,$2,$3,$4,$5,$6,$7,COALESCE($8,0),COALESCE($9,0),0,$10,$10)
-                ON CONFLICT(account_id,id) DO UPDATE SET type=excluded.type,title=excluded.title,
+                ON CONFLICT(account_id,id) DO UPDATE SET type=excluded.type,
+                title=CASE WHEN $11=0 OR chats.title IS NOT DISTINCT FROM $12 THEN excluded.title ELSE chats.title END,
                 username=excluded.username,first_name=NULL,last_name=NULL,
                 participants_count=COALESCE(excluded.participants_count,chats.participants_count),
                 is_forum=COALESCE($8,chats.is_forum),is_archived=COALESCE($9,chats.is_archived),
                 updated_at=excluded.updated_at",
                 a,peer.id,token,kind,name(d.title),d.username.map(name),archived.and(d.participants),
-                archived.map(|_| i32::from(d.forum)),archived.map(i32::from),Stamp(now));
+                archived.map(|_| i32::from(d.forum)),archived.map(i32::from),Stamp(now),
+                guarded,seen.and_then(|s| s.title.as_deref()));
             return Ok(());
         }
         run!(self,"INSERT INTO chats(account_id,id,ref,type,first_name,is_archived,last_synced_message_id,created_at,updated_at)
             VALUES($1,$2,$3,'private',$4,COALESCE($5,0),0,$6,$6)
-            ON CONFLICT(account_id,id) DO UPDATE SET first_name=COALESCE(NULLIF(excluded.first_name,''),chats.first_name),
+            ON CONFLICT(account_id,id) DO UPDATE SET
+            first_name=CASE WHEN $7=0 THEN COALESCE(NULLIF(excluded.first_name,''),chats.first_name) ELSE chats.first_name END,
             updated_at=excluded.updated_at,is_archived=COALESCE($5,chats.is_archived)",
-            a,peer.id,token,name(&peer.first_name),archived.map(i32::from),Stamp(now));
+            a,peer.id,token,name(&peer.first_name),archived.map(i32::from),Stamp(now),guarded);
         Ok(())
     }
     /// The chat with its ID and type alone. A stored row keeps its details.
