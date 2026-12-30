@@ -686,8 +686,8 @@ pub(super) async fn a_partial_user_fills_the_row_of_another_writer(db: Database)
         (&[EXCLUDE, LISTED], false, ANN, (1, 1), 1, "Ann Lee"),
         // The name that results decides nothing else.
         (&[EXCLUDE, SKIP], false, BARE, (1, 1), 0, " Lee"),
-        // The row takes the waiting name first, and then the partial one.
-        (&[INCLUDE, SKIP], true, BARE, (1, 0), 1, "Ann Lee"),
+        // The partial user has completed the waiting name before the row comes.
+        (&[INCLUDE, SKIP], true, BARE, (1, 0), 0, "Ann Lee"),
         (&[INCLUDE, SKIP], true, ANN, (1, 0), 1, "Ann Lee"),
     ] {
         for table in [
@@ -937,6 +937,7 @@ async fn a_user_without_a_name_keeps_the_part_told_before_sqlite() {
 }
 
 /// An edit that is left out tells one part of a name before the chat has a row.
+/// Its user can be partial, or complete with only that part.
 /// The first message then comes from a partial user with the other part. The
 /// complete name decides about it and is stored, so a restart agrees. The row
 /// can also come from another writer during that message.
@@ -947,27 +948,50 @@ pub(super) async fn partial_users_complete_a_name_before_the_first_row(db: Datab
         COALESCE(last_name,'')),'none') FROM chats";
     const SKIP: &str = "SKIP_MEDIA_CHAT_TITLE_PATTERNS";
     const EXCLUDE: &str = "EXCLUDE_CHAT_TITLE_PATTERNS";
+    const INCLUDE: (&str, &str) = ("INCLUDE_CHAT_TITLE_PATTERNS", "ann*");
+    // Whether the edit tells a partial user. Without an include pattern, the name
+    // of any other user waits only if it decides something by itself.
+    const PARTIAL: &[bool] = &[true];
+    const ANY: &[bool] = &[true, false];
     let temp = tempfile::tempdir().unwrap();
-    let partial = |(first, last): (&str, &str)| {
+    let user_of = |min, (first, last): (&str, &str)| {
         let part = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         let mut u = names::user(7, "");
-        (u.min, u.first_name, u.last_name) = (true, part(first), part(last));
+        (u.min, u.first_name, u.last_name) = (min, part(first), part(last));
         vec![e::User::from(u)]
     };
+    let partial = |name| user_of(true, name);
     let (ann, lee, both) = (("Ann", ""), ("", "Lee"), ("Ann", "Lee"));
     let mut wrong = Vec::new();
-    // The settings, the two parts, the messages and downloads of each step, and
-    // the stored name.
-    for (env, told, user, expected, name) in [
-        (&[(SKIP, "lee")][..], lee, ann, (1, 1), "Ann Lee"),
-        (&[(SKIP, "ann")], ann, lee, (1, 1), "Ann Lee"),
-        (&[(SKIP, "lee,ann lee")], lee, ann, (1, 0), "Ann Lee"),
-        (&[(SKIP, "ann lee")], lee, ann, (1, 0), "Ann Lee"),
-        (&[(SKIP, "ann lee")], ann, lee, (1, 0), "Ann Lee"),
-        (&[(EXCLUDE, "lee")], lee, ann, (1, 1), "Ann Lee"),
-        (&[(EXCLUDE, "ann lee")], lee, ann, (0, 0), "none"),
-        (&[(EXCLUDE, "ann lee")], ann, lee, (0, 0), "none"),
+    // The kinds of user that the edit tells, the settings, the two parts, the
+    // messages and downloads of each step, and the stored name.
+    for (kinds, env, told, user, expected, name) in [
+        (ANY, &[(SKIP, "lee")][..], lee, ann, (1, 1), "Ann Lee"),
+        (ANY, &[(SKIP, "ann")], ann, lee, (1, 1), "Ann Lee"),
+        (ANY, &[(SKIP, "lee,ann lee")], lee, ann, (1, 0), "Ann Lee"),
+        (PARTIAL, &[(SKIP, "ann lee")], lee, ann, (1, 0), "Ann Lee"),
+        (PARTIAL, &[(SKIP, "ann lee")], ann, lee, (1, 0), "Ann Lee"),
         (
+            ANY,
+            &[INCLUDE, (SKIP, "ann lee")],
+            ann,
+            lee,
+            (1, 0),
+            "Ann Lee",
+        ),
+        (ANY, &[(EXCLUDE, "lee")], lee, ann, (1, 1), "Ann Lee"),
+        (PARTIAL, &[(EXCLUDE, "ann lee")], lee, ann, (0, 0), "none"),
+        (PARTIAL, &[(EXCLUDE, "ann lee")], ann, lee, (0, 0), "none"),
+        (
+            ANY,
+            &[INCLUDE, (EXCLUDE, "ann lee")],
+            ann,
+            lee,
+            (0, 0),
+            "none",
+        ),
+        (
+            ANY,
             &[(EXCLUDE, "ann lee"), (SKIP, "lee")],
             lee,
             ann,
@@ -975,12 +999,13 @@ pub(super) async fn partial_users_complete_a_name_before_the_first_row(db: Datab
             "none",
         ),
         // Nothing to complete.
-        (&[(SKIP, "ann lee")], both, ann, (1, 0), "Ann Lee"),
-        (&[(EXCLUDE, "ann lee")], both, ann, (0, 0), "none"),
-        // The newer part replaces the same part.
-        (&[(SKIP, "ann")], ann, ("Bob", ""), (1, 1), "Bob "),
+        (ANY, &[(SKIP, "ann lee")], both, ann, (1, 0), "Ann Lee"),
+        (ANY, &[(EXCLUDE, "ann lee")], both, ann, (0, 0), "none"),
+        // The newer part replaces the same part of a partial user only.
+        (PARTIAL, &[(SKIP, "ann")], ann, ("Bob", ""), (1, 1), "Bob "),
+        (&[false], &[(SKIP, "ann")], ann, ("Bob", ""), (1, 0), "Ann "),
     ] {
-        for during in [false, true] {
+        for (min, during) in kinds.iter().flat_map(|&min| [(min, false), (min, true)]) {
             // A message that is left out never asks for the write lock.
             if during && expected.0 == 0 {
                 continue;
@@ -992,7 +1017,7 @@ pub(super) async fn partial_users_complete_a_name_before_the_first_row(db: Datab
             ] {
                 run(&db, table).await;
             }
-            let case = format!("{env:?} {told:?} + {user:?} during={during}");
+            let case = format!("{env:?} {told:?} min={min} + {user:?} during={during}");
             let mut env = env.to_vec();
             env.push(("BACKUP_PATH", temp.path().to_str().unwrap()));
             env.push(("LISTEN_EDITS", "false"));
@@ -1002,7 +1027,8 @@ pub(super) async fn partial_users_complete_a_name_before_the_first_row(db: Datab
                     .await
                     .unwrap()
             };
-            let left_out = known(vec![edit(msg(7, 9, "text"), 60)], partial(told), vec![]);
+            let users = user_of(min, told);
+            let left_out = known(vec![edit(msg(7, 9, "text"), 60)], users, vec![]);
             let mut l = open().await;
             l.apply(&mut Offline, &left_out).await.unwrap();
             let rows = count(&db, "SELECT count(*) FROM chats").await;
@@ -1012,6 +1038,10 @@ pub(super) async fn partial_users_complete_a_name_before_the_first_row(db: Datab
                 let mut update = file_in(7, id);
                 if step == "first" {
                     update.1 = partial(user);
+                }
+                // A part of the name does not lift what the complete one decided.
+                if step == "same listener" && expected.0 == 0 {
+                    update.1 = partial(ann);
                 }
                 if step == "reopen" {
                     l = open().await;

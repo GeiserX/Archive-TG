@@ -396,29 +396,40 @@ impl<'a> Listener<'a> {
             self.observe_title(chat, Some(&title));
             return Ok(Some(title));
         }
-        // Without a row, it completes what an earlier partial user told. The
-        // name that results is the one [Self::save] stores, so it decides.
+        let name = |identity: &Value| {
+            let field = |name: &str| identity[name].as_str();
+            ta_config::chat_match_name(field("title"), field("first_name"), field("last_name"))
+        };
+        // Without a row, it completes what an earlier user told. The name that
+        // results is the one [Self::save] stores, so it decides.
         let mut completes = false;
         if partial
             && store::has_name(&identity)
             && let Some(told) = self.unstored.get(&chat)
-            && told["min"] == true
         {
-            store::complete(&mut identity, told);
-            completes = true;
+            if told["min"] == true {
+                store::complete(&mut identity, told);
+                completes = true;
+            } else {
+                // It only fills the empty parts of a user that is not partial.
+                // The result is not partial either, so no later part weakens it.
+                let mut filled = told.clone();
+                store::complete(&mut filled, &identity);
+                if name(&filled) != name(told) {
+                    identity = filled;
+                    completes = true;
+                }
+            }
         }
         // Without a part of the name, it tells nothing about a known chat.
         if partial && !completes && self.tracked.contains(&chat) {
             return Ok(None);
         }
-        let name = |identity: &Value| {
-            let field = |name: &str| identity[name].as_str();
-            ta_config::chat_match_name(field("title"), field("first_name"), field("last_name"))
-        };
         let title = name(&identity);
         // Without a row, an earlier update can have told the complete name. It
         // also decides when this update tells no name at all.
-        if (partial || title.is_none())
+        if !completes
+            && (partial || title.is_none())
             && let Some(told) = self.unstored.get(&chat)
             && told["min"] != true
         {

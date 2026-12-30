@@ -1588,7 +1588,7 @@ fn name<'a>(user: &'a Value, field: &str) -> Option<&'a str> {
         .filter(|s| user["deleted"] != true && !s.trim().is_empty())
 }
 
-/// Give a partial user the parts of the name that only an earlier one told.
+/// Give a user the parts of the name that only the other one told.
 pub(super) fn complete(user: &mut Value, told: &Value) {
     for field in ["username", "first_name", "last_name"] {
         if name(user, field).is_none()
