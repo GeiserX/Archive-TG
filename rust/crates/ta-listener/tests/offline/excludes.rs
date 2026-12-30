@@ -591,9 +591,13 @@ pub(super) async fn a_row_of_another_writer_decides_by_its_name(db: Database) {
             match step {
                 "first" if during => {
                     let held = hold(&db, row).await;
+                    let probe = l.probe();
                     let commit = async {
-                        // The message has read the names and waits for the lock.
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        // The message has read the names and asks for the lock.
+                        let limit = std::time::Duration::from_secs(30);
+                        tokio::time::timeout(limit, probe.saving.notified())
+                            .await
+                            .expect("the message never asked for the write lock");
                         match held {
                             Held::Lite(tx) => tx.commit().await.unwrap(),
                             Held::Pg(tx) => tx.commit().await.unwrap(),
@@ -613,6 +617,14 @@ pub(super) async fn a_row_of_another_writer_decides_by_its_name(db: Database) {
                     l.apply(&mut Offline, &update).await.unwrap();
                 }
             }
+            let env = &env[..env.len() - 2];
+            // Only a row that comes during the message judges it again.
+            let again = l.probe().renamed.load(std::sync::atomic::Ordering::Relaxed);
+            if again != usize::from(during && step != "reopen") {
+                wrong.push(format!(
+                    "{env:?} {titles:?} during={during}, {step}: judged again {again} times"
+                ));
+            }
             let now = (
                 count(&db, "SELECT count(*) FROM messages").await,
                 count(&db, DOWNLOADED).await,
@@ -620,7 +632,6 @@ pub(super) async fn a_row_of_another_writer_decides_by_its_name(db: Database) {
             let found = (now.0 - last.0, now.1 - last.1);
             last = now;
             if found != expected {
-                let env = &env[..env.len() - 2];
                 wrong.push(format!(
                     "{env:?} {titles:?} during={during}, {step}: {found:?}, not {expected:?}"
                 ));
@@ -641,11 +652,20 @@ async fn a_row_of_another_writer_decides_by_its_name_sqlite() {
 }
 
 /// With only an include pattern, no name changes a decision that is stored. A
-/// complete name told before the first row still decides about a partial user.
+/// complete name told before the first row still decides about a partial user
+/// and about a message without the details of any peer, in every kind of chat.
 pub(super) async fn an_include_pattern_keeps_the_complete_name(db: Database) {
     let mut wrong = Vec::new();
-    for (pattern, first, last, admitted) in
-        [("ann lee", "Ann", "Lee", 1), ("bob", "Bob", "Smith", 0)]
+    let names = [("ann lee", "Ann", "Lee", 1), ("bob", "Bob", "Smith", 0)];
+    let messages = [
+        (7, true),
+        (7, false),
+        (-11, false),
+        (-1_000_000_000_011, false),
+    ];
+    for ((pattern, first, last, admitted), (chat, partial)) in names
+        .into_iter()
+        .flat_map(|name| messages.map(|message| (name, message)))
     {
         for table in ["DELETE FROM messages", "DELETE FROM chats"] {
             run(&db, table).await;
@@ -653,41 +673,41 @@ pub(super) async fn an_include_pattern_keeps_the_complete_name(db: Database) {
         let cfg = config(&[
             ("INCLUDE_CHAT_TITLE_PATTERNS", pattern),
             ("LISTEN_EDITS", "false"),
+            ("LISTEN_CHAT_ACTIONS", "false"),
         ]);
         let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
             .await
             .unwrap();
-        let told = known(
-            vec![edit(msg(7, 1, "text"), 60)],
-            vec![person(7, first, last)],
-            vec![],
-        );
+        let told = if chat > 0 {
+            let users = vec![person(chat, first, last)];
+            known(vec![edit(msg(chat, 1, "text"), 60)], users, vec![])
+        } else {
+            renamed(chat, &format!("{first} {last}"))
+        };
         // Told again, it is still there and still adds no row.
         for _ in 0..2 {
             l.apply(&mut Offline, &told).await.unwrap();
         }
         let rows = count(&db, "SELECT count(*) FROM chats").await;
-        assert_eq!(rows, 0, "an edit that is left out adds no chat");
-        let mut partial = names::user(7, first);
-        partial.min = true;
-        let new = known(
-            vec![new(msg(7, 2, "text"))],
-            vec![e::User::from(partial)],
-            vec![],
-        );
+        assert_eq!(rows, 0, "an update that is left out adds no chat");
+        let mut user = names::user(7, first);
+        user.min = true;
+        let users = partial.then(|| e::User::from(user)).into_iter().collect();
+        let new = known(vec![new(msg(chat, 2, "text"))], users, vec![]);
         l.apply(&mut Offline, &new).await.unwrap();
         let found = (
             count(&db, "SELECT count(*) FROM messages").await,
             count(&db, "SELECT count(*) FROM chats").await,
             count(
                 &db,
-                "SELECT count(*) FROM chats WHERE id=7 AND first_name='Ann' AND last_name='Lee'",
+                "SELECT count(*) FROM chats WHERE title='Ann Lee'
+                 OR (id=7 AND first_name='Ann' AND last_name='Lee')",
             )
             .await,
         );
         if found != (admitted, admitted, admitted) {
             wrong.push(format!(
-                "{pattern}: {found:?} messages, chats, complete names"
+                "{pattern}, {chat}, partial={partial}: {found:?} messages, chats, complete names"
             ));
         }
     }

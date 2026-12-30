@@ -50,6 +50,17 @@ impl ScopeReload {
     }
 }
 
+/// What the tests see of the writes of a listener. Production builds have none.
+#[cfg(feature = "test-probe")]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Probe {
+    /// A message has read the names and now asks for the write lock.
+    pub saving: tokio::sync::Notify,
+    /// The messages judged again by the name of a row that came meanwhile.
+    pub renamed: std::sync::atomic::AtomicUsize,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid listener delivery settings")]
@@ -156,6 +167,8 @@ pub struct Listener<'a> {
     refused: Vec<i64>,
     // The chats that the limiter blocked, for the line at the end.
     blocked: IndexMap<i64, guard::Block>,
+    #[cfg(feature = "test-probe")]
+    probe: Arc<Probe>,
 }
 
 /// When an envelope came. A new try keeps it.
@@ -269,6 +282,8 @@ impl<'a> Listener<'a> {
             standalone: None,
             refused: Vec::new(),
             blocked: IndexMap::new(),
+            #[cfg(feature = "test-probe")]
+            probe: Arc::default(),
         };
         this.reload_scope().await?;
         this.note_away(ta_clock::now()).await?;
@@ -279,6 +294,12 @@ impl<'a> Listener<'a> {
     }
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    #[cfg(feature = "test-probe")]
+    #[doc(hidden)]
+    pub fn probe(&self) -> Arc<Probe> {
+        self.probe.clone()
     }
 
     /// A handle that applies a scope change to this listener while it runs.
@@ -383,14 +404,15 @@ impl<'a> Listener<'a> {
             let field = |name: &str| identity[name].as_str();
             ta_config::chat_match_name(field("title"), field("first_name"), field("last_name"))
         };
-        // Without a row, an earlier update can have told the complete name.
-        if partial
+        let title = name(&identity);
+        // Without a row, an earlier update can have told the complete name. It
+        // also decides when this update tells no name at all.
+        if (partial || title.is_none())
             && let Some(told) = self.unstored.get(&chat)
             && told["min"] != true
         {
             return Ok(name(told));
         }
-        let title = name(&identity);
         if title.is_none() {
             return Ok(None);
         }
@@ -699,6 +721,10 @@ impl<'a> Listener<'a> {
                 Err(error) if first && error.refused().is_some() => lost = Some(vec![]),
                 // The row came just now. Its name decides about this message too.
                 Ok((store::Outcome::Renamed, ..)) => {
+                    #[cfg(feature = "test-probe")]
+                    self.probe
+                        .renamed
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.note_title(chat, msg, peers).await?;
                     if self.is_excluded(chat) {
                         return Ok(());

@@ -928,6 +928,8 @@ impl Listener<'_> {
         let c = msg.chat();
         let id = msg.id();
         let now = ta_clock::now().naive_utc();
+        #[cfg(feature = "test-probe")]
+        self.probe.saving.notify_one();
         let mut tx = self.writer().await?;
         let prior = tx.prior(a, (c, id)).await?;
         if edit && prior.is_none() && !self.config.base.listener.listen_new_messages {
