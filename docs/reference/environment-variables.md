@@ -58,6 +58,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `EVENT_WEBHOOK_RETRY_HOURS` | `24` | backup |  | <span id="event_webhook_retry_hours"></span>Hours to keep sending an event that did not arrive. 0 gives up after the first attempts. |
 | `EVENT_WEBHOOK_RETRY_MAX_SECONDS` | `900` | backup |  | <span id="event_webhook_retry_max_seconds"></span>Longest wait in seconds between two of these retries. At least 30. |
 | `EVENT_WEBHOOK_URL` | empty | backup | secret, `_FILE` | <span id="event_webhook_url"></span>Address the events go to. |
+| `EXCLUDE_CHAT_TITLE_PATTERNS` | empty | backup | list, `_FILE` | <span id="exclude_chat_title_patterns"></span>Never archive a chat whose title matches one of these globs. See [Match chats by title](../configuration/choosing-chats.md#match-chats-by-title). |
 | `EXCLUDE_DELETE_EXISTING` | `false` | backup |  | <span id="exclude_delete_existing"></span>Delete what the archive holds for a chat whose exact id is in an exclude list that applies to it. |
 | `EXCLUDE_MEDIA_EXTENSIONS` | empty | backup |  | <span id="exclude_media_extensions"></span>Filename extensions, such as mp4,mov, whose media files are not downloaded. Messages and media metadata stay archived. |
 | `EXCLUDE_MEDIA_MIME_TYPES` | empty | backup |  | <span id="exclude_media_mime_types"></span>MIME types, such as video/*, whose media files are not downloaded. Messages and media metadata stay archived. |
@@ -76,6 +77,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `HEALTHCHECK_URL` | `http://127.0.0.1:8000/api/health` | viewer |  | <span id="healthcheck_url"></span>URL the viewer health check requests. |
 | `HEARTBEAT_FILE` | `/tmp/telegram-archive.heartbeat` | backup |  | <span id="heartbeat_file"></span>File the schedule command rewrites every 30 seconds. The backup health check reads it. |
 | `HEARTBEAT_MAX_AGE_SECONDS` | `180` | backup |  | <span id="heartbeat_max_age_seconds"></span>Oldest heartbeat the backup health check accepts. |
+| `INCLUDE_CHAT_TITLE_PATTERNS` | empty | backup | list, `_FILE` | <span id="include_chat_title_patterns"></span>When set, archive only chats whose title matches one of these globs, plus the GLOBAL_INCLUDE_CHAT_IDS chats and GLOBAL_INCLUDE_FOLDER_IDS members. |
 | `INTERNAL_PUSH_SECRET` | unset | backup, viewer | secret, `_FILE` | <span id="internal_push_secret"></span>Secret the viewer requires on live-update pushes from non-loopback addresses. With SQLite and no value, both share a .push-secret file beside the database. |
 | `LISTEN_CHAT_ACTIONS` | `true` | backup |  | <span id="listen_chat_actions"></span>Save service messages such as joins and leaves, and refresh chat titles and photos. |
 | `LISTEN_DELETIONS` | `false` | backup |  | <span id="listen_deletions"></span>Apply deletions in real time, as DELETION_MODE says. |
@@ -137,6 +139,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `SESSION_PATH` | unset | backup |  | <span id="session_path"></span>Only for the 9.x script restore_chat.py. v10 does not use it. |
 | `SHOW_STATS` | `true` | viewer |  | <span id="show_stats"></span>false hides the statistics menu entry. |
 | `SKIP_MEDIA_CHAT_IDS` | empty | backup | list, `_FILE` | <span id="skip_media_chat_ids"></span>Chats whose media is not downloaded. Their messages are still archived. |
+| `SKIP_MEDIA_CHAT_TITLE_PATTERNS` | empty | backup | list, `_FILE` | <span id="skip_media_chat_title_patterns"></span>Do not download media from a chat whose title matches one of these globs. Applies with CHAT_IDS too. |
 | `SKIP_MEDIA_DELETE_EXISTING` | `false` | backup |  | <span id="skip_media_delete_existing"></span>Delete media already downloaded from a chat whose exact id is in SKIP_MEDIA_CHAT_IDS. |
 | `SKIP_TOPIC_IDS` | empty | backup | list | <span id="skip_topic_ids"></span>Forum topics not archived, as chat:topic pairs. |
 | `SQLITE_PATH` | unset | backup |  | <span id="sqlite_path"></span>Only for the 9.x script migrate-sqlite-to-postgres.py. v10 does not use it. |
@@ -206,10 +209,12 @@ Replace `<N>` with the account number, starting at 1 and continuing in order, wi
 | `TG_ACCOUNT_<N>_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_chat_ids"></span>CHAT_IDS for account N. |
 | `TG_ACCOUNT_<N>_CHAT_TYPES` | unset | backup |  | <span id="tg_account_n_chat_types"></span>CHAT_TYPES for account N. |
 | `TG_ACCOUNT_<N>_EXCLUDE_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_exclude_chat_ids"></span>GLOBAL_EXCLUDE_CHAT_IDS for account N. |
+| `TG_ACCOUNT_<N>_EXCLUDE_CHAT_TITLE_PATTERNS` | unset | backup | list, `_FILE` | <span id="tg_account_n_exclude_chat_title_patterns"></span>EXCLUDE_CHAT_TITLE_PATTERNS for account N. |
 | `TG_ACCOUNT_<N>_GROUPS_EXCLUDE_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_groups_exclude_chat_ids"></span>GROUPS_EXCLUDE_CHAT_IDS for account N. |
 | `TG_ACCOUNT_<N>_GROUPS_INCLUDE_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_groups_include_chat_ids"></span>GROUPS_INCLUDE_CHAT_IDS for account N. |
 | `TG_ACCOUNT_<N>_GROUPS_INCLUDE_FOLDER_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_groups_include_folder_ids"></span>GROUPS_INCLUDE_FOLDER_IDS for account N. |
 | `TG_ACCOUNT_<N>_INCLUDE_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_include_chat_ids"></span>GLOBAL_INCLUDE_CHAT_IDS for account N. |
+| `TG_ACCOUNT_<N>_INCLUDE_CHAT_TITLE_PATTERNS` | unset | backup | list, `_FILE` | <span id="tg_account_n_include_chat_title_patterns"></span>INCLUDE_CHAT_TITLE_PATTERNS for account N. |
 | `TG_ACCOUNT_<N>_INCLUDE_FOLDER_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_include_folder_ids"></span>GLOBAL_INCLUDE_FOLDER_IDS for account N. |
 | `TG_ACCOUNT_<N>_LABEL` | unset | backup |  | <span id="tg_account_n_label"></span>Name on the account tags in the viewer. Unset means default for account 1 and accountN otherwise. |
 | `TG_ACCOUNT_<N>_PERSONAL_PRIORITY_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_personal_priority_chat_ids"></span>PERSONAL_PRIORITY_CHAT_IDS for account N. |
@@ -220,6 +225,7 @@ Replace `<N>` with the account number, starting at 1 and continuing in order, wi
 | `TG_ACCOUNT_<N>_PRIVATE_INCLUDE_FOLDER_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_private_include_folder_ids"></span>PRIVATE_INCLUDE_FOLDER_IDS for account N. |
 | `TG_ACCOUNT_<N>_SESSION_NAME` | unset | backup |  | <span id="tg_account_n_session_name"></span>Session file name of account N. Unset means SESSION_NAME for account 1 and telegram_backup_accountN otherwise. |
 | `TG_ACCOUNT_<N>_SKIP_MEDIA_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_skip_media_chat_ids"></span>SKIP_MEDIA_CHAT_IDS for account N. |
+| `TG_ACCOUNT_<N>_SKIP_MEDIA_CHAT_TITLE_PATTERNS` | unset | backup | list, `_FILE` | <span id="tg_account_n_skip_media_chat_title_patterns"></span>SKIP_MEDIA_CHAT_TITLE_PATTERNS for account N. |
 
 ## Ignored names
 

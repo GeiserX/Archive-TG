@@ -7,8 +7,10 @@ fn names(rows: &[Setting]) -> Vec<&'static str> {
     rows.iter().map(|s| s.name).collect()
 }
 
-fn is_id_list(name: &str) -> bool {
-    name.ends_with("CHAT_IDS") || name.ends_with("FOLDER_IDS")
+fn is_chat_list(name: &str) -> bool {
+    name.ends_with("CHAT_IDS")
+        || name.ends_with("FOLDER_IDS")
+        || name.ends_with("CHAT_TITLE_PATTERNS")
 }
 
 #[test]
@@ -47,7 +49,7 @@ fn settings_lists_fixed_rows_then_templates() {
         .chain(names(ACCOUNT_SETTINGS))
         .collect();
     assert_eq!(all, expected);
-    assert_eq!(ACCOUNT_SETTINGS.len(), 22);
+    assert_eq!(ACCOUNT_SETTINGS.len(), 25);
     for s in settings() {
         assert_eq!(lookup(s.name), Some(s), "{}", s.name);
     }
@@ -221,10 +223,10 @@ fn secrets_are_exactly_the_proposal_list() {
 }
 
 #[test]
-fn file_support_is_credentials_secrets_and_id_lists_only() {
+fn file_support_is_credentials_secrets_and_chat_lists_only() {
     for s in settings() {
         let expected = s.secret
-            || (s.list && is_id_list(s.name))
+            || (s.list && is_chat_list(s.name))
             || matches!(
                 s.name,
                 "TELEGRAM_API_ID"
@@ -258,6 +260,8 @@ fn file_support_is_credentials_secrets_and_id_lists_only() {
         "GROUPS_INCLUDE_CHAT_IDS",
         "GLOBAL_INCLUDE_FOLDER_IDS",
         "TG_ACCOUNT_2_SKIP_MEDIA_CHAT_IDS",
+        "EXCLUDE_CHAT_TITLE_PATTERNS",
+        "TG_ACCOUNT_2_INCLUDE_CHAT_TITLE_PATTERNS",
         "DISPLAY_CHAT_IDS",
     ] {
         assert!(lookup(name).unwrap().file, "{name}");
@@ -275,8 +279,8 @@ fn file_support_is_credentials_secrets_and_id_lists_only() {
 }
 
 #[test]
-fn every_chat_and_folder_id_list_is_a_list() {
-    for s in settings().filter(|s| is_id_list(s.name)) {
+fn every_chat_and_folder_list_is_a_list() {
+    for s in settings().filter(|s| is_chat_list(s.name)) {
         assert!(s.list && s.file, "{}", s.name);
     }
     for name in [

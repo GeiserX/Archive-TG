@@ -435,8 +435,11 @@ impl<'a, S: Source> TelegramClient<'a, S> {
 
     async fn passes(&mut self, archive: &Archive) -> std::result::Result<Report, CaptureError> {
         let wanted = migrations::additions(&self.config, &self.catalog.followed);
-        let admitted = self.catalog.admit_followed(&self.source, &wanted).await?;
-        self.report.unresolved += wanted.len() - admitted.len();
+        let found = self
+            .catalog
+            .admit_followed(&self.config, &self.source, &wanted)
+            .await?;
+        self.report.unresolved += wanted.len() - found.title_excluded - found.admitted.len();
         // Both lists and all required lookups succeeded. Run once, even if
         // every primary dialog was excluded, before the migration replay.
         self.catalog
@@ -897,6 +900,10 @@ impl<S: Source> Client for TelegramClient<'_, S> {
             return Err(Error::Invalid);
         }
         self.start(chat)?;
+        // Before any message of the chat is mapped: files and map pictures ask
+        // the filters by chat id alone.
+        let title = self.catalog.title(chat);
+        self.config.filters.observe_title(chat, title.as_deref());
         let peer = self.dialog(chat)?.peer;
         let details = if self.config.base.media.download_chat_description
             && !self.descriptions_paused

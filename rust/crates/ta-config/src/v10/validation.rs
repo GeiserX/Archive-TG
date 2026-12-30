@@ -423,6 +423,10 @@ impl Report {
                         || name.ends_with("INCLUDE_CHAT_IDS")
                         || name.ends_with("EXCLUDE_CHAT_IDS")
                         || name.ends_with("INCLUDE_FOLDER_IDS")
+                        || matches!(
+                            *name,
+                            "INCLUDE_CHAT_TITLE_PATTERNS" | "EXCLUDE_CHAT_TITLE_PATTERNS"
+                        )
                 })
                 .filter_map(effective)
                 .collect();

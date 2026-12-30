@@ -272,10 +272,15 @@ async fn a_followed_supergroup_that_is_out_of_reach_is_logged() {
         ..Default::default()
     };
     let log = ta_say::capture();
-    let admitted = Catalog::default()
-        .admit_followed(&source, &ta_config::Ids::from([id]))
+    let cfg = Config::from_map([("CHAT_TYPES", "groups")]).unwrap();
+    let found = Catalog::default()
+        .admit_followed(
+            &cfg.for_account(1).unwrap(),
+            &source,
+            &ta_config::Ids::from([id]),
+        )
         .await;
-    assert!(admitted.unwrap().is_empty());
+    assert!(found.unwrap().admitted.is_empty());
     let expected = format!(
         "WARNING - telegram_archive.telegram_backup - Followed supergroup is inaccessible this run: {}",
         reason(&RpcError::Disconnected)

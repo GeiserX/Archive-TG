@@ -106,6 +106,7 @@ To set a chat filter for one account, add the `TG_ACCOUNT_<N>_` prefix. You can 
 | `PRIORITY_CHAT_IDS` | `PRIORITY_CHAT_IDS` |
 | `PERSONAL_PRIORITY_CHAT_IDS` | `PERSONAL_PRIORITY_CHAT_IDS` |
 | `SKIP_MEDIA_CHAT_IDS` | `SKIP_MEDIA_CHAT_IDS` |
+| `INCLUDE_CHAT_TITLE_PATTERNS`, `EXCLUDE_CHAT_TITLE_PATTERNS`, `SKIP_MEDIA_CHAT_TITLE_PATTERNS` | the same names |
 | `INCLUDE_FOLDER_IDS` | `GLOBAL_INCLUDE_FOLDER_IDS` |
 | `PRIVATE_INCLUDE_FOLDER_IDS`, `GROUPS_INCLUDE_FOLDER_IDS`, `CHANNELS_INCLUDE_FOLDER_IDS` | the same names |
 
@@ -124,7 +125,7 @@ CHAT_TYPES=private,groups,channels
 TG_ACCOUNT_2_CHAT_TYPES=channels
 ```
 
-A global include list turns off `CHAT_TYPES`. If you set `GLOBAL_INCLUDE_CHAT_IDS`, also set `TG_ACCOUNT_2_INCLUDE_CHAT_IDS=none` so account 2 does not inherit it. [Choosing chats](choosing-chats.md) explains how the filters combine.
+A global include list turns off `CHAT_TYPES`. If you set `GLOBAL_INCLUDE_CHAT_IDS`, also set `TG_ACCOUNT_2_INCLUDE_CHAT_IDS=none` so account 2 does not inherit it. The same goes for `INCLUDE_CHAT_TITLE_PATTERNS`. [Choosing chats](choosing-chats.md) explains how the filters combine.
 
 !!! warning "Folder ids are per account"
     Telegram numbers folders separately in each account: folder 3 of one account has nothing to do with folder 3 of another. This applies to `GLOBAL_INCLUDE_FOLDER_IDS` and to the `PRIVATE_`, `GROUPS_` and `CHANNELS_` folder lists. With more than one account, startup stops if two or more accounts would inherit the same folder list. Set the list per account, or set it to `none` for the other accounts:

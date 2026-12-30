@@ -291,6 +291,15 @@ pub(super) fn start_lines(cfg: &Config) -> Vec<String> {
             "Capture scope [account {}]: {scope}",
             account.index
         ));
+        if f.has_title_patterns() {
+            lines.push(format!(
+                "Title patterns [account {}]: +{} include / -{} exclude, {} skip media",
+                account.index,
+                f.include_title_patterns.len(),
+                f.exclude_title_patterns.len(),
+                f.skip_media_title_patterns.len()
+            ));
+        }
     }
     lines
 }

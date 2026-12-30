@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Sqlite, Transaction};
 use std::collections::HashSet;
 use ta_backup::{Client, Update, User, archive_json};
-use ta_config::{CaptureDecision, ChatKind};
+use ta_config::ChatKind;
 use ta_db::{Database, SenderProfile, Stamp, clean, fill};
 
 pub(super) enum Outcome {
@@ -302,10 +302,11 @@ impl Listener<'_> {
     /// Publish the complete scope only after both reads succeed.
     pub async fn reload_scope(&mut self) -> Result<()> {
         let a = self.account_id();
-        let chats: Vec<(i64, String)> = read!(
+        type Chat = (i64, String, Option<String>, Option<String>, Option<String>);
+        let chats: Vec<Chat> = read!(
             self.db,
             fetch_all,
-            "SELECT id,type FROM chats WHERE account_id=$1",
+            "SELECT id,type,title,first_name,last_name FROM chats WHERE account_id=$1",
             a
         );
         let mut followed = Ids::new();
@@ -337,16 +338,37 @@ impl Listener<'_> {
         let mut excluded = Ids::new();
         if !filters.whitelist_mode() {
             filters.normalize_filter_ids(&tracked);
-            for (id, kind) in chats {
+            for (id, kind, ..) in &chats {
                 // Both private users and bots use the private exclusion list.
-                if filters.capture_decision(id, ChatKind::archived(&kind, false))
-                    == CaptureDecision::Excluded
-                {
-                    excluded.insert(id);
+                if filters.explicitly_excluded(*id, ChatKind::archived(kind, false)) {
+                    excluded.insert(*id);
                 }
             }
         }
-        match excluded.len() {
+        // A chat that has no row, or no name in it, keeps what its last
+        // update told.
+        let mut title_excluded = self.title_excluded.clone();
+        for (id, _, title, first, last) in &chats {
+            let title =
+                ta_config::chat_match_name(title.as_deref(), first.as_deref(), last.as_deref());
+            if title.is_none() {
+                continue;
+            }
+            if filters.exclude_title_patterns.matches(title.as_deref()) {
+                title_excluded.insert(*id);
+            } else {
+                title_excluded.remove(id);
+            }
+            self.config.filters.observe_title(*id, title.as_deref());
+        }
+        // In whitelist mode the patterns decide only about followed chats.
+        let stopped = |id: &i64| {
+            excluded.contains(id)
+                || (title_excluded.contains(id)
+                    && (!filters.whitelist_mode()
+                        || (followed.contains(id) && !filters.chat_ids.contains(id))))
+        };
+        match tracked.iter().filter(|id| stopped(id)).count() {
             0 => {}
             1 => ta_say::say!(
                 Info,
@@ -362,8 +384,35 @@ impl Listener<'_> {
         tracked.extend(&followed);
         self.tracked = tracked;
         self.excluded = excluded;
+        self.title_excluded = title_excluded;
         self.followed = followed;
         Ok(())
+    }
+
+    /// Store the current name of an archived chat, and nothing else of it.
+    pub(super) async fn rename(&self, chat: i64, identity: &Value) -> Result<()> {
+        let (a, pg) = (self.account_id(), self.db.is_postgres());
+        let mut tx = self.writer().await?;
+        if chat > 0 {
+            write!(
+                &mut tx,
+                "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2",
+                a,
+                chat,
+                name(identity, "first_name"),
+                name(identity, "last_name")
+            );
+        } else {
+            let title = identity["title"].as_str().unwrap_or_default();
+            write!(
+                &mut tx,
+                "UPDATE chats SET title=$3 WHERE account_id=$1 AND id=$2",
+                a,
+                chat,
+                clean::text(pg, title, 255)
+            );
+        }
+        Ok(tx.commit().await?)
     }
 
     // The writer also repairs missing history baselines on unchanged reads.

@@ -2547,6 +2547,43 @@ async fn skipped_chat_media_keeps_the_location_card_without_requesting_a_map() {
 }
 
 #[tokio::test]
+async fn a_title_media_skip_keeps_the_text_without_a_file_or_a_map() {
+    for (pattern, skipped) in [("for*", true), ("other*", false)] {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::from_map([
+            ("BACKUP_PATH", temp.path().to_str().unwrap()),
+            ("CHAT_IDS", &CHAT.to_string()),
+            ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", pattern),
+        ])
+        .unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let archive = Archive::open(db.clone(), config.media_path.clone(), OWNER, 1, "A")
+            .await
+            .unwrap();
+        let mut file = raw(2);
+        file.message = "with a file".into();
+        file.media = Some(media(20));
+        let rows = vec![location(1, 1.5, 11, false), file.into()];
+        let mut history = client(scripted(rows), &db, archive.account_id(), &config);
+        let report = history.run(&archive).await.unwrap();
+        assert_eq!(report.messages, 2);
+        let Database::Sqlite(pool) = db else {
+            unreachable!()
+        };
+        let (texts, files): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM messages WHERE text='with a file'),
+                (SELECT count(*) FROM media)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((texts, files), (1, if skipped { 0 } else { 2 }));
+        assert_eq!(*history.source.saves.lock().unwrap() == 0, skipped);
+    }
+}
+
+#[tokio::test]
 async fn guessed_legacy_id_does_not_discard_a_completed_history_download() {
     let root = tempfile::tempdir().unwrap();
     let db = Database::connect("sqlite::memory:").await.unwrap();

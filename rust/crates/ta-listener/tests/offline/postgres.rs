@@ -62,6 +62,14 @@ pub(super) async fn cluster() -> (Cluster, Database) {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn title_excluded_chat_is_left_alone_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::title_excluded_chat_is_left_alone(db.clone()).await;
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn stored_exclusions_postgres() {
     let (_cluster, db) = cluster().await;
     super::excludes::stored_exclusions(db).await;

@@ -7,6 +7,9 @@ These settings decide which chats the backup captures.
 [WHITELIST_RESOLVE_DIALOG_LIMIT]: ../reference/environment-variables.md#whitelist_resolve_dialog_limit
 [GLOBAL_INCLUDE_CHAT_IDS]: ../reference/environment-variables.md#global_include_chat_ids
 [GLOBAL_EXCLUDE_CHAT_IDS]: ../reference/environment-variables.md#global_exclude_chat_ids
+[INCLUDE_CHAT_TITLE_PATTERNS]: ../reference/environment-variables.md#include_chat_title_patterns
+[EXCLUDE_CHAT_TITLE_PATTERNS]: ../reference/environment-variables.md#exclude_chat_title_patterns
+[SKIP_MEDIA_CHAT_TITLE_PATTERNS]: ../reference/environment-variables.md#skip_media_chat_title_patterns
 [INCLUDE_CHAT_IDS]: ../reference/environment-variables.md#include_chat_ids
 [EXCLUDE_CHAT_IDS]: ../reference/environment-variables.md#exclude_chat_ids
 [PRIVATE_INCLUDE_CHAT_IDS]: ../reference/environment-variables.md#private_include_chat_ids
@@ -62,14 +65,15 @@ For exact [CHAT_IDS] entries, the backup ignores the following settings.
 
 - [CHAT_TYPES]
 - include and exclude lists (they still reserve ids during correction)
+- [INCLUDE_CHAT_TITLE_PATTERNS] and [EXCLUDE_CHAT_TITLE_PATTERNS]
 - every folder variable
 
 These settings still apply:
 
 - [PRIORITY_CHAT_IDS]
 - [PERSONAL_PRIORITY_CHAT_IDS]
-- [SKIP_MEDIA_CHAT_IDS]
-- supergroups adopted through [FOLLOW_CHAT_MIGRATIONS], minus any chat in [GLOBAL_EXCLUDE_CHAT_IDS], [GROUPS_EXCLUDE_CHAT_IDS] or [CHANNELS_EXCLUDE_CHAT_IDS]
+- [SKIP_MEDIA_CHAT_IDS] and [SKIP_MEDIA_CHAT_TITLE_PATTERNS]
+- supergroups adopted through [FOLLOW_CHAT_MIGRATIONS], minus any chat in [GLOBAL_EXCLUDE_CHAT_IDS], [GROUPS_EXCLUDE_CHAT_IDS] or [CHANNELS_EXCLUDE_CHAT_IDS] and any whose title matches [EXCLUDE_CHAT_TITLE_PATTERNS]
 
 Whitelist mode ignores the exclude lists, so `EXCLUDE_DELETE_EXISTING` does nothing here. The other delete options still apply: `SKIP_MEDIA_DELETE_EXISTING` and `YOUTUBE_VIDEOS_DELETE_EXISTING` delete on whitelisted chats too.
 
@@ -86,8 +90,8 @@ The backup looks for each [CHAT_IDS] entry. When only one other form of the numb
 Type-based mode applies when [CHAT_IDS] is empty. The backup lists your regular and archived dialogs and checks each chat against these rules, in this order. The first rule that gives an answer wins.
 
 1. A chat in [GLOBAL_EXCLUDE_CHAT_IDS] is skipped.
-2. A chat in the exclude list for its type is skipped. The lists are [PRIVATE_EXCLUDE_CHAT_IDS], [GROUPS_EXCLUDE_CHAT_IDS] and [CHANNELS_EXCLUDE_CHAT_IDS].
-3. If [GLOBAL_INCLUDE_CHAT_IDS] or [GLOBAL_INCLUDE_FOLDER_IDS] is set, a chat is captured only when it is in one of them. [CHAT_TYPES] and the per-type include lists are ignored. Unlike 9.15.1, this rule also applies to archived dialogs and chats fetched directly by id.
+2. A chat in the exclude list for its type is skipped. The lists are [PRIVATE_EXCLUDE_CHAT_IDS], [GROUPS_EXCLUDE_CHAT_IDS] and [CHANNELS_EXCLUDE_CHAT_IDS]. A chat whose title matches [EXCLUDE_CHAT_TITLE_PATTERNS] is skipped too.
+3. If [GLOBAL_INCLUDE_CHAT_IDS], [GLOBAL_INCLUDE_FOLDER_IDS] or [INCLUDE_CHAT_TITLE_PATTERNS] is set, a chat is captured only when it matches one of them. [CHAT_TYPES] and the per-type include lists are ignored. Unlike 9.15.1, this rule also applies to archived dialogs and chats fetched directly by id.
 4. If the include list for the chat's type is set, only the chats in that list are captured for that type. This holds even when the type is missing from [CHAT_TYPES]. The per-type lists are [PRIVATE_INCLUDE_CHAT_IDS], [GROUPS_INCLUDE_CHAT_IDS] and [CHANNELS_INCLUDE_CHAT_IDS], plus the matching folder variables.
 5. Otherwise [CHAT_TYPES] decides.
 
@@ -95,6 +99,29 @@ Type-based mode applies when [CHAT_IDS] is empty. The backup lists your regular 
     Setting `GROUPS_INCLUDE_CHAT_IDS` to one group means that group is the only group captured.
 
 These exclusions also stop [live updates](listener.md) and automatic gap filling for stored chats, but `fill-gaps -c <id>` still checks the chat you name and prints a warning.
+
+### Match chats by title
+
+Three settings match the title instead of the id. Use them for chats that share a naming scheme, or that do not exist yet.
+
+| Variable | A chat with a matching title |
+|----------|------------------------------|
+| [EXCLUDE_CHAT_TITLE_PATTERNS] | is not captured |
+| [INCLUDE_CHAT_TITLE_PATTERNS] | is captured, and chats that match no global include are not |
+| [SKIP_MEDIA_CHAT_TITLE_PATTERNS] | is captured without its media |
+
+A pattern must match the whole title:
+
+- `*` stands for any text, also none. `Gallery-DL*` matches titles that start with `Gallery-DL`, and `*gifs input*` matches titles that contain `gifs input`.
+- `?` stands for exactly one character.
+- Upper and lower case are the same, in every alphabet. Accents count.
+- Commas or line breaks separate patterns. Spaces inside a pattern count. For a title with a comma, write `?` in its place.
+
+The title of a private chat or a bot is its first and last name with one space between them. A chat without a name, such as one with a deleted account that was never archived, matches no pattern.
+
+The backup and the listener follow renames. A chat renamed to a matching title stops being captured, or stops downloading media, from then on. The archive keeps what it has. When it is renamed back, the next backup also fetches the messages it missed. A stored chat that no longer matches an include pattern is left out of scheduled backups, but its [live updates](listener.md) go on.
+
+A title pattern never deletes anything. `EXCLUDE_DELETE_EXISTING` and `SKIP_MEDIA_DELETE_EXISTING` need the exact chat id in a list, because anyone who can rename a chat can choose its title.
 
 ## Recipes
 
@@ -113,6 +140,12 @@ GROUPS_EXCLUDE_CHAT_IDS=-1001234567890
 ```
 
 `GLOBAL_EXCLUDE_CHAT_IDS` works too. It excludes a chat of any type.
+
+### Everything except chats with a common name
+
+```dotenv
+EXCLUDE_CHAT_TITLE_PATTERNS=Gallery-DL*,*gifs input*
+```
 
 ### All groups plus one channel
 
@@ -243,7 +276,7 @@ SKIP_TOPIC_IDS=-1001234567890:1,-1001234567890:42
 
 Topic 1 is the General topic. The backup does not store messages in a skipped topic. It still moves its sync position past them. Removing the topic from the list later does not fetch those messages. A malformed entry stops startup, and the error names the entry.
 
-[SKIP_MEDIA_CHAT_IDS] keeps a chat's messages but skips its media. See [Media downloads](media.md).
+[SKIP_MEDIA_CHAT_IDS] and [SKIP_MEDIA_CHAT_TITLE_PATTERNS] keep a chat's messages but skip its media. See [Media downloads](media.md).
 
 ## Changing filters later
 
@@ -257,7 +290,7 @@ A chat that becomes excluded keeps what the archive already holds. To delete it,
 EXCLUDE_DELETE_EXISTING=true
 ```
 
-Only an exact chat id in this account's global or matching per-type exclude list can delete data. A corrected exclusion covers both the id you wrote and its archived match. The backup skips the match, keeps its data and warns once per run. Unlike 9.15.1, an unmatched exclude entry stays separate from a different form of the same number in [CHAT_IDS] or any include list. The other chat can still be backed up. A warning gives the count, even when deletion is off. To delete it, enter the full id shown in the archive (`-100...` for a channel or supergroup, `-...` for a basic group).
+Only an exact chat id in this account's global or matching per-type exclude list can delete data. A match with [EXCLUDE_CHAT_TITLE_PATTERNS] never does. A corrected exclusion covers both the id you wrote and its archived match. The backup skips the match, keeps its data and warns once per run. Unlike 9.15.1, an unmatched exclude entry stays separate from a different form of the same number in [CHAT_IDS] or any include list. The other chat can still be backed up. A warning gives the count, even when deletion is off. To delete it, enter the full id shown in the archive (`-100...` for a channel or supergroup, `-...` for a basic group).
 
 If an exactly excluded chat appears in that run's dialog lists, the backup deletes:
 

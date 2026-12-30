@@ -123,6 +123,9 @@ pub struct Listener<'a> {
     owner: i64,
     tracked: Ids,
     excluded: Ids,
+    /// Chats whose current title matches an exclude pattern. It follows
+    /// renames, unlike `excluded`, which holds what the id lists name.
+    title_excluded: Ids,
     followed: Ids,
     polls: IndexMap<i64, PollTargets>,
     stats: Stats,
@@ -242,6 +245,7 @@ impl<'a> Listener<'a> {
             owner,
             tracked: Ids::new(),
             excluded: Ids::new(),
+            title_excluded: Ids::new(),
             followed: Ids::new(),
             polls: IndexMap::new(),
             stats: Stats::default(),
@@ -302,21 +306,77 @@ impl<'a> Listener<'a> {
             .get_or_insert_with(|| tokio::sync::broadcast::channel(256).0)
             .subscribe()
     }
-    fn allows(&self, chat: i64, kind: Option<ChatKind>) -> bool {
-        let filters = &self.config.filters;
-        if filters.whitelist_mode() {
-            return filters.chat_ids.contains(&chat) || self.followed.contains(&chat);
+    /// Whether an exclude list or an exclude title pattern stops this chat. An
+    /// exact CHAT_IDS entry wins over both.
+    fn is_excluded(&self, chat: i64) -> bool {
+        self.excluded.contains(&chat)
+            || (self.title_excluded.contains(&chat)
+                && !self.config.filters.chat_ids.contains(&chat))
+    }
+
+    /// Follow the chat's current title before the filters decide about it, so a
+    /// rename takes effect at once. Returns the title, if this update tells it.
+    async fn note_title(
+        &mut self,
+        chat: i64,
+        msg: Message<'_>,
+        peers: &Peers<'_>,
+    ) -> Result<Option<String>> {
+        if !self.config.filters.has_title_patterns() {
+            return Ok(None);
         }
+        let mut identity = store::identity(self.db.is_postgres(), peers, chat);
+        // The envelope has the newest title. An old rename can be replayed.
+        if identity.is_null()
+            && let Some(title) = msg.new_title()
+        {
+            identity = json!({"title":title});
+        }
+        // A partial user can lack a part of the name. The archive has it.
+        if identity["min"] == true && self.tracked.contains(&chat) {
+            return Ok(None);
+        }
+        let field = |name: &str| identity[name].as_str();
+        let title =
+            ta_config::chat_match_name(field("title"), field("first_name"), field("last_name"));
+        if title.is_none() {
+            return Ok(None);
+        }
+        let patterns = &self.config.filters.exclude_title_patterns;
+        let matches = patterns.matches(title.as_deref());
+        if matches != self.title_excluded.contains(&chat) {
+            // An excluded chat stores nothing else, so without this a restart
+            // would judge it by its old name.
+            self.rename(chat, &identity).await?;
+            if matches {
+                self.title_excluded.insert(chat);
+            } else {
+                self.title_excluded.remove(&chat);
+            }
+        }
+        self.config.filters.observe_title(chat, title.as_deref());
+        Ok(title)
+    }
+
+    fn allows(&self, chat: i64, kind: Option<ChatKind>) -> bool {
+        self.admits(chat, kind, None)
+    }
+
+    fn admits(&self, chat: i64, kind: Option<ChatKind>, title: Option<&str>) -> bool {
+        let filters = &self.config.filters;
         // Updates such as deletions have no type. Never let an excluded
         // stored peer fall through to the explicit-include fallback.
-        if self.excluded.contains(&chat) {
+        if self.is_excluded(chat) {
             return false;
+        }
+        if filters.whitelist_mode() {
+            return filters.chat_ids.contains(&chat) || self.followed.contains(&chat);
         }
         if self.tracked.contains(&chat) {
             return true;
         }
         if let Some(kind) = kind {
-            return filters.should_backup_chat(chat, kind);
+            return filters.should_backup_chat_titled(chat, kind, title);
         }
         let folders = filters.folder_snapshot();
         [
@@ -331,6 +391,7 @@ impl<'a> Listener<'a> {
         ]
         .iter()
         .any(|s| s.contains(&chat))
+            || filters.include_title_patterns.matches(title)
     }
     fn skip(&self, chat: i64, topic: Option<i64>) -> bool {
         self.config.base.should_skip_topic(chat, topic)
@@ -484,13 +545,16 @@ impl<'a> Listener<'a> {
         let chat = msg.chat();
         let service = matches!(msg, Message::Service(_));
         let kind = peers.kind(chat);
+        let title = self.note_title(chat, msg, peers).await?;
+        let title = title.as_deref();
         if (service && !cfg.listen_chat_actions)
             || (edit && !cfg.listen_edits)
-            || !self.allows(chat, if service { None } else { kind })
+            || !self.admits(chat, if service { None } else { kind }, title)
             // A service action needs an explicit include for first contact,
             // but a known type can still rule the chat out.
             || kind.is_some_and(|kind| {
-                self.config.filters.capture_decision(chat, kind) == CaptureDecision::Excluded
+                self.config.filters.capture_decision(chat, kind, title)
+                    == CaptureDecision::Excluded
             })
         {
             return Ok(());
@@ -684,7 +748,8 @@ impl<'a> Listener<'a> {
                 .await?;
             if let Some(media) = picture {
                 row["media"] = media;
-            } else {
+            } else if self.config.should_download_media_for_chat(chat) {
+                // The worker has the filters of the start, without this title.
                 let key = format!("map:{chat}:{id}");
                 self.files.push((chat, id), key, Work::Map(loc));
             }
@@ -811,7 +876,7 @@ impl<'a> Listener<'a> {
             self.outlet().completed(message, Some(&name), None);
             return Ok(());
         };
-        let kept = !self.excluded.contains(&message.0);
+        let kept = !self.is_excluded(message.0);
         let full = full.as_ref().filter(|_| kept);
         let msg = full.map(|m| Message::Regular(m));
         let mut row = msg.map_or(Value::Null, |m| {
@@ -1150,7 +1215,7 @@ impl<'a> Listener<'a> {
         let pg = self.db.is_postgres();
         for (&(chat, id), snapshot) in pending {
             // A journaled reaction may predate a restart or scope reload.
-            if self.excluded.contains(&chat) {
+            if self.is_excluded(chat) {
                 continue;
             }
             writer

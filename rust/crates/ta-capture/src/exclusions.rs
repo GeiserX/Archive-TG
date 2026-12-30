@@ -20,12 +20,40 @@ impl Catalog {
         if !config.whitelist_mode()
             && dialog.peer.id.bot_api_dialog_id() == Some(id)
             && (kind.is_user || kind.is_bot || kind.is_group || kind.is_channel)
-            && config.explicitly_excluded(id, kind)
         {
+            let listed = config.explicitly_excluded(id, kind);
+            let title = self.match_title(id, dialog);
+            if !listed && !config.exclude_title_patterns.matches(title.as_deref()) {
+                return;
+            }
             self.excluded.insert(id);
+            if !listed {
+                self.title_excluded.insert(id);
+            }
             if let Some(exact) = config.account.exact_exclusion(id, kind) {
                 self.exact_exclusions.insert(exact);
             }
+        }
+    }
+
+    /// The listener and the offline commands read the stored name. Without
+    /// this, a chat renamed into a pattern would look included to them.
+    async fn store_excluded_names(&self, store: &Store) {
+        let mut failed = 0;
+        for &id in &self.title_excluded {
+            if let Some(d) = self.peers.get(&id)
+                && let Some(title) = d.match_title().filter(|_| !d.partial)
+                && self.names.get(&id).is_some_and(|stored| *stored != title)
+            {
+                failed += usize::from(store.rename(id, d).await.is_err());
+            }
+        }
+        if failed > 0 {
+            ta_say::say!(
+                Warn,
+                "telegram_backup",
+                "Could not update the stored name of {failed} excluded chat(s)."
+            );
         }
     }
 
@@ -33,16 +61,32 @@ impl Catalog {
         if self.excluded.is_empty() || config.whitelist_mode() || store.account <= 0 {
             return;
         }
-        if !config.base.exclude_delete_existing {
+        self.store_excluded_names(store).await;
+        let titled = self.title_excluded.len();
+        let listed = self.excluded.len() - titled;
+        if titled > 0 {
+            let advice = if config.base.exclude_delete_existing {
+                " EXCLUDE_DELETE_EXISTING needs the exact ID in an exclude list."
+            } else {
+                ""
+            };
             ta_say::say!(
                 Info,
                 "telegram_backup",
-                "Keeping archived data for {} explicitly excluded chat(s).",
-                self.excluded.len()
+                "Keeping archived data for {titled} chat(s) excluded only by title pattern.{advice}"
             );
+        }
+        if !config.base.exclude_delete_existing {
+            if listed > 0 {
+                ta_say::say!(
+                    Info,
+                    "telegram_backup",
+                    "Keeping archived data for {listed} explicitly excluded chat(s)."
+                );
+            }
             return;
         }
-        let kept = self.excluded.len() - self.exact_exclusions.len();
+        let kept = listed - self.exact_exclusions.len();
         if kept > 0 {
             ta_say::say!(
                 Warn,
@@ -617,6 +661,94 @@ mod tests {
     #[ignore = "requires the private databases from ci/integration.sh"]
     async fn postgres_exact_exclusions() {
         exact_exclusions(true).await;
+    }
+
+    // A title says who named the chat, not what the operator listed. Only an
+    // exact id may delete, whatever the title patterns match.
+    async fn title_exclusions(postgres: bool) {
+        use delete_fixture::{CHANNEL, check, config, fixture};
+        for id in [-7, CHANNEL, 7] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let db = fixture(postgres, "exclude_title", root, id).await;
+            execute(
+                &db,
+                "UPDATE chats SET title='Old name' WHERE id<0;
+                 UPDATE chats SET first_name='Old',last_name='name' WHERE id>0;",
+            )
+            .await;
+            let mut peer = crate::dialogs::tests::test_peer(id);
+            peer.name = "Gallery-DL".into();
+            if id > 0 {
+                peer.last = Some("cats".into());
+            } else {
+                peer.name.push_str(" cats");
+            }
+            let mut cfg = config(
+                root,
+                "EXCLUDE_CHAT_IDS",
+                id,
+                "",
+                ("EXCLUDE_CHAT_TITLE_PATTERNS", "gallery-dl*"),
+            );
+            let log = ta_say::capture();
+            // Account 1 also names the exact id, account 2 only the title.
+            for (account, enabled, left, line) in [
+                (2, false, 2, "excluded only by title pattern."),
+                (
+                    2,
+                    true,
+                    2,
+                    "EXCLUDE_DELETE_EXISTING needs the exact ID in an exclude list.",
+                ),
+                (1, false, 2, "explicitly excluded chat(s)."),
+                (
+                    1,
+                    true,
+                    1,
+                    "Removing archived data for 1 explicitly excluded chat(s).",
+                ),
+            ] {
+                cfg.exclude_delete_existing = enabled;
+                let store = Store {
+                    db: db.clone(),
+                    account,
+                };
+                let scope = cfg.for_account(account as usize).unwrap();
+                let names = ta_db::chat_match_names(&db, account).await.unwrap();
+                let mut catalog = Catalog {
+                    names: names.into_iter().collect(),
+                    ..Default::default()
+                };
+                catalog.observe_exclusion(&scope, id, &peer);
+                assert!(catalog.excluded.contains(&id));
+                assert_eq!(catalog.title_excluded.contains(&id), account == 2);
+                let mut listed = crate::dialogs::tests::test_peer(id);
+                (listed.name, listed.last) = (peer.name.clone(), peer.last.clone());
+                catalog.insert(id, listed);
+                catalog.apply_exclusions(&store, &scope).await;
+                check(&db, root, id, left, left).await;
+                let said = log.take();
+                assert_eq!(said.len(), 1, "{said:?}");
+                assert!(
+                    said[0].starts_with("INFO") && said[0].ends_with(line),
+                    "{said:?}"
+                );
+            }
+            // The archive follows the rename that excluded the chat.
+            let names = ta_db::chat_match_names(&db, 2).await.unwrap();
+            assert_eq!(names, [(id, "Gallery-DL cats".to_owned())]);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_title_exclusions_keep_the_archive() {
+        title_exclusions(false).await;
+    }
+    #[tokio::test]
+    #[ignore = "requires the private databases from ci/integration.sh"]
+    async fn postgres_title_exclusions_keep_the_archive() {
+        title_exclusions(true).await;
     }
 
     async fn sqlite() -> Database {

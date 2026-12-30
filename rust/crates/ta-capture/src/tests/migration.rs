@@ -242,8 +242,12 @@ async fn one_failed_follow_lookup_does_not_block_the_others() {
         ..Default::default()
     };
     let mut catalog = Catalog::default();
-    let admitted = catalog.admit_followed(&source, &wanted).await.unwrap();
-    assert_eq!(admitted, Ids::from([CHAT]));
+    let cfg = Config::from_map([("CHAT_TYPES", "groups")]).unwrap();
+    let found = catalog
+        .admit_followed(&cfg.for_account(1).unwrap(), &source, &wanted)
+        .await
+        .unwrap();
+    assert_eq!(found.admitted, Ids::from([CHAT]));
     assert!(!catalog.peers.contains_key(&OTHER));
 }
 
@@ -421,4 +425,66 @@ async fn a_failed_chat_list_clears_the_mark_of_a_killed_backup() {
     .await;
     assert!(matches!(result, Err(CaptureError::Telegram(_))));
     assert_eq!(mark().await.unwrap(), "0");
+}
+
+// The new supergroup's title is known only after its lookup. The decision to
+// follow stays saved, and a title exclusion is not a chat out of reach.
+#[tokio::test]
+async fn a_followed_supergroup_with_an_excluded_title_is_not_adopted() {
+    for (whitelist, pattern, adopted) in [
+        ("", "for*", false),
+        ("-3", "for*", false),
+        ("-3", "other*", true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let archive = Archive::open(db.clone(), temp.path().join("a"), OWNER, 1, "A")
+            .await
+            .unwrap();
+        let cfg = Config::from_map([
+            ("CHAT_IDS", whitelist),
+            ("GROUPS_INCLUDE_CHAT_IDS", "-3"),
+            ("EXCLUDE_CHAT_TITLE_PATTERNS", pattern),
+            ("FOLLOW_CHAT_MIGRATIONS", "true"),
+        ])
+        .unwrap();
+        // First the run that meets the migration, then one that remembers it.
+        for run in 0..2 {
+            let mut sweep = client(scripted(vec![]), &db, archive.account_id(), &cfg);
+            sweep.catalog = Catalog::default();
+            sweep.catalog.insert(-3, group(3, Some(7)));
+            sweep.catalog.followed = sweep.store.followed(true).await.unwrap();
+            let log = ta_say::capture();
+            let report = sweep.run(&archive).await.unwrap();
+            assert_eq!(report.completed.contains(&CHAT), adopted, "{run}");
+            assert_eq!(report.unresolved, 0, "{run}");
+            let said = log.take().join("\n");
+            assert_eq!(said.contains("adopted 1 "), adopted && run == 0, "{said}");
+        }
+    }
+}
+
+// A group already listed under an excluded title needs no advice to add it.
+#[tokio::test]
+async fn an_excluded_title_silences_the_migration_warning() {
+    for (pattern, warned) in [("for*", false), ("other*", true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let archive = Archive::open(db.clone(), temp.path().join("a"), OWNER, 1, "A")
+            .await
+            .unwrap();
+        let cfg = Config::from_map([
+            ("GROUPS_INCLUDE_CHAT_IDS", "-3"),
+            ("EXCLUDE_CHAT_TITLE_PATTERNS", pattern),
+        ])
+        .unwrap();
+        let mut sweep = client(scripted(vec![]), &db, archive.account_id(), &cfg);
+        sweep.catalog.insert(-3, group(3, Some(7)));
+        let log = ta_say::capture();
+        sweep.run(&archive).await.unwrap();
+        let said = log.take().join("\n");
+        assert_eq!(said.contains("not in scope"), warned, "{said}");
+    }
 }

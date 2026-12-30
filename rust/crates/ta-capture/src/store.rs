@@ -131,6 +131,37 @@ impl Store {
         ))
     }
 
+    /// Only the name of a stored chat, for one that is not captured.
+    pub async fn rename(&self, chat: i64, d: &Dialog) -> Result<()> {
+        let pg = self.db.is_postgres();
+        let name = |s: &str| clean::text(pg, s, 255).to_string();
+        let (sql, first, last) = if d.category() == "private" {
+            (
+                "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2",
+                name(&d.name),
+                d.last.as_deref().map(name),
+            )
+        } else {
+            (
+                "UPDATE chats SET title=COALESCE($3,$4) WHERE account_id=$1 AND id=$2",
+                name(&d.name),
+                None,
+            )
+        };
+        with_pool!(self.db, p, {
+            let mut tx = begin_write(p).await?;
+            sqlx::query(sql)
+                .bind(self.account)
+                .bind(chat)
+                .bind(first)
+                .bind(last)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        });
+        Ok(())
+    }
+
     pub async fn describe(
         &self,
         chat: i64,

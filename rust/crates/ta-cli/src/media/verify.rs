@@ -1648,6 +1648,39 @@ mod tests {
         assert_eq!(log.take(), [line("Telegram connection interrupted")]);
     }
 
+    #[tokio::test]
+    async fn verification_leaves_out_a_chat_skipped_by_title() {
+        #[derive(Default)]
+        struct Asked(Vec<i64>);
+        #[async_trait::async_trait]
+        impl Fetcher for Asked {
+            async fn fetch(&mut self, row: &MediaRow, _: i64) -> Result<Fetched, Fetch> {
+                self.0.push(row.chat_id);
+                Err(Fetch::Failed)
+            }
+        }
+        for (pattern, asked) in [("cat*", vec![7]), ("dog*", vec![7, 8])] {
+            let (dir, db) = super::super::tests::fixture().await;
+            super::super::tests::sql(&db, "UPDATE chats SET first_name='Cats' WHERE id=8").await;
+            let cfg = Config::from_map([
+                ("BACKUP_PATH", dir.path().to_str().unwrap()),
+                ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", pattern),
+            ])
+            .unwrap();
+            for chat in ["7", "8"] {
+                std::fs::create_dir_all(cfg.media_path.join(chat)).unwrap();
+            }
+            super::super::tests::sql(&db, "UPDATE media SET downloaded=1").await;
+            let skip = super::super::skipped(&db, 1, &cfg.accounts[0])
+                .await
+                .unwrap();
+            let mut fetcher = Asked::default();
+            scan(&db, &cfg, 1, skip.all, &mut fetcher).await.unwrap();
+            fetcher.0.sort_unstable();
+            assert_eq!(fetcher.0, asked, "{pattern}");
+        }
+    }
+
     // The staged file is copied on another thread, so a child's log is read.
     #[tokio::test]
     async fn a_download_that_cannot_be_copied_has_its_lines() {

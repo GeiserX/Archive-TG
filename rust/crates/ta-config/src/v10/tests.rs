@@ -1750,3 +1750,34 @@ fn viewer_checks_the_normalized_database_path_after_alias_translation() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn title_patterns_come_from_a_file_and_a_whitelist_reports_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("titles");
+    let name = path.to_str().unwrap();
+    fs::write(&path, "Gallery-DL*\r\n*gifs input*\n").unwrap();
+    for key in [
+        "INCLUDE_CHAT_TITLE_PATTERNS",
+        "EXCLUDE_CHAT_TITLE_PATTERNS",
+        "SKIP_MEDIA_CHAT_TITLE_PATTERNS",
+    ] {
+        let file = format!("{key}_FILE");
+        let loaded = read(Role::Backup, &[(&file, name)]);
+        let filters = &loaded.config().unwrap().filters;
+        let patterns = match key {
+            "INCLUDE_CHAT_TITLE_PATTERNS" => &filters.include_title_patterns,
+            "EXCLUDE_CHAT_TITLE_PATTERNS" => &filters.exclude_title_patterns,
+            _ => &filters.skip_media_title_patterns,
+        };
+        assert_eq!(patterns.len(), 2, "{key}");
+        assert!(patterns.matches(Some("my gifs input 3")), "{key}");
+        let loaded = read(Role::Backup, &[("CHAT_IDS", "1"), (key, "a*")]);
+        let warned = format!("CHAT_IDS overrides {key}.");
+        assert_eq!(
+            loaded.report.warnings.contains(&warned),
+            key != "SKIP_MEDIA_CHAT_TITLE_PATTERNS",
+            "{key}"
+        );
+    }
+}

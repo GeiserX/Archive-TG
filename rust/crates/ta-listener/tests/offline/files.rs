@@ -582,6 +582,51 @@ async fn a_map_picture_holds_back_no_update_and_skips_a_deleted_message() {
     assert_eq!(rows, [(3, "geo".to_owned())]);
 }
 
+#[tokio::test]
+async fn a_title_media_skip_asks_for_no_map_picture() {
+    for (pattern, asked) in [("ann*", 0), ("other*", 1)] {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = config(&[
+            ("BACKUP_PATH", temp.path().to_str().unwrap()),
+            ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", pattern),
+        ]);
+        let (mut l, p) = setup(&cfg).await;
+        let row = "INSERT INTO chats(account_id,id,type,ref,first_name,last_synced_message_id)
+            VALUES(1,7,'private','a','Ann',0)";
+        sqlx::query(row).execute(&p).await.unwrap();
+        l.reload_scope().await.unwrap();
+        let files = Slow::new(9);
+        // The file after the place shows that the queue got that far.
+        let mut other = file(3, 300);
+        other.peer_id = PeerId::from_bot_api_dialog_id(8).unwrap().into();
+        beside(
+            &mut l,
+            &files,
+            [vec![place(2, 1.0)], vec![new(other)]],
+            async {
+                assert!(reaches(&p, DONE, asked + 1).await);
+            },
+        )
+        .await;
+        assert_eq!(
+            scalar(&p, "SELECT count(*) FROM media WHERE chat_id=7").await,
+            asked
+        );
+        let maps = files
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| **id == 0)
+            .count();
+        assert_eq!(maps as i64, asked);
+        assert_eq!(
+            scalar(&p, "SELECT count(*) FROM messages WHERE id=2").await,
+            1
+        );
+    }
+}
+
 // One refresh at a time, in the order of the events.
 #[tokio::test]
 async fn a_chat_refresh_holds_back_no_update_and_keeps_its_turn() {
