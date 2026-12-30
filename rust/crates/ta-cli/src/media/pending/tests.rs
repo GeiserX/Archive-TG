@@ -180,6 +180,38 @@ fn stored_rows_do_not_guess_video_attribute_from_mime() {
 }
 
 #[tokio::test]
+async fn attribute_filtered_rows_do_not_starve_pending_retries() {
+    let (dir, db) = fixture().await;
+    sql(
+        &db,
+        "UPDATE media SET downloaded=0,file_path=NULL,type='document',mime_type=NULL,
+            file_name=NULL,file_size=NULL,skip_reason=NULL,download_attempts=3
+            WHERE account_id=1 AND id='v';
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+         INSERT INTO media(account_id,chat_id,message_id,id,type,downloaded,download_attempts,skip_reason)
+         SELECT 1,7,1,'a'||printf('%04d',i),'video_note',0,0,'filtered' FROM n;",
+    )
+    .await;
+    let cfg = Config::from_map([
+        ("BACKUP_PATH", dir.path().to_str().unwrap()),
+        ("EXCLUDE_MEDIA_TYPES", "video"),
+    ])
+    .unwrap();
+    let mut r = Report::default();
+    let work = pass(&db, &cfg).queue(&mut r).await.unwrap();
+    assert_eq!(work.len(), LIMIT);
+    assert_eq!((work[0].id.as_str(), work[0].attempts), ("v", 3));
+    assert_eq!(r.cleared, LIMIT - 1);
+    let (left,): (i64,) = rows!(
+        &db,
+        fetch_one,
+        "SELECT count(*) FROM media WHERE account_id=1 AND id LIKE 'a%' AND skip_reason='filtered'"
+    )
+    .unwrap();
+    assert_eq!(left, 1);
+}
+
+#[tokio::test]
 async fn filters_precede_limit_and_reclassify_even_capped_and_downloaded_rows() {
     let (dir, db) = fixture().await;
     sql(&db, "UPDATE media SET skip_reason='oversize';

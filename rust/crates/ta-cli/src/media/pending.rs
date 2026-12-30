@@ -163,6 +163,7 @@ impl Pass<'_> {
     // The SQL limit bounds one page, never the number of rows reclassified.
     async fn queue(&self, report: &mut Report) -> ta_backup::Result<Vec<Item>> {
         let mut work = BTreeMap::new();
+        let mut recheck = BTreeMap::new();
         let mut cursor = String::new();
         let cfg = &self.cfg.media;
         loop {
@@ -212,7 +213,21 @@ impl Pass<'_> {
                     Some("oversize" | "filtered") => None,
                     _ => old,
                 };
-                if old != new {
+                // These kinds can have been filtered by a Video document
+                // attribute that the stored row does not keep. Keep their
+                // filtered state until they win a queue slot; otherwise a
+                // full page of them, cleared to zero attempts each run, could
+                // starve ordinary pending rows with more attempts.
+                let attribute_uncertain = saved == 0
+                    && old == Some("filtered")
+                    && new.is_none()
+                    && cfg.exclude_media_types.contains("video")
+                    && !cfg.exclude_media_types.contains(&kind)
+                    && matches!(
+                        kind.as_str(),
+                        "video_note" | "animation" | "sticker" | "webpage"
+                    );
+                if old != new && !attribute_uncertain {
                     let changed = execute!(self.db,
                         "UPDATE media SET skip_reason=$3 WHERE account_id=$1 AND id=$2
                          AND downloaded=$4 AND skip_reason IS NOT DISTINCT FROM $5 AND type=$6
@@ -250,27 +265,45 @@ impl Pass<'_> {
                 ) else {
                     continue;
                 };
-                work.insert(
-                    (attempts, id.clone()),
-                    Item {
-                        id,
-                        chat,
-                        message,
-                        kind,
-                        attempts,
-                        file,
-                        name,
-                        path,
-                        hash,
-                        size,
-                    },
-                );
-                if work.len() > LIMIT {
-                    work.pop_last();
+                let item = Item {
+                    id,
+                    chat,
+                    message,
+                    kind,
+                    attempts,
+                    file,
+                    name,
+                    path,
+                    hash,
+                    size,
+                };
+                let map = if attribute_uncertain {
+                    &mut recheck
+                } else {
+                    &mut work
+                };
+                map.insert((attempts, item.id.clone()), item);
+                if map.len() > LIMIT {
+                    map.pop_last();
                 }
             }
         }
-        Ok(work.into_values().collect())
+        let mut rows: Vec<Item> = work.into_values().collect();
+        let slots = LIMIT.saturating_sub(rows.len());
+        for (_, item) in recheck.into_iter().take(slots) {
+            let changed = execute!(
+                self.db,
+                "UPDATE media SET skip_reason=NULL WHERE account_id=$1 AND id=$2
+                 AND downloaded=0 AND skip_reason='filtered'",
+                self.account,
+                &item.id
+            )?;
+            if changed == 1 {
+                report.cleared += 1;
+                rows.push(item);
+            }
+        }
+        Ok(rows)
     }
 
     /// Nothing was replaced: the row changed meanwhile, or its key is already

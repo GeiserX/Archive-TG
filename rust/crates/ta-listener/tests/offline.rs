@@ -1544,6 +1544,66 @@ async fn excluded_live_media_respects_admission_gates() {
     }
 }
 
+#[tokio::test]
+async fn excluded_edit_replacement_populates_the_pending_row() {
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        i32,
+        Option<String>,
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    let enabled = config(&[("BACKUP_PATH", base)]);
+    let (mut listener, pool) = setup(&enabled).await;
+    listener
+        .apply(&mut Offline, &batch(vec![new(doc(12345))]))
+        .await
+        .unwrap();
+    let excluded = config(&[("BACKUP_PATH", base), ("EXCLUDE_MEDIA_EXTENSIONS", "bin")]);
+    let mut listener = Listener::open(
+        Database::Sqlite(pool.clone()),
+        excluded.for_account(1).unwrap(),
+        100,
+    )
+    .await
+    .unwrap();
+    listener
+        .apply(&mut NoTransfer, &batch(vec![edit(doc(98765), 51)]))
+        .await
+        .unwrap();
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT type,telegram_file_id,file_name,mime_type,file_size,downloaded,skip_reason
+         FROM media WHERE account_id=1 AND chat_id=7 AND message_id=2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![(
+            "document".to_owned(),
+            Some("98765".to_owned()),
+            Some("98765_test.bin".to_owned()),
+            Some("application/octet-stream".to_owned()),
+            Some(3),
+            0,
+            Some("filtered".to_owned()),
+        )]
+    );
+    let versions: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT media_id,downloaded FROM media_versions
+         WHERE account_id=1 AND chat_id=7 AND message_id=2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(versions, vec![("7_2_document".to_owned(), 1)]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn live_copy_of_a_shared_document_has_a_media_row_at_acknowledgement() {

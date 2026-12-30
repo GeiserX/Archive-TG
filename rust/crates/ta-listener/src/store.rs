@@ -978,9 +978,17 @@ impl Listener<'_> {
                 let written: Result<()> = async {
                     write!(&mut tx,"INSERT INTO media(account_id,id,chat_id,message_id,type,telegram_file_id,file_name,file_size,
                         mime_type,width,height,duration,downloaded,created_at,skip_reason)
-                        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14) ON CONFLICT(account_id,id) DO NOTHING",
+                        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14)
+                        ON CONFLICT(account_id,id) DO UPDATE SET
+                        type=excluded.type,telegram_file_id=excluded.telegram_file_id,
+                        file_name=excluded.file_name,file_size=excluded.file_size,
+                        mime_type=excluded.mime_type,width=excluded.width,height=excluded.height,
+                        duration=excluded.duration,skip_reason=excluded.skip_reason
+                        WHERE $15=1 AND media.downloaded=0 AND media.chat_id=excluded.chat_id
+                        AND media.message_id=excluded.message_id",
                         a,row_id,c,id,file.kind,&file.id,&file.name,file.attrs["file_size"].as_i64(),
-                        file.attrs["mime_type"].as_str(),attr("width"),attr("height"),attr("duration"),Stamp(now),reason);
+                        file.attrs["mime_type"].as_str(),attr("width"),attr("height"),attr("duration"),Stamp(now),reason,
+                        i32::from(filtered));
                     Ok(())
                 }
                 .await;
