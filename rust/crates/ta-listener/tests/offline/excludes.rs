@@ -11,6 +11,17 @@ async fn count(db: &Database, sql: &'static str) -> i64 {
     }
 }
 
+async fn run(db: &Database, sql: &'static str) {
+    match db {
+        Database::Sqlite(p) => sqlx::query(sql).execute(p).await.map(drop),
+        Database::Postgres(p) => sqlx::query(sql).execute(p).await.map(drop),
+    }
+    .unwrap();
+}
+
+const FOLLOWED: &str =
+    "INSERT INTO metadata(key,value) VALUES('followed_migrations','[-1000000000008]')";
+
 pub(super) async fn stored_exclusions(db: Database) {
     let base = config(&[]);
     Listener::open(db.clone(), base.for_account(1).unwrap(), 100)
@@ -564,12 +575,12 @@ async fn a_followed_supergroup_obeys_the_title_exclusion_in_whitelist_mode() {
 
 /// A followed supergroup is left out by every list that stops the backup from
 /// adopting it, also before it has a row and when nothing tells its type.
-#[tokio::test]
-async fn a_followed_supergroup_obeys_the_exclusions() {
+pub(super) async fn a_followed_supergroup_obeys_the_exclusions(db: Database) {
     const NEW: i64 = -1_000_000_000_008;
     const ID: &str = "-1000000000008";
     const ROW: &str = "INSERT INTO chats(account_id,id,type,ref,last_synced_message_id)
         VALUES(1,-1000000000008,'unknown','b',0)";
+    run(&db, FOLLOWED).await;
     let mut wrong = Vec::new();
     // The last two write another form of the id, which only a row can correct.
     for (list, value, row, stored) in [
@@ -590,24 +601,21 @@ async fn a_followed_supergroup_obeys_the_exclusions() {
                 ("FOLLOW_CHAT_MIGRATIONS", "true"),
                 (list, value),
             ]);
-            let (mut l, p) = setup(&cfg).await;
-            sqlx::query(
-                "INSERT INTO metadata(key,value) VALUES('followed_migrations','[-1000000000008]')",
-            )
-            .execute(&p)
-            .await
-            .unwrap();
+            run(&db, "DELETE FROM messages").await;
+            run(&db, "DELETE FROM chats").await;
             if row {
-                sqlx::query(ROW).execute(&p).await.unwrap();
+                run(&db, ROW).await;
             }
-            l.reload_scope().await.unwrap();
+            let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+                .await
+                .unwrap();
             l.apply(&mut Offline, &renamed(NEW, "Updated"))
                 .await
                 .unwrap();
             l.apply(&mut Offline, &batch(vec![new(msg(NEW, 89, "later"))]))
                 .await
                 .unwrap();
-            let found = scalar(&p, "SELECT count(*) FROM messages").await;
+            let found = count(&db, "SELECT count(*) FROM messages").await;
             if found != if stored { 2 } else { 0 } {
                 wrong.push(format!(
                     "CHAT_IDS={listed} {list}={value} row={row}: {found}"
@@ -616,6 +624,66 @@ async fn a_followed_supergroup_obeys_the_exclusions() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_followed_supergroup_obeys_the_exclusions_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_followed_supergroup_obeys_the_exclusions(db).await;
+}
+
+/// An archived user can have the bare number of a followed supergroup that has
+/// no row yet. The supergroup's exact entry still wins over every exclusion,
+/// and the user is not admitted in its place.
+pub(super) async fn an_exact_entry_wins_beside_an_archived_user_with_its_number(db: Database) {
+    const NEW: i64 = -1_000_000_000_008;
+    const ID: &str = "-1000000000008";
+    run(&db, FOLLOWED).await;
+    let mut wrong = Vec::new();
+    for list in [
+        "GLOBAL_EXCLUDE_CHAT_IDS",
+        "GROUPS_EXCLUDE_CHAT_IDS",
+        "CHANNELS_EXCLUDE_CHAT_IDS",
+    ] {
+        let cfg = config(&[
+            ("CHAT_IDS", ID),
+            ("FOLLOW_CHAT_MIGRATIONS", "true"),
+            (list, ID),
+        ]);
+        run(&db, "DELETE FROM messages").await;
+        run(&db, "DELETE FROM chats").await;
+        run(
+            &db,
+            "INSERT INTO chats(account_id,id,type,ref,last_synced_message_id)
+             VALUES(1,8,'private','a',0)",
+        )
+        .await;
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap();
+        let updates = batch(vec![new(msg(NEW, 1, "listed")), new(msg(8, 2, "user"))]);
+        l.apply(&mut Offline, &updates).await.unwrap();
+        let found = (
+            count(
+                &db,
+                "SELECT count(*) FROM messages WHERE chat_id=-1000000000008",
+            )
+            .await,
+            count(&db, "SELECT count(*) FROM messages WHERE chat_id=8").await,
+        );
+        if found != (1, 0) {
+            wrong.push((list, found));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test]
+async fn an_exact_entry_wins_beside_an_archived_user_with_its_number_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    an_exact_entry_wins_beside_an_archived_user_with_its_number(db).await;
 }
 
 /// An exact entry wins over every exclusion, the followed supergroup does not.

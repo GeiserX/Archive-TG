@@ -346,14 +346,16 @@ impl Listener<'_> {
             }
         }
         // As in the backup, any of these lists stops adoption, but an exact
-        // CHAT_IDS entry wins. The id is known to be a supergroup's, so its
-        // exclusion holds without a row and for an update that tells no type.
+        // CHAT_IDS entry wins. It is read as written: a correction can turn it
+        // into an archived user with the same number. The id is known to be a
+        // supergroup's, so its exclusion holds without a row and for an update
+        // that tells no type.
         let group = ChatKind::archived("supergroup", false);
         followed.retain(|&id| {
             let listed = [&filters.global, &filters.groups, &filters.channels]
                 .iter()
                 .any(|scope| scope.exclude_ids.contains(&id));
-            if !listed || filters.chat_ids.contains(&id) {
+            if !listed || self.config.filters.chat_ids.contains(&id) {
                 return true;
             }
             // Without a whitelist, its type can still select a supergroup that

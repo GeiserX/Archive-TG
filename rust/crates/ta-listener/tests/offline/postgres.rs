@@ -89,6 +89,20 @@ async fn stored_exclusions_postgres() {
     super::excludes::stored_exclusions(db).await;
 }
 
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_followed_supergroup_obeys_the_exclusions_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_followed_supergroup_obeys_the_exclusions(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn an_exact_entry_wins_beside_an_archived_user_with_its_number_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::an_exact_entry_wins_beside_an_archived_user_with_its_number(db).await;
+}
+
 /// A chat purge locks the chat row before it deletes children. A hard
 /// delete of one message must queue behind that lock before it touches any
 /// child row or the message's observation key.
