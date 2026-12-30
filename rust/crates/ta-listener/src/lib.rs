@@ -130,7 +130,7 @@ pub struct Listener<'a> {
     /// into an archived user with the same number, so both forms count.
     listed: Ids,
     /// The last name of each chat that had no row to store it. The message
-    /// that creates the row stores it.
+    /// that creates the row stores it. A row with a name replaces it.
     unstored: HashMap<i64, Value>,
     followed: Ids,
     polls: IndexMap<i64, PollTargets>,
@@ -332,6 +332,15 @@ impl<'a> Listener<'a> {
         if !self.config.filters.has_title_patterns() {
             return Ok(None);
         }
+        // Another writer can have added the row since. The name in it then
+        // decides, as after a restart. A row without one still needs a name.
+        let mut unnamed = false;
+        if self.unstored.contains_key(&chat) {
+            match self.stored_name(chat).await? {
+                Some(Some(_)) => self.reload_scope().await?,
+                row => unnamed = row.is_some(),
+            }
+        }
         let mut identity = store::identity(self.db.is_postgres(), peers, chat);
         // The envelope has the newest title. An old rename can be replayed.
         if identity.is_null()
@@ -369,17 +378,17 @@ impl<'a> Listener<'a> {
         {
             return Ok(title);
         }
-        if matches != self.title_excluded.contains(&chat)
-            || filters.title_changes_media_skip(chat, title.as_deref())
-            || self.unstored.contains_key(&chat)
-        {
-            // The rest of this update can be left out. Without its name, a
-            // restart and the offline commands would judge the chat by the old one.
-            if self.rename(chat, &identity).await? {
-                self.unstored.remove(&chat);
-            } else {
-                self.unstored.insert(chat, identity);
-            }
+        let changes = matches != self.title_excluded.contains(&chat)
+            || filters.title_changes_media_skip(chat, title.as_deref());
+        // A later partial user can lack the part that an include pattern needs.
+        let included =
+            !partial && !filters.include_title_patterns.is_empty() && !self.tracked.contains(&chat);
+        // The rest of this update can be left out. Without its name, a
+        // restart and the offline commands would judge the chat by the old one.
+        if (changes || unnamed) && self.rename(chat, &identity).await? {
+            self.unstored.remove(&chat);
+        } else if changes || included || self.unstored.contains_key(&chat) {
+            self.unstored.insert(chat, identity);
         }
         if matches {
             self.title_excluded.insert(chat);
@@ -653,15 +662,22 @@ impl<'a> Listener<'a> {
                 clean::fix(pg, mime, 100);
             }
         }
-        let replacing = own.as_deref().unwrap_or(&self.replacing);
         let mut lost: Option<Vec<store::Lost>> = None;
         let (outcome, storage, stored) = loop {
+            let replacing = own.as_deref().unwrap_or(&self.replacing);
             let media = file.as_ref().map(|f| (f, replacing));
             let first = lost.is_none();
             let how = (edit, cut.as_ref(), lost.as_mut());
             match self.save(client, &msg, peers, &row, how, media).await {
                 // Again, with each detail on its own: only the refused one is lost.
                 Err(error) if first && error.refused().is_some() => lost = Some(vec![]),
+                // The row came just now. Its name decides about this message too.
+                Ok((store::Outcome::Renamed, ..)) => {
+                    self.note_title(chat, msg, peers).await?;
+                    if self.is_excluded(chat) {
+                        return Ok(());
+                    }
+                }
                 result => break result?,
             }
         };

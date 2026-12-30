@@ -23,6 +23,9 @@ use ta_db::{Database, SenderProfile, Stamp, clean, fill};
 
 pub(super) enum Outcome {
     Missing,
+    /// Another writer added the chat, with a name that the filters have not
+    /// seen yet. Nothing is stored.
+    Renamed,
     Inserted,
     Applied {
         preserved: Option<String>,
@@ -319,6 +322,13 @@ pub(super) async fn name_event(db: &Database, account: i32, r: &Unnamed) -> Resu
     }))
 }
 
+/// Type, title, first and last name of a stored chat.
+type Known = (String, Option<String>, Option<String>, Option<String>);
+
+fn match_name((kind, title, first, last): &Known) -> Option<String> {
+    ta_config::stored_match_name(kind, title.as_deref(), first.as_deref(), last.as_deref())
+}
+
 impl Listener<'_> {
     async fn writer(&self) -> Result<Tx> {
         Ok(writer(&self.db, self.account_id()).await?)
@@ -405,6 +415,7 @@ impl Listener<'_> {
             if title.is_none() {
                 continue;
             }
+            self.unstored.remove(id);
             if filters.exclude_title_patterns.matches(title.as_deref()) {
                 title_excluded.insert(*id);
             } else {
@@ -439,6 +450,18 @@ impl Listener<'_> {
         self.listed = listed;
         self.followed = followed;
         Ok(())
+    }
+
+    /// The name in the row of a chat, if it has a row and that has a name.
+    pub(super) async fn stored_name(&self, chat: i64) -> Result<Option<Option<String>>> {
+        let row: Option<Known> = read!(
+            self.db,
+            fetch_optional,
+            "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
+            self.account_id(),
+            chat
+        );
+        Ok(row.as_ref().map(match_name))
     }
 
     /// Store the current name of an archived chat, and nothing else of it.
@@ -951,7 +974,6 @@ impl Listener<'_> {
         let mut unstored = self.unstored.get(&c);
         let mut keeps_chat = false;
         if silent || unstored.is_some() {
-            type Known = (String, Option<String>, Option<String>, Option<String>);
             let known: Option<Known> = rows!(
                 &mut tx,
                 fetch_optional,
@@ -962,16 +984,13 @@ impl Listener<'_> {
             keeps_chat = silent && known.is_some();
             // Another writer added the row, with the name it saw. Only a row
             // without one gets the name that an earlier update told.
-            if let Some((kind, title, first, last)) = known
+            if let Some(known) = known
                 && let Some(told) = unstored.take()
-                && ta_config::stored_match_name(
-                    &kind,
-                    title.as_deref(),
-                    first.as_deref(),
-                    last.as_deref(),
-                )
-                .is_none()
             {
+                if match_name(&known).is_some() {
+                    return Ok((Outcome::Renamed, None, None));
+                }
+                let (_, title, first, last) = known;
                 tx.mark(alone).await?;
                 let written = tx.name_chat((a, c), told, [title, first, last]).await;
                 lose("chat row", tx.settle(alone, written).await?);

@@ -463,7 +463,7 @@ pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
     for (titles, backup, stored, downloads) in [
         (&["Updated"][..], None, "Updated", 0),
         (&["Updated", "Updated again"], None, "Updated again", 0),
-        (&["Updated", "Room"], None, "Room", 2),
+        (&["Updated", "Room"], None, "Room", 1),
         (&["Updated"], Some(NAMED), "Other", 1),
         (&["Updated"], Some(BARE), "Updated", 0),
         (&["Updated"], Some(BLANK), "Updated", 0),
@@ -488,6 +488,7 @@ pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
             run(&db, row).await;
         }
         l.apply(&mut Offline, &file_in(-11, 1)).await.unwrap();
+        let before = count(&db, DOWNLOADED).await;
         // Once stored, the title is not written again.
         let found = title_of(&db).await;
         if found.as_deref() != Some(stored) {
@@ -503,12 +504,201 @@ pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
         }
         l = open().await;
         l.apply(&mut Offline, &file_in(-11, 3)).await.unwrap();
-        let found = count(&db, DOWNLOADED).await;
-        if found != downloads {
-            wrong.push(format!("{titles:?} backup={backup:?}: {found} downloads"));
+        // The same decision before and after the restart.
+        let found = [before, count(&db, DOWNLOADED).await - before];
+        if found != [downloads; 2] {
+            wrong.push(format!("{titles:?} backup={backup:?}: {found:?} downloads"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+enum Held {
+    Lite(sqlx::Transaction<'static, sqlx::Sqlite>),
+    Pg(sqlx::Transaction<'static, sqlx::Postgres>),
+}
+
+/// Another writer that has added a row and not committed it yet.
+async fn hold(db: &Database, sql: &'static str) -> Held {
+    match db {
+        Database::Sqlite(p) => {
+            let mut tx = ta_db::begin_write(p).await.unwrap();
+            sqlx::query(sql).execute(&mut *tx).await.unwrap();
+            Held::Lite(tx)
+        }
+        Database::Postgres(p) => {
+            let mut tx = ta_db::begin_write(p).await.unwrap();
+            sqlx::query("SELECT id FROM accounts WHERE id=1 FOR UPDATE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(sql).execute(&mut *tx).await.unwrap();
+            Held::Pg(tx)
+        }
+    }
+}
+
+/// Another writer adds the row of a chat whose name only the listener knows.
+/// The stored name then decides, as after a restart: about the chat and about
+/// its media, in both directions, also when the row comes during the message.
+pub(super) async fn a_row_of_another_writer_decides_by_its_name(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    const OTHER: &str = "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+        VALUES(1,-11,'group','a','Other',0)";
+    const UPDATED: &str = "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+        VALUES(1,-11,'group','a','Updated',0)";
+    const SKIP: (&str, &str) = ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "upd*");
+    const EXCLUDE: (&str, &str) = ("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*");
+    const LISTED: (&str, &str) = ("CHAT_IDS", "-11");
+    const TO_ROOM: &[&str] = &["Updated", "Room"];
+    let mut wrong = Vec::new();
+    for (env, titles, row, during, expected) in [
+        (&[SKIP][..], &["Updated"][..], OTHER, false, (1, 1)),
+        (&[SKIP], &["Updated"], OTHER, true, (1, 1)),
+        (&[SKIP], TO_ROOM, UPDATED, false, (1, 0)),
+        (&[SKIP], TO_ROOM, UPDATED, true, (1, 0)),
+        (&[EXCLUDE], &["Updated"], OTHER, false, (1, 1)),
+        (&[EXCLUDE], TO_ROOM, UPDATED, false, (0, 0)),
+        (&[EXCLUDE], TO_ROOM, UPDATED, true, (0, 0)),
+        // An exact entry still wins over the pattern.
+        (&[EXCLUDE, LISTED], &["Updated"], OTHER, false, (1, 1)),
+        (&[EXCLUDE, LISTED], TO_ROOM, UPDATED, false, (1, 1)),
+        (&[EXCLUDE, LISTED], TO_ROOM, UPDATED, true, (1, 1)),
+    ] {
+        for table in [
+            "DELETE FROM media",
+            "DELETE FROM messages",
+            "DELETE FROM chats",
+        ] {
+            run(&db, table).await;
+        }
+        let mut env = env.to_vec();
+        env.push(("BACKUP_PATH", temp.path().to_str().unwrap()));
+        env.push(("LISTEN_CHAT_ACTIONS", "false"));
+        let cfg = config(&env);
+        let open = || async {
+            Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+                .await
+                .unwrap()
+        };
+        let mut l = open().await;
+        for title in titles {
+            l.apply(&mut Offline, &renamed(-11, title)).await.unwrap();
+        }
+        let mut last = (0, 0);
+        for (id, step) in [(1, "first"), (2, "same listener"), (3, "reopen")] {
+            let update = file_in(-11, id);
+            match step {
+                "first" if during => {
+                    let held = hold(&db, row).await;
+                    let commit = async {
+                        // The message has read the names and waits for the lock.
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        match held {
+                            Held::Lite(tx) => tx.commit().await.unwrap(),
+                            Held::Pg(tx) => tx.commit().await.unwrap(),
+                        }
+                    };
+                    let mut client = Offline;
+                    tokio::join!(l.apply(&mut client, &update), commit)
+                        .0
+                        .unwrap();
+                }
+                _ => {
+                    match step {
+                        "first" => run(&db, row).await,
+                        "reopen" => l = open().await,
+                        _ => {}
+                    }
+                    l.apply(&mut Offline, &update).await.unwrap();
+                }
+            }
+            let now = (
+                count(&db, "SELECT count(*) FROM messages").await,
+                count(&db, DOWNLOADED).await,
+            );
+            let found = (now.0 - last.0, now.1 - last.1);
+            last = now;
+            if found != expected {
+                let env = &env[..env.len() - 2];
+                wrong.push(format!(
+                    "{env:?} {titles:?} during={during}, {step}: {found:?}, not {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_row_of_another_writer_decides_by_its_name_sqlite() {
+    // A file, so that two connections can write.
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:///{}", dir.path().join("archive.db").display());
+    let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
+    db.migrate().await.unwrap();
+    a_row_of_another_writer_decides_by_its_name(db).await;
+}
+
+/// With only an include pattern, no name changes a decision that is stored. A
+/// complete name told before the first row still decides about a partial user.
+pub(super) async fn an_include_pattern_keeps_the_complete_name(db: Database) {
+    let mut wrong = Vec::new();
+    for (pattern, first, last, admitted) in
+        [("ann lee", "Ann", "Lee", 1), ("bob", "Bob", "Smith", 0)]
+    {
+        for table in ["DELETE FROM messages", "DELETE FROM chats"] {
+            run(&db, table).await;
+        }
+        let cfg = config(&[
+            ("INCLUDE_CHAT_TITLE_PATTERNS", pattern),
+            ("LISTEN_EDITS", "false"),
+        ]);
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap();
+        let told = known(
+            vec![edit(msg(7, 1, "text"), 60)],
+            vec![person(7, first, last)],
+            vec![],
+        );
+        // Told again, it is still there and still adds no row.
+        for _ in 0..2 {
+            l.apply(&mut Offline, &told).await.unwrap();
+        }
+        let rows = count(&db, "SELECT count(*) FROM chats").await;
+        assert_eq!(rows, 0, "an edit that is left out adds no chat");
+        let mut partial = names::user(7, first);
+        partial.min = true;
+        let new = known(
+            vec![new(msg(7, 2, "text"))],
+            vec![e::User::from(partial)],
+            vec![],
+        );
+        l.apply(&mut Offline, &new).await.unwrap();
+        let found = (
+            count(&db, "SELECT count(*) FROM messages").await,
+            count(&db, "SELECT count(*) FROM chats").await,
+            count(
+                &db,
+                "SELECT count(*) FROM chats WHERE id=7 AND first_name='Ann' AND last_name='Lee'",
+            )
+            .await,
+        );
+        if found != (admitted, admitted, admitted) {
+            wrong.push(format!(
+                "{pattern}: {found:?} messages, chats, complete names"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn an_include_pattern_keeps_the_complete_name_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    an_include_pattern_keeps_the_complete_name(db).await;
 }
 
 /// A partial user can lack a part of the name. It does not replace the complete
