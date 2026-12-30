@@ -539,6 +539,7 @@ fn forum_dialog() -> Dialog {
             is_group: true,
             ..Default::default()
         },
+        is_self: false,
         name: "Forum".into(),
         last: None,
         phone: None,
@@ -2060,6 +2061,144 @@ fn webpage(url: &str, title: &str, document: Option<e::Document>) -> e::MessageM
 }
 
 #[test]
+fn excluded_media_keeps_metadata_and_filter_precedes_size() {
+    let config = Config::from_map([
+        ("MAX_MEDIA_SIZE_MB", "1"),
+        ("EXCLUDE_MEDIA_TYPES", "video,video_note"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", "mkv"),
+    ])
+    .unwrap();
+    let scope = config.for_account(1).unwrap();
+    let video = |round_message| -> e::DocumentAttribute {
+        t::DocumentAttributeVideo {
+            round_message,
+            supports_streaming: false,
+            nosound: false,
+            duration: 1.0,
+            w: 640,
+            h: 360,
+            preload_prefix_size: None,
+            video_start_ts: None,
+            video_codec: None,
+        }
+        .into()
+    };
+    let document = |mime: &str, name: &str, attrs: Vec<e::DocumentAttribute>, size: i64| {
+        let e::MessageMedia::Document(mut m) = media(12) else {
+            unreachable!()
+        };
+        let Some(e::Document::Document(d)) = &mut m.document else {
+            unreachable!()
+        };
+        d.mime_type = mime.into();
+        d.size = size;
+        d.attributes = if name.is_empty() {
+            attrs.clone()
+        } else {
+            let mut all: Vec<e::DocumentAttribute> = vec![
+                t::DocumentAttributeFilename {
+                    file_name: name.into(),
+                }
+                .into(),
+            ];
+            all.extend(attrs);
+            all
+        };
+        e::MessageMedia::Document(m)
+    };
+    for (mime, name, attrs, kind, filtered) in [
+        ("video/mp4", "", vec![video(false)], "video", true),
+        (
+            "application/octet-stream",
+            "CLIP.MOV",
+            vec![],
+            "document",
+            true,
+        ),
+        (
+            "application/octet-stream",
+            "clip.mkv",
+            vec![],
+            "document",
+            true,
+        ),
+        (
+            "application/octet-stream",
+            "",
+            vec![video(false)],
+            "video",
+            true,
+        ),
+        (
+            "image/gif",
+            "cat.gif",
+            vec![e::DocumentAttribute::Animated],
+            "animation",
+            false,
+        ),
+        ("application/pdf", "report.pdf", vec![], "document", false),
+        // The declared type says that it is no video.
+        ("text/plain", "app.ts", vec![], "document", false),
+        // A hidden file has no extension, also once its ID is in front.
+        (
+            "application/octet-stream",
+            ".mkv",
+            vec![],
+            "document",
+            false,
+        ),
+    ] {
+        let mut m = raw(8);
+        let media = document(mime, name, attrs, if filtered { 2 << 20 } else { 3 });
+        m.media = Some(media.clone());
+        let (mapped, fields) = mapping::map_history(m.into(), &Names::new(), &scope, OWNER, CHAT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fields
+                .media
+                .as_ref()
+                .map(|media| (media.kind, media.skip_reason)),
+            Some((kind, filtered.then_some("filtered"))),
+            "{mime} {name}"
+        );
+        assert_eq!(mapped.file.is_some(), !filtered, "{mime} {name}");
+        assert_eq!(
+            mapping::attachment(Some(&media), &config.media).is_some(),
+            !filtered,
+            "{mime} {name}"
+        );
+    }
+    // A photo that is only excluded by type keeps its marker row.
+    let config = Config::from_map([("EXCLUDE_MEDIA_TYPES", "photo")]).unwrap();
+    let mut m = raw(8);
+    m.media = Some(
+        t::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo: None,
+            ttl_seconds: Some(60),
+            video: None,
+        }
+        .into(),
+    );
+    let (_, fields) = mapping::map_history(
+        m.into(),
+        &Names::new(),
+        &config.for_account(1).unwrap(),
+        OWNER,
+        CHAT,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        fields.media.map(|media| (media.kind, media.skip_reason)),
+        Some(("photo", Some("filtered")))
+    );
+}
+
+#[test]
 fn previews_survive_download_policy_and_filter_precedes_size() {
     let e::MessageMedia::Document(d) = media(101) else {
         unreachable!()
@@ -3178,6 +3317,19 @@ fn third_form_priority_warning() {
         ],
         (-1_000_000_000_007, "channel"),
         "1 entry in PRIORITY_CHAT_IDS",
+    );
+}
+
+#[test]
+fn third_form_personal_priority_warning() {
+    check_third_form_warning(
+        "third_form_personal_priority_warning",
+        &[
+            ("GLOBAL_INCLUDE_CHAT_IDS", "7"),
+            ("PERSONAL_PRIORITY_CHAT_IDS", "-7"),
+        ],
+        (-1_000_000_000_007, "channel"),
+        "1 entry in PERSONAL_PRIORITY_CHAT_IDS",
     );
 }
 

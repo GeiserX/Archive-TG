@@ -2,6 +2,18 @@ use crate::env::{Env, csv};
 use crate::{ConfigError, Result};
 use std::collections::BTreeSet;
 
+const MEDIA_TYPES: [&str; 9] = [
+    "photo",
+    "video",
+    "video_note",
+    "animation",
+    "voice",
+    "audio",
+    "sticker",
+    "document",
+    "webpage",
+];
+
 #[derive(Clone)]
 pub struct MediaConfig {
     pub download_media: bool,
@@ -9,6 +21,12 @@ pub struct MediaConfig {
     pub download_media_types: BTreeSet<String>,
     pub download_document_mime_types: BTreeSet<String>,
     pub download_document_mime_extensions: BTreeSet<String>,
+    pub exclude_media_types: BTreeSet<String>,
+    pub exclude_media_mime_types: BTreeSet<String>,
+    /// The known extensions of `exclude_media_mime_types`. They count only for a
+    /// file without a useful declared type.
+    pub exclude_media_mime_extensions: BTreeSet<String>,
+    pub exclude_media_extensions: BTreeSet<String>,
     pub download_chat_description: bool,
     pub media_open_cmd: String,
     pub media_open_path_cmd: String,
@@ -40,32 +58,28 @@ fn mime_part(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
 }
 
+fn media_types(key: &str, raw: &str) -> Result<BTreeSet<String>> {
+    let types: BTreeSet<_> = csv(raw).map(str::to_lowercase).collect();
+    if types.iter().any(|s| !MEDIA_TYPES.contains(&s.as_str())) {
+        return Err(ConfigError::invalid(key, "unknown media type"));
+    }
+    Ok(types)
+}
+
+/// The extension of a file name in lower case, with its dot. A hidden file such
+/// as `.mp4` has none.
+fn extension(file_name: &str) -> Option<String> {
+    let name = file_name.rsplit('/').next()?.trim_start_matches('.');
+    let (_, extension) = name.rsplit_once('.')?;
+    Some(format!(".{}", extension.to_lowercase()))
+}
+
 impl MediaConfig {
     pub(crate) fn parse(env: &Env, warnings: &mut Vec<&'static str>) -> Result<Self> {
         let download_media = env.flag("DOWNLOAD_MEDIA", true)?;
         let max_media_size_mb = env.int("MAX_MEDIA_SIZE_MB", 100)?;
-        let download_media_types: BTreeSet<_> = csv(env.raw("DOWNLOAD_MEDIA_TYPES"))
-            .map(str::to_lowercase)
-            .collect();
-        if download_media_types.iter().any(|s| {
-            !matches!(
-                s.as_str(),
-                "photo"
-                    | "video"
-                    | "video_note"
-                    | "animation"
-                    | "voice"
-                    | "audio"
-                    | "sticker"
-                    | "document"
-                    | "webpage"
-            )
-        }) {
-            return Err(ConfigError::invalid(
-                "DOWNLOAD_MEDIA_TYPES",
-                "unknown media type",
-            ));
-        }
+        let download_media_types =
+            media_types("DOWNLOAD_MEDIA_TYPES", env.raw("DOWNLOAD_MEDIA_TYPES"))?;
         let download_document_mime_types: BTreeSet<_> =
             csv(env.raw("DOWNLOAD_DOCUMENT_MIME_TYPES"))
                 .map(normalize_mime)
@@ -88,6 +102,38 @@ impl MediaConfig {
                 unknown.push(mime.as_str());
             }
         }
+        let exclude_media_types =
+            media_types("EXCLUDE_MEDIA_TYPES", env.raw("EXCLUDE_MEDIA_TYPES"))?;
+        let exclude_media_mime_types: BTreeSet<_> = csv(env.raw("EXCLUDE_MEDIA_MIME_TYPES"))
+            .map(normalize_mime)
+            .collect();
+        let mut exclude_media_mime_extensions = BTreeSet::new();
+        for mime in &exclude_media_mime_types {
+            if !mime
+                .split_once('/')
+                .is_some_and(|(a, b)| a != "*" && mime_part(a) && (b == "*" || mime_part(b)))
+            {
+                return Err(ConfigError::invalid(
+                    "EXCLUDE_MEDIA_MIME_TYPES",
+                    "expected type/subtype or type/*",
+                ));
+            }
+            if let Some(exts) = mime_guess::get_mime_extensions_str(mime) {
+                exclude_media_mime_extensions
+                    .extend(exts.iter().map(|e| format!(".{}", e.to_lowercase())));
+            }
+        }
+        let mut exclude_media_extensions = BTreeSet::new();
+        for raw in csv(env.raw("EXCLUDE_MEDIA_EXTENSIONS")) {
+            let extension = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(ConfigError::invalid(
+                    "EXCLUDE_MEDIA_EXTENSIONS",
+                    "expected filename extensions such as mp4",
+                ));
+            }
+            exclude_media_extensions.insert(format!(".{extension}"));
+        }
         // One line for the whole list, as in 9.x.
         if !unknown.is_empty() {
             let warning = format!(
@@ -107,6 +153,10 @@ impl MediaConfig {
             download_media_types,
             download_document_mime_types,
             download_document_mime_extensions: extensions,
+            exclude_media_types,
+            exclude_media_mime_types,
+            exclude_media_mime_extensions,
+            exclude_media_extensions,
             download_chat_description: env.flag("DOWNLOAD_CHAT_DESCRIPTION", false)?,
             media_open_cmd: env.trimmed("MEDIA_OPEN_CMD").into(),
             media_open_path_cmd: env.trimmed("MEDIA_OPEN_PATH_CMD").into(),
@@ -149,18 +199,50 @@ impl MediaConfig {
                     .contains(&normalize_mime(m))
             })
             || file_name
-                .and_then(|f| {
-                    f.rsplit('/')
-                        .next()?
-                        .trim_start_matches('.')
-                        .rsplit_once('.')
-                })
-                .map(|(_, extension)| extension)
-                .is_some_and(|e| {
-                    self.download_document_mime_extensions
-                        .contains(&format!(".{}", e.to_lowercase()))
-                })
+                .and_then(extension)
+                .is_some_and(|e| self.download_document_mime_extensions.contains(&e))
     }
+
+    /// Whether any exclusion setting declines this attachment. A video
+    /// document Telegram labels without a video MIME type still counts when
+    /// the `video` type is excluded.
+    pub fn media_excluded(
+        &self,
+        kind: Option<&str>,
+        mime: Option<&str>,
+        file_name: Option<&str>,
+        video_attribute: bool,
+    ) -> bool {
+        if kind.is_some_and(|k| self.exclude_media_types.contains(k))
+            || (video_attribute && self.exclude_media_types.contains("video"))
+        {
+            return true;
+        }
+        let mime = mime.map(normalize_mime).unwrap_or_default();
+        if self.exclude_media_mime_types.contains(&mime)
+            || self.exclude_media_mime_types.iter().any(|pattern| {
+                pattern.strip_suffix("/*").is_some_and(|top| {
+                    mime.strip_prefix(top)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                })
+            })
+        {
+            return true;
+        }
+        // A MIME type names endings that other files have too: `.ts` is video
+        // and TypeScript. The declared type decides when it says anything.
+        let unknown = matches!(
+            mime.as_str(),
+            "" | "application/octet-stream" | "binary/octet-stream"
+        );
+        file_name
+            .and_then(|name| extension(name.trim_end()))
+            .is_some_and(|e| {
+                self.exclude_media_extensions.contains(&e)
+                    || (unknown && self.exclude_media_mime_extensions.contains(&e))
+            })
+    }
+
     pub fn should_delete_youtube_videos(&self) -> bool {
         self.youtube_videos_delete_existing && !self.download_youtube_videos
     }

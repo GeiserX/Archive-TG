@@ -11,8 +11,13 @@ use ta_config::Ids;
 pub(crate) struct Progress {
     silent: bool,
     main: usize,
-    archived: Vec<i64>,
+    archived: HashSet<i64>,
+    // The priority chats of both lists, for a queue in the order of chat types.
+    first: HashSet<i64>,
     started: HashSet<i64>,
+    // How many chats of each list have started. One queue can mix both lists.
+    main_started: usize,
+    archived_started: usize,
     topics: bool,
 }
 
@@ -29,15 +34,23 @@ impl Progress {
     }
 
     /// The chats of one list. The writer asks for both before the first chat.
-    pub(crate) fn list(&mut self, archived: bool, chats: &[User], priority: &Ids) {
+    pub(crate) fn list(&mut self, archived: bool, chats: &[User], personal: &Ids, priority: &Ids) {
         if self.silent {
             return;
+        }
+        // PERSONAL_PRIORITY_CHAT_IDS orders both lists together by chat type,
+        // so a priority chat goes first only within its type.
+        let typed = !personal.is_empty();
+        if typed {
+            let ids = chats.iter().map(|c| c.id);
+            self.first
+                .extend(ids.filter(|id| personal.contains(id) || priority.contains(id)));
         }
         if !archived {
             self.main = chats.len();
             info!("Backing up {} dialogs after filtering", chats.len());
             let first = chats.iter().filter(|c| priority.contains(&c.id)).count();
-            if first > 0 {
+            if first > 0 && !typed {
                 info!("\u{1f4cc} {first} priority chat(s) will be processed first");
             }
             return;
@@ -47,6 +60,13 @@ impl Progress {
             info!("No dialogs to back up after filtering");
         } else if self.archived.is_empty() {
             info!("No additional archived dialogs to back up");
+        }
+        if !self.first.is_empty() {
+            let own = self.first.iter().filter(|id| personal.contains(id)).count();
+            info!(
+                "\u{1f4cc} {own} personal priority and {} priority chat(s) will be processed first within their chat type",
+                self.first.len() - own
+            );
         }
     }
 
@@ -68,20 +88,21 @@ impl Progress {
             "title": dialog.name,
         });
         let title = ta_messages::chat_title_for_log(&entity, &json!({ "log_chat_titles": titles }));
-        let total = self.archived.len();
-        match self.archived.iter().position(|&id| id == chat) {
-            Some(at) => {
-                if at == 0 {
-                    info!("Backing up {total} additional archived dialogs...");
-                }
-                info!("  [Archived {}/{total}]{title}", at + 1);
+        if !both && self.archived.contains(&chat) {
+            let total = self.archived.len();
+            if self.archived_started == 0 {
+                info!("Backing up {total} additional archived dialogs...");
             }
-            None => info!(
+            self.archived_started += 1;
+            info!("  [Archived {}/{total}]{title}", self.archived_started);
+        } else {
+            self.main_started += 1;
+            info!(
                 "[{}/{}] Backing up{}{title}",
-                self.started.len(),
+                self.main_started,
                 self.main,
                 if dialog.archived { " (archived)" } else { "" }
-            ),
+            );
         }
     }
 

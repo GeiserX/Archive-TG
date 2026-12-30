@@ -136,7 +136,7 @@ fn reject_typos_even_when_empty_and_never_echo_bad_values() {
 #[test]
 fn every_id_override_inherits_replaces_or_clears() {
     type Field = fn(&AccountFilters) -> &Ids;
-    let fields: [(&str, Field); 15] = [
+    let fields: [(&str, Field); 16] = [
         ("CHAT_IDS", |f| &f.chat_ids),
         ("GLOBAL_INCLUDE_CHAT_IDS", |f| &f.global.include_ids),
         ("GLOBAL_EXCLUDE_CHAT_IDS", |f| &f.global.exclude_ids),
@@ -159,6 +159,9 @@ fn every_id_override_inherits_replaces_or_clears() {
             &f.channels.include_folder_ids
         }),
         ("PRIORITY_CHAT_IDS", |f| &f.priority_chat_ids),
+        ("PERSONAL_PRIORITY_CHAT_IDS", |f| {
+            &f.personal_priority_chat_ids
+        }),
         ("SKIP_MEDIA_CHAT_IDS", |f| &f.skip_media_chat_ids),
     ];
     for (global, field) in fields {
@@ -642,6 +645,7 @@ fn account_wide_corrections_never_merge_distinct_configured_peers() {
     for key in [
         "CHAT_IDS",
         "PRIORITY_CHAT_IDS",
+        "PERSONAL_PRIORITY_CHAT_IDS",
         "SKIP_MEDIA_CHAT_IDS",
         "INCLUDE_CHAT_IDS",
         "EXCLUDE_CHAT_IDS",
@@ -764,15 +768,19 @@ fn row_two_exclusions_only_reserve_chat_ids_and_includes() {
 
 #[test]
 fn row_three_skip_and_priority_conflicts_do_not_inflate_whitelist_counts() {
-    for key in ["PRIORITY_CHAT_IDS", "SKIP_MEDIA_CHAT_IDS"] {
+    for key in [
+        "PRIORITY_CHAT_IDS",
+        "PERSONAL_PRIORITY_CHAT_IDS",
+        "SKIP_MEDIA_CHAT_IDS",
+    ] {
         for (value, expected) in [("-7", 7), ("7", -7)] {
             let cfg = Config::from_map([("CHAT_IDS", value), (key, "7")]).unwrap();
             let mut view = cfg.for_account(1).unwrap();
             let counts = view.normalize_filter_ids(&Ids::from([-7]));
-            let set = if key == "PRIORITY_CHAT_IDS" {
-                &view.priority_chat_ids
-            } else {
-                &view.skip_media_chat_ids
+            let set = match key {
+                "PRIORITY_CHAT_IDS" => &view.priority_chat_ids,
+                "PERSONAL_PRIORITY_CHAT_IDS" => &view.personal_priority_chat_ids,
+                _ => &view.skip_media_chat_ids,
             };
             assert_eq!(*set, Ids::from([expected]));
             assert_eq!(counts.1, 0, "duplicate unresolved warning for {key}");

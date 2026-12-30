@@ -75,6 +75,8 @@ struct CurrentMedia {
     downloaded: bool,
     kind: Option<String>,
     file_id: Option<String>,
+    /// The row has a MIME type, which a photo never has.
+    typed: bool,
 }
 impl CurrentMedia {
     fn conflicts(&self, kind: &str, file: &str) -> bool {
@@ -469,12 +471,13 @@ impl Tx {
             Option<String>,
             i32,
             Option<String>,
+            Option<String>,
         );
         let row:Option<Row> = rows!(self,fetch_optional,
-            "SELECT id,type,telegram_file_id,file_name,COALESCE(downloaded,0),file_path FROM media WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
+            "SELECT id,type,telegram_file_id,file_name,COALESCE(downloaded,0),file_path,mime_type FROM media WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
             ORDER BY downloaded DESC,id LIMIT 1",a,chat,message);
-        Ok(
-            row.map(|(id, kind, file, name, downloaded, path)| CurrentMedia {
+        Ok(row.map(
+            |(id, kind, file, name, downloaded, path, mime)| CurrentMedia {
                 id,
                 path,
                 kind,
@@ -482,8 +485,9 @@ impl Tx {
                 recorded: file.as_ref().is_some_and(|f| !f.is_empty()),
                 file_id: ta_messages::stored_media_file_id(file.as_deref(), name.as_deref())
                     .map(str::to_owned),
-            }),
-        )
+                typed: mime.is_some_and(|m| !m.is_empty()),
+            },
+        ))
     }
 
     pub(super) async fn save_media(
@@ -499,7 +503,7 @@ impl Tx {
         let message = item.message.id;
         let current = self.current_media(a, chat, message).await?;
         let (file, missing, observed, kept) = match &item.download {
-            Download::Stored(file) => (Some(file), None, 1_i32, false),
+            Download::Stored(file) | Download::Reused(file) => (Some(file), None, 1_i32, false),
             // A kept file stays as its row names it only while that row
             // still names, as downloaded, the path this sweep inspected. A
             // message deleted meanwhile is written again with the kept
@@ -525,6 +529,20 @@ impl Tx {
         };
         let file_id = media.file_id.map(|id| id.to_string());
         let kind = media.kind;
+        // The file is the one a downloaded row already had, not a new one.
+        let reused = kept || matches!(item.download, Download::Reused(_));
+        // A preview that changed names another file. What the row knows of the
+        // old one goes, unless the row still holds that file. A video has the ID
+        // of its cover photo, so there only the lost MIME type tells, and only when
+        // the video's own file was not used again.
+        let replaced = current.as_ref().is_some_and(|row| {
+            kind == "webpage"
+                && row.kind.as_deref() == Some(kind)
+                && (file.is_some() || !row.downloaded)
+                && file_id.is_some()
+                && (row.file_id.is_some() && row.file_id != file_id
+                    || row.typed && media.mime.is_none() && !(row.downloaded && reused))
+        });
         let id = match current {
             Some(row)
                 if row.recorded && file_id.as_ref().is_none_or(|id| row.conflicts(kind, id)) =>
@@ -597,9 +615,10 @@ impl Tx {
                 ELSE COALESCE(excluded.file_name,media.file_name) END,
             file_size=CASE WHEN media.downloaded=1 AND excluded.downloaded=0 THEN media.file_size
                 ELSE COALESCE(excluded.file_size,media.file_size) END,
-            mime_type=COALESCE(excluded.mime_type,media.mime_type),
-            width=COALESCE(excluded.width,media.width),height=COALESCE(excluded.height,media.height),
-            duration=COALESCE(excluded.duration,media.duration),
+            mime_type=CASE WHEN $21=1 THEN excluded.mime_type ELSE COALESCE(excluded.mime_type,media.mime_type) END,
+            width=CASE WHEN $21=1 THEN excluded.width ELSE COALESCE(excluded.width,media.width) END,
+            height=CASE WHEN $21=1 THEN excluded.height ELSE COALESCE(excluded.height,media.height) END,
+            duration=CASE WHEN $21=1 THEN excluded.duration ELSE COALESCE(excluded.duration,media.duration) END,
             content_hash=COALESCE(excluded.content_hash,media.content_hash),
             downloaded=CASE WHEN excluded.downloaded=1 THEN 1 WHEN media.file_path=$19 THEN 0 ELSE media.downloaded END,
             download_date=CASE WHEN media.downloaded=1 AND media.content_hash=excluded.content_hash
@@ -615,7 +634,8 @@ impl Tx {
                  OR (media.type='webpage' AND excluded.type='webpage'))",
             a,id,chat,message,kind,path,written.map(|f|f.name.as_str()).or(media.name.as_deref().filter(|_|!kept)),
             file.map(|f|f.size).or(media.size),&media.mime,file.map(|f|&f.hash),i32::from(file.is_some()),
-            written.map(|_|Stamp(now)),Stamp(now),file_id,media.width,media.height,media.duration,media.skip_reason,missing,observed);
+            written.map(|_|Stamp(now)),Stamp(now),file_id,media.width,media.height,media.duration,media.skip_reason,missing,observed,
+            i32::from(replaced));
         if affected != 1 {
             return Err(Error::Database);
         }

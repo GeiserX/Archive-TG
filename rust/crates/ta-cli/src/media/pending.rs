@@ -107,16 +107,65 @@ type Fields = (
     // The stored message, when there is one, and its forum topic.
     Option<i64>,
     Option<i64>,
+    // 1 when the row has a width, a height and a duration.
+    i32,
 );
 
+/// `measured` is a row with a width, a height and a duration.
 pub(super) fn filtered(
     cfg: &MediaConfig,
     kind: &str,
     mime: Option<&str>,
     name: Option<&str>,
+    measured: bool,
+) -> bool {
+    // Stored rows do not keep the document attributes. Only the video one gives
+    // all three measures: audio has no size in pixels, an image no duration.
+    // On old rows without them, a round video or a video animation, video
+    // sticker or link preview stands in for it. The photo of a link preview has
+    // no MIME type, and its row can keep the length of an earlier video.
+    let measured = measured && (kind != "webpage" || mime.is_some_and(|m| !m.trim().is_empty()));
+    let video_attribute = kind == "video_note"
+        || measured && matches!(kind, "document" | "animation" | "sticker" | "webpage")
+        || matches!(kind, "animation" | "sticker" | "webpage")
+            && mime.is_some_and(|mime| {
+                mime.split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("video/")
+            });
+    let shown = name.map(ta_messages::media_display_filename);
+    declined(cfg, kind, mime, name, shown, video_attribute)
+}
+
+/// [filtered] for a live attachment. The document filter reads `original`, the
+/// name that the sender gave. The exclusions read `name`, the one that the
+/// archive stores, without the file ID.
+pub(super) fn declined(
+    cfg: &MediaConfig,
+    kind: &str,
+    mime: Option<&str>,
+    original: Option<&str>,
+    name: Option<&str>,
+    video_attribute: bool,
 ) -> bool {
     !cfg.should_download_media_type(Some(kind))
-        || (kind == "document" && !document_kept(cfg, mime, name))
+        || (kind == "document" && !document_kept(cfg, mime, original))
+        || cfg.media_excluded(Some(kind), mime, name, video_attribute)
+}
+
+/// PostgreSQL keeps the first 100 characters of a MIME type, which a longer
+/// exclusion no longer matches. For a row that is filtered already, those
+/// characters are enough. Any other row is judged by its live message.
+fn cut_mime_excluded(cfg: &MediaConfig, mime: Option<&str>) -> bool {
+    mime.filter(|m| m.chars().count() == 100).is_some_and(|m| {
+        let cut = m.trim_start().to_lowercase();
+        cfg.exclude_media_mime_types
+            .iter()
+            .any(|e| e.len() > cut.len() && e.starts_with(&cut))
+    })
 }
 
 /// 9.x's SQL mirror of the document filter (`_document_mime_condition`). It is
@@ -155,7 +204,9 @@ impl Pass<'_> {
                 rows!(self.db, fetch_all,
                 "SELECT md.id,md.chat_id,md.message_id,md.type,md.downloaded,md.download_attempts,
                  md.skip_reason,md.mime_type,md.file_name,md.file_size,md.telegram_file_id,
-                 md.file_path,md.content_hash,ms.id,ms.reply_to_top_id FROM media md
+                 md.file_path,md.content_hash,ms.id,ms.reply_to_top_id,
+                 CASE WHEN md.width IS NOT NULL AND md.height IS NOT NULL
+                 AND md.duration IS NOT NULL THEN 1 ELSE 0 END FROM media md
                  LEFT JOIN messages ms ON ms.account_id=md.account_id AND ms.chat_id=md.chat_id
                  AND ms.id=md.message_id
                  WHERE md.account_id=$1 AND md.id>$2 AND md.type IS NOT NULL
@@ -180,15 +231,19 @@ impl Pass<'_> {
                 hash,
                 stored,
                 topic,
+                measured,
             ) in page
             {
                 if ta_messages::METADATA_ONLY_MEDIA_TYPES.contains(&kind.as_str()) {
                     continue;
                 }
                 let over = size.is_some_and(|n| n > cfg.get_max_media_size_bytes());
-                let declined = chat.is_some_and(|c| self.skip.contains(&c))
-                    || filtered(cfg, &kind, mime.as_deref(), name.as_deref());
                 let old = reason.as_deref();
+                let declined = chat.is_some_and(|c| self.skip.contains(&c))
+                    || filtered(cfg, &kind, mime.as_deref(), name.as_deref(), measured != 0)
+                    || (old == Some("filtered")
+                        && self.db.is_postgres()
+                        && cut_mime_excluded(cfg, mime.as_deref()));
                 let new = match old {
                     Some("oversize" | "filtered") | None if saved != 0 => None,
                     Some("filtered") if declined => old,
@@ -433,13 +488,6 @@ fn observe(
     let size = i64::try_from(doc.size).ok()?;
     let kind = file.kind;
     file.download.max_bytes = cfg.get_max_media_size_bytes() as u64;
-    let reason = if filtered(cfg, kind, Some(&doc.mime_type), Some(&doc.name)) {
-        Some("filtered")
-    } else if size > cfg.get_max_media_size_bytes() {
-        Some("oversize")
-    } else {
-        None
-    };
     let id = file.id.to_string();
     let name = if doc.name.is_empty() {
         ta_messages::fallback_media_filename(Some(&id), kind, Some(&doc.mime_type), None)
@@ -465,6 +513,7 @@ fn observe(
     };
     let mut dimensions = None;
     let mut duration = None;
+    let mut video_attribute = false;
     if let Some(e::Photo::Photo(p)) = photo {
         dimensions = p.sizes.iter().find_map(|s| match s {
             e::PhotoSize::Size(v) if i64::from(v.size) == size => Some((v.w, v.h)),
@@ -478,6 +527,7 @@ fn observe(
             match attr {
                 e::DocumentAttribute::Audio(a) => duration = Some(a.duration),
                 e::DocumentAttribute::Video(v) => {
+                    video_attribute = true;
                     dimensions = Some((v.w, v.h));
                     // Unknown, as in 9.x, rather than a false length.
                     let seconds = v.duration.round_ties_even();
@@ -489,6 +539,20 @@ fn observe(
         }
     }
     let (width, height) = dimensions.unzip();
+    let reason = if declined(
+        cfg,
+        kind,
+        Some(&doc.mime_type),
+        Some(&doc.name),
+        Some(ta_messages::media_display_filename(&name)),
+        video_attribute,
+    ) {
+        Some("filtered")
+    } else if size > cfg.get_max_media_size_bytes() {
+        Some("oversize")
+    } else {
+        None
+    };
     Some(Live {
         file,
         name,
@@ -1187,6 +1251,10 @@ impl Pass<'_> {
         mapping.media.max_media_size_mb = 0;
         mapping.media.download_media_types.clear();
         mapping.media.download_document_mime_types.clear();
+        mapping.media.exclude_media_types.clear();
+        mapping.media.exclude_media_mime_types.clear();
+        mapping.media.exclude_media_mime_extensions.clear();
+        mapping.media.exclude_media_extensions.clear();
         let mut scope = mapping.for_account(index).ok_or(ArchiveError::Invalid)?;
         scope.filters.skip_media_chat_ids.clone_from(self.skip);
         'chats: for (chat, mut items) in chats {

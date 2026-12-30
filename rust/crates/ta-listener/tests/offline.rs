@@ -1295,6 +1295,129 @@ async fn cached_venue_reaches_the_live_frame_only_when_media_is_enabled() {
     }
 }
 
+#[tokio::test]
+async fn excluded_live_video_is_recorded_without_a_download() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    for (setting, value) in [
+        ("EXCLUDE_MEDIA_TYPES", "video"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", "mp4"),
+    ] {
+        let cfg = config(&[("BACKUP_PATH", base), (setting, value)]);
+        let (mut listener, pool) = setup(&cfg).await;
+        let mut m = doc(12345);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(document)) = &mut media.document
+        {
+            if setting == "EXCLUDE_MEDIA_TYPES" {
+                document.mime_type = "video/mp4".into();
+                document.attributes = vec![
+                    t::DocumentAttributeVideo {
+                        round_message: false,
+                        supports_streaming: false,
+                        nosound: false,
+                        duration: 1.0,
+                        w: 640,
+                        h: 360,
+                        preload_prefix_size: None,
+                        video_start_ts: None,
+                        video_codec: None,
+                    }
+                    .into(),
+                ];
+            } else if setting == "EXCLUDE_MEDIA_MIME_TYPES" {
+                document.mime_type = "video/mp4".into();
+            } else {
+                document.attributes = vec![
+                    t::DocumentAttributeFilename {
+                        file_name: "CLIP.MP4".into(),
+                    }
+                    .into(),
+                ];
+            }
+        }
+        listener
+            .apply(&mut NoTransfer, &batch(vec![new(m)]))
+            .await
+            .unwrap();
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=7 AND id=2",
+            )
+            .await,
+            1,
+            "{setting}"
+        );
+        assert_eq!(
+            scalar(&pool, "SELECT count(*) FROM media WHERE account_id=1").await,
+            0,
+            "{setting}"
+        );
+    }
+}
+
+// A voice message has no name of its own. The extension of the name that it
+// would be stored under counts, as in the scheduled backup.
+#[tokio::test]
+async fn an_excluded_extension_declines_a_live_file_without_a_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_str().unwrap();
+    let cfg = config(&[("BACKUP_PATH", base), ("EXCLUDE_MEDIA_EXTENSIONS", "ogg")]);
+    let (mut listener, pool) = setup(&cfg).await;
+    let mut m = doc(12345);
+    if let Some(e::MessageMedia::Document(media)) = &mut m.media
+        && let Some(e::Document::Document(document)) = &mut media.document
+    {
+        document.mime_type = "audio/ogg".into();
+        document.attributes = vec![
+            t::DocumentAttributeAudio {
+                voice: true,
+                duration: 1,
+                title: None,
+                performer: None,
+                waveform: None,
+            }
+            .into(),
+        ];
+    }
+    listener
+        .apply(&mut NoTransfer, &batch(vec![new(m)]))
+        .await
+        .unwrap();
+    let stored = "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=7 AND id=2";
+    assert_eq!(scalar(&pool, stored).await, 1);
+    assert_eq!(scalar(&pool, "SELECT count(*) FROM media").await, 0);
+}
+
+// The archive stores `clip.mp4.` as `<id>_clip.mp4`, and an exclusion reads that
+// name, as in the scheduled backup. `.mp4` is a name without an extension.
+#[tokio::test]
+async fn an_excluded_extension_reads_the_name_that_a_live_file_is_stored_under() {
+    for (name, kept) in [("clip.mp4.", 0), ("clip.mp4. .", 0), (".mp4", 1)] {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().to_str().unwrap();
+        let cfg = config(&[("BACKUP_PATH", base), ("EXCLUDE_MEDIA_EXTENSIONS", "mp4")]);
+        let (mut listener, pool) = setup(&cfg).await;
+        let mut m = doc(12345);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(document)) = &mut media.document
+        {
+            let file_name = name.into();
+            document.attributes = vec![t::DocumentAttributeFilename { file_name }.into()];
+        }
+        listener
+            .apply(&mut Offline, &batch(vec![new(m)]))
+            .await
+            .unwrap();
+        let stored = "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=7 AND id=2";
+        assert_eq!(scalar(&pool, stored).await, 1, "{name}");
+        let files = "SELECT count(*) FROM media";
+        assert_eq!(scalar(&pool, files).await, kept, "{name}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn live_copy_of_a_shared_document_has_a_media_row_at_acknowledgement() {

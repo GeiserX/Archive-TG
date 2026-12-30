@@ -480,6 +480,74 @@ pub(super) fn covered(photo: i64, video: i64) -> t::Message {
     m
 }
 
+/// The document of the message, or of its link preview, as a file with Telegram's
+/// video attribute and this MIME type.
+pub(super) fn as_video(mut m: t::Message, mime: &str) -> t::Message {
+    let document = match &mut m.media {
+        Some(e::MessageMedia::Document(d)) => &mut d.document,
+        Some(e::MessageMedia::WebPage(w)) => match &mut w.webpage {
+            e::WebPage::Page(page) => &mut page.document,
+            _ => unreachable!(),
+        },
+        _ => unreachable!(),
+    };
+    let Some(e::Document::Document(d)) = document else {
+        unreachable!()
+    };
+    d.mime_type = mime.into();
+    let video = t::DocumentAttributeVideo::from_bytes(&[0; 20]).unwrap();
+    d.attributes = vec![video.into()];
+    m
+}
+
+/// Document 41 with 3 bytes, no useful MIME type and the name `name`.
+pub(super) fn named(name: &str) -> t::Message {
+    let mut m = document(41, 3);
+    if let Some(e::MessageMedia::Document(media)) = &mut m.media
+        && let Some(e::Document::Document(d)) = &mut media.document
+    {
+        let file_name = name.into();
+        d.mime_type = "application/octet-stream".into();
+        d.attributes = vec![t::DocumentAttributeFilename { file_name }.into()];
+    }
+    m
+}
+
+/// A message with a photo of `size` bytes.
+pub(super) fn photo(id: i64, size: i32) -> t::Message {
+    let mut m = message(1);
+    let sizes = vec![
+        t::PhotoSize {
+            r#type: "x".into(),
+            w: 4,
+            h: 2,
+            size,
+        }
+        .into(),
+    ];
+    let photo = t::Photo {
+        id,
+        has_stickers: false,
+        access_hash: 0,
+        file_reference: vec![],
+        date: 0,
+        dc_id: 1,
+        video_sizes: None,
+        sizes,
+    };
+    m.media = Some(
+        t::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo: Some(photo.into()),
+            ttl_seconds: None,
+            video: None,
+        }
+        .into(),
+    );
+    m
+}
+
 /// A YouTube link whose preview carries the document.
 pub(super) fn youtube_page(id: i64, size: i64) -> t::Message {
     let mut m = document(id, size);
@@ -666,6 +734,7 @@ async fn exact_skip_deletes(postgres: bool) {
             (("CHAT_IDS", both.as_str()), false),
             (("CHAT_IDS", exact.as_str()), false),
             (("PRIORITY_CHAT_IDS", exact.as_str()), false),
+            (("PERSONAL_PRIORITY_CHAT_IDS", exact.as_str()), false),
             (("GROUPS_INCLUDE_CHAT_IDS", exact.as_str()), false),
         ] {
             let mut cfg = config(root, "SKIP_MEDIA_CHAT_IDS", id, other, extra);

@@ -24,6 +24,7 @@ pub(crate) struct Dialog {
     pub peer: PeerRef,
     pub migrated_to: Option<PeerRef>,
     pub kind: ChatKind,
+    pub is_self: bool,
     pub name: String,
     pub last: Option<String>,
     pub phone: Option<String>,
@@ -49,6 +50,21 @@ impl Dialog {
         }
     }
 
+    /// Backup queue category: private, Saved Messages, bots, groups, channels.
+    pub fn order_category(&self) -> u8 {
+        if self.kind.is_channel {
+            4
+        } else if self.kind.is_group {
+            3
+        } else if self.is_self {
+            1
+        } else if self.kind.is_bot {
+            2
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn entity(peer: &e::Peer, users: &[e::User], chats: &[e::Chat]) -> Option<Self> {
         Self::resolve(peer, users, chats).map(|(dialog, _)| dialog)
     }
@@ -60,6 +76,7 @@ impl Dialog {
             peer: PeerId::from(peer).to_ambient_ref(),
             migrated_to: None,
             kind: ChatKind::default(),
+            is_self: false,
             name: String::new(),
             last: None,
             phone: None,
@@ -87,6 +104,7 @@ impl Dialog {
                 d.deleted = u.deleted;
                 d.partial = u.min;
                 d.username = crate::handle(&u.username, &u.usernames);
+                d.is_self = u.is_self;
                 d.kind.is_bot = u.bot;
                 d.kind.is_user = !u.bot;
             }
@@ -3058,5 +3076,22 @@ mod tests {
         assert!(rule.matches(2, "private", false, false, true));
         assert!(!rule.matches(3, "private", true, false, true));
         assert!(!rule.matches(4, "private", false, false, false));
+    }
+
+    #[test]
+    fn backup_order_categories_follow_private_saved_bots_groups_channels() {
+        let mut private = test_peer(7);
+        assert_eq!(private.order_category(), 0);
+        private.is_self = true;
+        assert_eq!(private.order_category(), 1);
+        let mut bot = test_peer(7);
+        bot.kind.is_bot = true;
+        bot.kind.is_user = false;
+        assert_eq!(bot.order_category(), 2);
+        assert_eq!(group(3).order_category(), 3);
+        let mut channel = group(3);
+        channel.kind.is_group = false;
+        channel.kind.is_channel = true;
+        assert_eq!(channel.order_category(), 4);
     }
 }

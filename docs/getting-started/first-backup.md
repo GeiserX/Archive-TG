@@ -6,7 +6,7 @@ This page shows what the first run does, what it writes to the log and how to fo
 
 The compose file runs the `schedule` command. It starts one backup as soon as it connects to Telegram. After that it waits for the cron schedule.
 
-The first run reads each chat from the start of its history, oldest message first. Chats listed in `PRIORITY_CHAT_IDS` go first. The rest follow in order of most recent activity.
+The first run reads each chat from the start of its history, oldest message first. Chats listed in `PRIORITY_CHAT_IDS` go first. The rest follow in order of most recent activity. When `PERSONAL_PRIORITY_CHAT_IDS` is set, chats are ordered by type first, with those chats and then `PRIORITY_CHAT_IDS` going first within each type.
 
 The backup writes messages in batches of 100 and saves its progress after each batch. If the container stops or restarts, the next run continues from the last saved batch instead of starting the chat again.
 
@@ -62,7 +62,7 @@ Then the run goes through the chats. This example has two regular chats and one 
 2026-12-23 13:09:18 - telegram_archive.telegram_backup - INFO - Backing up chat folders...
 ```
 
-`[1/2]` is the position in the list. The line does not name the chat. A `Processed` line comes after each full batch (`BATCH_SIZE`, 100 by default). Archived chats come last and show as `[Archived 1/1]`. An archived chat without new messages has no `Backed up` line.
+`[1/2]` is the position in the list. The line does not name the chat. A `Processed` line comes after each full batch (`BATCH_SIZE`, 100 by default). The example shows the default order: archived chats come last and show as `[Archived 1/1]`. When `PERSONAL_PRIORITY_CHAT_IDS` is set, regular and archived chats share one queue ordered by type. Their lines can then alternate, and `[n/N]` and `[Archived m/M]` each keep their own count. An archived chat without new messages has no `Backed up` line.
 
 The end of the run gives the number of new messages and the totals of the whole archive:
 

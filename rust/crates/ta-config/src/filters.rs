@@ -66,11 +66,12 @@ pub struct AccountFilters {
     pub groups: Scope,
     pub channels: Scope,
     pub priority_chat_ids: Ids,
+    pub personal_priority_chat_ids: Ids,
     pub skip_media_chat_ids: Ids,
     live: Arc<RwLock<Arc<FolderIncludeSnapshot>>>,
 }
 
-pub(crate) const FILTER_NAMES: [&str; 16] = [
+pub(crate) const FILTER_NAMES: [&str; 17] = [
     "CHAT_IDS",
     "CHAT_TYPES",
     "INCLUDE_CHAT_IDS",
@@ -86,6 +87,7 @@ pub(crate) const FILTER_NAMES: [&str; 16] = [
     "GROUPS_INCLUDE_FOLDER_IDS",
     "CHANNELS_INCLUDE_FOLDER_IDS",
     "PRIORITY_CHAT_IDS",
+    "PERSONAL_PRIORITY_CHAT_IDS",
     "SKIP_MEDIA_CHAT_IDS",
 ];
 
@@ -151,6 +153,9 @@ impl AccountFilters {
             }
             "CHAT_IDS" => self.chat_ids = ids(key, value)?,
             "PRIORITY_CHAT_IDS" => self.priority_chat_ids = ids(key, value)?,
+            "PERSONAL_PRIORITY_CHAT_IDS" => {
+                self.personal_priority_chat_ids = ids(key, value)?;
+            }
             "SKIP_MEDIA_CHAT_IDS" => self.skip_media_chat_ids = ids(key, value)?,
             _ => {
                 let (scope, suffix) = if let Some(k) = name.strip_prefix("PRIVATE_") {
@@ -282,12 +287,17 @@ impl AccountFilters {
 
     /// Count conflicts in the original lists. A chat already excluded by a
     /// matching rule is not a missed skip or priority request.
-    pub fn conflicting_entries(&self, existing: &Ids, excluded: &Ids) -> (usize, usize, usize) {
+    pub fn conflicting_entries(
+        &self,
+        existing: &Ids,
+        excluded: &Ids,
+    ) -> (usize, usize, usize, usize) {
         let requested = self.requested_ids();
         let exclusions = self.exclude_ids();
         let mut all = requested.clone();
         all.extend(&exclusions);
         all.extend(&self.priority_chat_ids);
+        all.extend(&self.personal_priority_chat_ids);
         all.extend(&self.skip_media_chat_ids);
         let count = |set: &Ids, reserved: &Ids| {
             set.iter()
@@ -310,6 +320,7 @@ impl AccountFilters {
             count(&self.skip_media_chat_ids, &all),
             excludes,
             count(&self.priority_chat_ids, &all),
+            count(&self.personal_priority_chat_ids, &all),
         )
     }
 
@@ -321,6 +332,7 @@ impl AccountFilters {
         selection.extend(self.exclude_ids());
         let mut all = selection.clone();
         all.extend(&self.priority_chat_ids);
+        all.extend(&self.personal_priority_chat_ids);
         all.extend(&self.skip_media_chat_ids);
         let mut counts = normalize_list(&mut self.chat_ids, existing, &selection, true);
         let mut normalize = |set: &mut Ids, reserved: &Ids| {
@@ -342,6 +354,7 @@ impl AccountFilters {
             scope.exclude_ids.extend(aliases);
         }
         normalize(&mut self.priority_chat_ids, &all);
+        normalize(&mut self.personal_priority_chat_ids, &all);
         normalize(&mut self.skip_media_chat_ids, &all);
         counts
     }

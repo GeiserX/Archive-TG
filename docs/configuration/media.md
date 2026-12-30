@@ -20,7 +20,7 @@ With no media settings, the backup downloads every media type up to 100 MB per f
 
 Some kinds of media have no file. The backup stores them as rows and never downloads anything for them: `contact`, `geo`, `venue`, `dice`, `invoice`, `story`, `giveaway`, `giveaway_results`, `geo_live`, `game` and `unsupported`. What they hold lives in the message data, under a key named after the kind: a location's coordinates under `geo`, a contact's name, phone and vCard under `contact`, a poll's question, answers and results under `poll` as first captured, and so on. A poll's later votes and closing are kept beside it as [snapshots](../reference/api.md#poll-and-link-preview-snapshots). The backup and the listener both keep them, and a download filter never drops them. For messages archived before these details were kept, run [`backfill-details`](../operations/maintenance.md#fill-old-locations-contacts-polls-and-edit-flags).
 
-A location, a venue and a live location are the exception: the backup also keeps the small map picture Telegram's own servers render for the point, as the official apps show it, in the chat's media folder as `map_<16 hex>.jpg` or `.png`. It is one request per location, made once. It follows `DOWNLOAD_MEDIA` and `SKIP_MEDIA_CHAT_IDS`, and for the listener `LISTEN_NEW_MESSAGES_MEDIA`, but not `DOWNLOAD_MEDIA_TYPES`, `DOWNLOAD_DOCUMENT_MIME_TYPES` or `MAX_MEDIA_SIZE_MB`: the picture is a few tens of kilobytes. No other server sees the point. See [Locations and contacts](../viewer/using-the-viewer.md#locations-and-contacts).
+A location, a venue and a live location are the exception: the backup also keeps the small map picture Telegram's own servers render for the point, as the official apps show it, in the chat's media folder as `map_<16 hex>.jpg` or `.png`. It is one request per location, made once. It follows `DOWNLOAD_MEDIA` and `SKIP_MEDIA_CHAT_IDS`, and for the listener `LISTEN_NEW_MESSAGES_MEDIA`, but not `DOWNLOAD_MEDIA_TYPES`, `DOWNLOAD_DOCUMENT_MIME_TYPES`, `EXCLUDE_MEDIA_TYPES`, `EXCLUDE_MEDIA_MIME_TYPES`, `EXCLUDE_MEDIA_EXTENSIONS` or `MAX_MEDIA_SIZE_MB`: the picture is a few tens of kilobytes. No other server sees the point. See [Locations and contacts](../viewer/using-the-viewer.md#locations-and-contacts).
 
 ## Reversible or not
 
@@ -30,6 +30,9 @@ Some settings only postpone a download. Others make the backup skip the file for
 |---------|-------------------------------|----------------------------|
 | `DOWNLOAD_MEDIA_TYPES` | A row is written with skip reason `filtered` | Yes. Relax the setting and the next run downloads it. |
 | `DOWNLOAD_DOCUMENT_MIME_TYPES` | A row is written with skip reason `filtered` | Yes. Relax the setting and the next run downloads it. |
+| `EXCLUDE_MEDIA_TYPES` | A row is written with skip reason `filtered` | Yes. Remove the type and the next run downloads it. |
+| `EXCLUDE_MEDIA_MIME_TYPES` | A row is written with skip reason `filtered` | Yes. Remove the pattern and the next run downloads it. |
+| `EXCLUDE_MEDIA_EXTENSIONS` | A row is written with skip reason `filtered` | Yes. Remove the extension and the next run downloads it. |
 | `MAX_MEDIA_SIZE_MB` | A row is written with skip reason `oversize` | Yes. Raise the limit and the next run downloads it. |
 | `DOWNLOAD_MEDIA=false` | No media row is written | No. Turning it back on only affects new messages. |
 | `SKIP_MEDIA_CHAT_IDS` | No media row is written for new messages in those chats. Rows already pending when you added a chat are kept and marked `filtered`. | Partly. Removing a chat makes the next run fetch its pending rows. Messages archived while it was listed stay without media. |
@@ -66,6 +69,26 @@ Startup checks the list:
 ```bash
 DOWNLOAD_DOCUMENT_MIME_TYPES=application/pdf,application/zip
 ```
+
+### Exclude media types and formats
+
+Exclusions decline files without declining their messages. The scheduled backup archives the message and writes a media row with the file's metadata and skip reason `filtered`. Only the file stays on Telegram. When you relax an exclusion, the next run downloads the pending row.
+
+The real-time listener applies the same exclusions. It archives the message, skips the download and writes no media row, as it does for `DOWNLOAD_MEDIA_TYPES` and `DOWNLOAD_DOCUMENT_MIME_TYPES`. The next scheduled backup reads the message again. It then writes the `filtered` row, or downloads the file if you relaxed the exclusion in the meantime.
+
+Exclusions take precedence over `DOWNLOAD_MEDIA_TYPES` and `DOWNLOAD_DOCUMENT_MIME_TYPES`.
+
+- `EXCLUDE_MEDIA_TYPES` lists media types to skip, from the same names as `DOWNLOAD_MEDIA_TYPES`. Excluding `video` also declines an attachment carrying Telegram's video attribute, such as an ordinary video, a round video, a video animation or a video document Telegram gives no video MIME type.
+- `EXCLUDE_MEDIA_MIME_TYPES` lists `type/subtype` values or `type/*` wildcards such as `video/*`. It matches the media's declared MIME type. When Telegram gives no MIME type, or only `application/octet-stream` or `binary/octet-stream`, the known filename extensions of the listed types decide. So `video/*` declines `CLIP.MOV` sent as `application/octet-stream`, but not a TypeScript file `app.ts` sent as `text/plain`.
+- `EXCLUDE_MEDIA_EXTENSIONS` lists filename extensions such as `mp4,mov,mkv`, with or without a leading dot. They match the filename whatever MIME type the file declares. A file without a name counts under the name the archive gives it, such as `.jpg` for a photo. Matching ignores case and trailing spaces.
+
+```bash
+EXCLUDE_MEDIA_TYPES=video,video_note
+EXCLUDE_MEDIA_MIME_TYPES=video/*
+EXCLUDE_MEDIA_EXTENSIONS=mp4,mov,mkv,webm,3gp,m4v,avi,wmv,ogv,flv
+```
+
+A GIF (`image/gif`, type `animation` with the animated attribute and no video attribute) stays eligible unless its MIME type or extension is listed. Unknown type names, malformed MIME patterns and extensions containing separators stop startup.
 
 ### Set a size limit
 
@@ -266,7 +289,7 @@ A message whose file the viewer cannot show keeps its place: a placeholder in th
 | Viewer text | Meaning |
 |-------------|---------|
 | over the download limit | Skip reason `oversize`. Raise `MAX_MEDIA_SIZE_MB` to fetch it. |
-| skipped by the media filter | Skip reason `filtered`. Relax `DOWNLOAD_MEDIA_TYPES` or `DOWNLOAD_DOCUMENT_MIME_TYPES`, or remove the chat from `SKIP_MEDIA_CHAT_IDS`. |
+| skipped by the media filter | Skip reason `filtered`. Relax `DOWNLOAD_MEDIA_TYPES`, `DOWNLOAD_DOCUMENT_MIME_TYPES`, `EXCLUDE_MEDIA_TYPES`, `EXCLUDE_MEDIA_MIME_TYPES` or `EXCLUDE_MEDIA_EXTENSIONS`, or remove the chat from `SKIP_MEDIA_CHAT_IDS`. |
 | hidden for this login, hidden for this link | The viewer account or share token has downloads off. A share-link session reads "link". The file may be archived. See [No-download logins](../viewer/access.md#no-download-logins). |
 | not downloaded yet | The row is pending. The retry pass picks it up, until it gives up. Archive status counts the files that gave up. A file `check-media --repair` marked to download again, such as one cut short, reads this way too, even while its old bytes are still on disk. The viewer does not load those bytes. |
 | missing from the archive disk | The row says the file was downloaded, but the server could not open such a file. It was moved or deleted outside the archive, or the viewer has no right to read it. A file that your browser cannot draw does not read this way. It shows as a normal file row with a download. A video, and any file in an album, stays a tile, and you download it after you open it. |

@@ -4,7 +4,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use ta_backup::{Archive, Client, Document, Error, Folder, Message, Result, Update, User};
+use ta_backup::{
+    Archive, Client, DialogOrder, Document, Error, Folder, Message, Result, Update, User,
+};
 use ta_db::Database;
 
 fn user(id: i64) -> User {
@@ -35,6 +37,12 @@ struct Transport {
     messages: Vec<Message>,
     /// Every chat has the same messages.
     chats: Vec<i64>,
+    /// Archived chats, when separate from the regular list.
+    archived_chats: Vec<i64>,
+    /// Order keys returned by `dialog_order`.
+    orders: std::collections::HashMap<i64, DialogOrder>,
+    /// Chats in the order `history` was first requested.
+    visited: Vec<i64>,
     /// This database closes before the second message of the first chat.
     lost: Option<Database>,
     /// Another program holds the write lock of this file from the second
@@ -78,6 +86,9 @@ impl Transport {
         Self {
             messages,
             chats: vec![44],
+            archived_chats: vec![],
+            orders: Default::default(),
+            visited: vec![],
             lost: None,
             locks: None,
             held: Default::default(),
@@ -134,13 +145,25 @@ impl Client for Transport {
             std::future::pending::<()>().await;
         }
         assert!(!self.explode, "the transport failed");
-        Ok(if archived != self.archived_only {
-            vec![]
-        } else {
-            self.chats.iter().copied().map(user).collect()
-        })
+        if archived {
+            if !self.archived_chats.is_empty() {
+                return Ok(self.archived_chats.iter().copied().map(user).collect());
+            }
+            if !self.archived_only {
+                return Ok(vec![]);
+            }
+        } else if self.archived_only {
+            return Ok(vec![]);
+        }
+        Ok(self.chats.iter().copied().map(user).collect())
+    }
+    fn dialog_order(&self, peer: i64) -> Option<DialogOrder> {
+        self.orders.get(&peer).copied()
     }
     async fn history(&mut self, chat: i64, after: i64) -> Result<()> {
+        if !self.visited.contains(&chat) {
+            self.visited.push(chat);
+        }
         self.starts.push(after);
         if self.refused == Some(chat) {
             return Err(Error::Flood(4000));
@@ -251,6 +274,35 @@ async fn in_progress(pool: &sqlx::SqlitePool) -> String {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn personal_priority_orders_both_dialog_folders_by_type_and_tier() {
+    let (_db, _pool, _dir, a) = setup().await;
+    let mut client = Transport::new(vec![message(1)]);
+    client.chats = vec![10, 11, 30, -1_000_000_000_001];
+    client.archived_chats = vec![20, -1_000_000_000_002];
+    let order = |category, personal, priority, date| DialogOrder {
+        category,
+        personal,
+        priority,
+        date,
+    };
+    client.orders = [
+        (10, order(0, false, false, 10)),
+        (11, order(0, false, true, 1)),
+        (20, order(0, true, false, 1)),
+        (30, order(2, false, false, 100)),
+        (-1_000_000_000_001, order(4, false, true, 100)),
+        (-1_000_000_000_002, order(3, true, false, 1)),
+    ]
+    .into_iter()
+    .collect();
+    a.sweep(&mut client, time(), 2.try_into().unwrap())
+        .await
+        .unwrap();
+    let expected = [20, 11, 10, 30, -1_000_000_000_002, -1_000_000_000_001];
+    assert_eq!(client.visited, expected);
 }
 
 // 9.x clears the in-progress flag in `finally`, so a backup that is
@@ -2499,6 +2551,106 @@ async fn live_replacement_retains_video_type_and_dimensions() {
         state,
         ("44_7_video_v1".into(), "video".into(), 640, 360, 7, 1)
     );
+}
+
+// Telegram can replace the video of a link preview with a photo. The row then
+// describes the photo alone, also when the photo was the cover of the video and
+// has the same ID. While the archive holds the video's file, and for the same
+// photo read again, the row keeps what it knows. That includes a file from
+// before file IDs were recorded.
+#[tokio::test]
+async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
+    // Long enough to be read from a file name, as in a legacy row.
+    const OLD: i64 = 100_000_000_000_090;
+    const NEW: i64 = OLD + 1;
+    for (held, photo, legacy) in [
+        (false, NEW, false),
+        (false, OLD, false),
+        (true, NEW, false),
+        (true, OLD, false),
+        (true, OLD, true),
+    ] {
+        let (_, pool, _dir, a) = setup().await;
+        let fields = |id, mime: Option<&str>, width, duration, skip_reason| {
+            Some(ta_backup::HistoryMetadata {
+                raw: serde_json::json!({"entities": []}),
+                media: Some(ta_backup::MediaMetadata {
+                    kind: "webpage",
+                    file_id: Some(id),
+                    size: Some(3),
+                    mime: mime.map(Into::into),
+                    width,
+                    height: width,
+                    duration,
+                    skip_reason,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        let read = |id| Message {
+            document: Some(Document {
+                id,
+                name: String::new(),
+                size: 3,
+                mime_type: String::new(),
+            }),
+            ..message(7)
+        };
+        let filtered = (!held).then_some("filtered");
+        let mut client = Transport::new(vec![if held { read(OLD) } else { message(7) }]);
+        client.transfers = 1;
+        client.metadata = fields(OLD, Some("video/mp4"), Some(640), Some(9), filtered);
+        a.sweep(&mut client, time(), 1.try_into().unwrap())
+            .await
+            .unwrap();
+        type Row = (
+            String,
+            Option<String>,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            i32,
+        );
+        let row = async || -> Row {
+            sqlx::query_as(
+                "SELECT telegram_file_id,mime_type,width,height,duration,downloaded FROM media",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let video = |width, kept| {
+            let mime = Some("video/mp4".to_owned());
+            (OLD.to_string(), mime, width, width, Some(9), kept)
+        };
+        assert_eq!(row().await, video(Some(640), i32::from(held)));
+        if legacy {
+            sqlx::query("UPDATE media SET telegram_file_id=NULL,content_hash=NULL")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for width in [Some(4), None] {
+            sqlx::query("DELETE FROM sync_status")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut client = Transport::new(vec![read(photo)]);
+            client.downloads = (0..9).map(|_| Err(Error::Client)).collect();
+            client.metadata = fields(photo, None, width, None, None);
+            a.sweep(&mut client, time(), 1.try_into().unwrap())
+                .await
+                .unwrap();
+            let found = row().await;
+            if held {
+                assert_eq!(found, video(found.2, 1), "{photo} {legacy} {width:?}");
+            } else {
+                let row = (photo.to_string(), None, Some(4), Some(4), None, 0);
+                assert_eq!(found, row, "{photo} {width:?}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

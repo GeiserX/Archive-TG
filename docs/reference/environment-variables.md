@@ -59,6 +59,9 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `EVENT_WEBHOOK_RETRY_MAX_SECONDS` | `900` | backup |  | <span id="event_webhook_retry_max_seconds"></span>Longest wait in seconds between two of these retries. At least 30. |
 | `EVENT_WEBHOOK_URL` | empty | backup | secret, `_FILE` | <span id="event_webhook_url"></span>Address the events go to. |
 | `EXCLUDE_DELETE_EXISTING` | `false` | backup |  | <span id="exclude_delete_existing"></span>Delete what the archive holds for a chat whose exact id is in an exclude list that applies to it. |
+| `EXCLUDE_MEDIA_EXTENSIONS` | empty | backup |  | <span id="exclude_media_extensions"></span>Filename extensions, such as mp4,mov, whose media files are not downloaded. Messages and media metadata stay archived. |
+| `EXCLUDE_MEDIA_MIME_TYPES` | empty | backup |  | <span id="exclude_media_mime_types"></span>MIME types, such as video/*, whose media files are not downloaded. Messages and media metadata stay archived. |
+| `EXCLUDE_MEDIA_TYPES` | empty | backup |  | <span id="exclude_media_types"></span>Media types, such as video,video_note, that are not downloaded. Messages and media metadata stay archived. |
 | `FILL_GAPS` | `false` | backup |  | <span id="fill_gaps"></span>Fill message id gaps after the startup backup and after each scheduled backup. |
 | `FLOOD_WAIT_LOG_THRESHOLD` | `10` | backup |  | <span id="flood_wait_log_threshold"></span>While fetching history, a first flood wait shorter than this many seconds is not logged. |
 | `FOLLOW_CHAT_MIGRATIONS` | `false` | backup |  | <span id="follow_chat_migrations"></span>When a tracked group becomes a supergroup, archive the supergroup too. |
@@ -111,6 +114,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `PARALLEL_DOWNLOAD_ENABLED` | `false` | backup |  | <span id="parallel_download_enabled"></span>Download large files over several connections. |
 | `PARALLEL_DOWNLOAD_MIN_SIZE_MB` | `20` | backup |  | <span id="parallel_download_min_size_mb"></span>Smallest file that takes the parallel path. |
 | `PARALLEL_DOWNLOAD_PART_SIZE_KB` | `512` | backup |  | <span id="parallel_download_part_size_kb"></span>Chunk size: 4, 8, 16, 32, 64, 128, 256 or 512. |
+| `PERSONAL_PRIORITY_CHAT_IDS` | empty | backup | list, `_FILE` | <span id="personal_priority_chat_ids"></span>When set, order chats by type (private, Saved Messages, bots, groups, channels). These chats go first within their type, then PRIORITY_CHAT_IDS, then recent activity. |
 | `POSTGRES_DB` | `telegram_backup` | backup, viewer |  | <span id="postgres_db"></span>PostgreSQL database name. |
 | `POSTGRES_HOST` | `localhost` | backup, viewer |  | <span id="postgres_host"></span>PostgreSQL host. |
 | `POSTGRES_PASSWORD` | empty | backup, viewer | secret, `_FILE` | <span id="postgres_password"></span>PostgreSQL password. |
@@ -208,6 +212,7 @@ Replace `<N>` with the account number, starting at 1 and continuing in order, wi
 | `TG_ACCOUNT_<N>_INCLUDE_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_include_chat_ids"></span>GLOBAL_INCLUDE_CHAT_IDS for account N. |
 | `TG_ACCOUNT_<N>_INCLUDE_FOLDER_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_include_folder_ids"></span>GLOBAL_INCLUDE_FOLDER_IDS for account N. |
 | `TG_ACCOUNT_<N>_LABEL` | unset | backup |  | <span id="tg_account_n_label"></span>Name on the account tags in the viewer. Unset means default for account 1 and accountN otherwise. |
+| `TG_ACCOUNT_<N>_PERSONAL_PRIORITY_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_personal_priority_chat_ids"></span>PERSONAL_PRIORITY_CHAT_IDS for account N. |
 | `TG_ACCOUNT_<N>_PHONE_NUMBER` | unset | backup | `_FILE` | <span id="tg_account_n_phone_number"></span>Phone number of account N, with country code. Required for each declared account. |
 | `TG_ACCOUNT_<N>_PRIORITY_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_priority_chat_ids"></span>PRIORITY_CHAT_IDS for account N. |
 | `TG_ACCOUNT_<N>_PRIVATE_EXCLUDE_CHAT_IDS` | unset | backup | list, `_FILE` | <span id="tg_account_n_private_exclude_chat_ids"></span>PRIVATE_EXCLUDE_CHAT_IDS for account N. |

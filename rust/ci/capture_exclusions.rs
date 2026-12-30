@@ -87,6 +87,7 @@ pub fn cases() -> Vec<(Config, i64, bool, String)> {
                 };
                 case(&written, ("CHAT_TYPES", "private,groups,channels"), false);
                 case(&written, ("PRIORITY_CHAT_IDS", &exact), false);
+                case(&written, ("PERSONAL_PRIORITY_CHAT_IDS", &exact), false);
                 case(&written, ("SKIP_MEDIA_CHAT_IDS", &exact), false);
                 case(&written, ("GLOBAL_INCLUDE_CHAT_IDS", &exact), entry != chat);
                 case(&written, ("CHAT_IDS", &exact), true);

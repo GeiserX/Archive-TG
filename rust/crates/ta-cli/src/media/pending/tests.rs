@@ -2,8 +2,8 @@
 use super::super::{
     Replies,
     tests::{
-        Scripted, archive, chunk, document, fixture, found, message, sql, strict, wait, wired,
-        youtube_page,
+        Scripted, archive, as_video, chunk, covered, document, fixture, found, message, named,
+        photo, sql, strict, wait, wired, youtube_page,
     },
 };
 use super::*;
@@ -63,12 +63,18 @@ fn document_filter_marks_only_what_the_9x_sql_declines() {
         (None, Some("pdf"), true),
     ] {
         assert_eq!(
-            filtered(&cfg.media, "document", mime, name),
+            filtered(&cfg.media, "document", mime, name, false),
             declined,
             "{mime:?} {name:?}"
         );
     }
-    assert!(!filtered(&cfg.media, "photo", Some("text/plain"), None));
+    assert!(!filtered(
+        &cfg.media,
+        "photo",
+        Some("text/plain"),
+        None,
+        false
+    ));
 }
 
 // 9.x runs that check in SQLite, whose LOWER and LIKE fold ASCII only. A
@@ -90,9 +96,53 @@ fn document_filter_folds_case_like_sqlite() {
         (Some("VIDEO/X-MATROS\u{212A}A; codecs=x"), None, true),
     ] {
         assert_eq!(
-            filtered(&cfg.media, "document", mime, name),
+            filtered(&cfg.media, "document", mime, name, false),
             declined,
             "{mime:?} {name:?}"
+        );
+    }
+}
+
+#[test]
+fn media_exclusions_mark_matching_types_mimes_and_extensions_filtered() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config::from_map([
+        ("BACKUP_PATH", dir.path().to_str().unwrap()),
+        ("EXCLUDE_MEDIA_TYPES", "video"),
+        ("EXCLUDE_MEDIA_MIME_TYPES", "video/*"),
+        ("EXCLUDE_MEDIA_EXTENSIONS", "mkv"),
+    ])
+    .unwrap();
+    for (kind, mime, name, declined) in [
+        ("video", None, None, true),
+        ("video_note", None, None, true),
+        ("animation", Some("video/mp4"), None, true),
+        ("document", Some("video/mp4"), Some("clip.mp4"), true),
+        (
+            "document",
+            Some("application/octet-stream"),
+            Some("CLIP.MOV"),
+            true,
+        ),
+        (
+            "document",
+            Some("application/octet-stream"),
+            Some("clip.mkv"),
+            true,
+        ),
+        (
+            "document",
+            Some("application/pdf"),
+            Some("report.pdf"),
+            false,
+        ),
+        ("animation", Some("image/gif"), Some("cat.gif"), false),
+        ("photo", None, None, false),
+    ] {
+        assert_eq!(
+            filtered(&cfg.media, kind, mime, name, false),
+            declined,
+            "{kind} {mime:?} {name:?}"
         );
     }
 }
@@ -352,6 +402,25 @@ impl Transfer for Fake<'_> {
     }
 }
 
+/// Counts the message lookups of a run.
+struct Counted<'a>(Fake<'a>, AtomicUsize);
+impl Source for Counted<'_> {
+    async fn lookup(&self, chat: i64, ids: &[i32]) -> ta_telegram::Result<Replies> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.lookup(chat, ids).await
+    }
+}
+impl Transfer for Counted<'_> {
+    async fn save(
+        &self,
+        file: &Download,
+        path: &Path,
+        options: &DownloadOptions<'_>,
+    ) -> ta_telegram::Result<FileOutcome> {
+        self.0.save(file, path, options).await
+    }
+}
+
 async fn pending(db: &Database) {
     sql(
         db,
@@ -386,6 +455,147 @@ async fn live_mime_and_size_are_saved_without_spending_attempts_and_relaxation_r
         .await
         .unwrap();
     assert_eq!((r.cleared, r.downloaded), (1, 1));
+}
+
+// An old row can hold no MIME type and no name, so only the live message shows
+// that an exclusion declines the file. That costs no attempt, and the next run
+// knows it from the row, without another lookup.
+#[tokio::test]
+async fn an_exclusion_that_only_the_live_message_shows_spends_no_attempt() {
+    let (types, mimes, names) = (
+        "EXCLUDE_MEDIA_TYPES",
+        "EXCLUDE_MEDIA_MIME_TYPES",
+        "EXCLUDE_MEDIA_EXTENSIONS",
+    );
+    let unknown = "application/octet-stream";
+    for (case, kind, setting, value, live) in [
+        (
+            "MIME type",
+            "document",
+            mimes,
+            "video/*",
+            as_video(document(41, 3), "video/mp4"),
+        ),
+        (
+            "video attribute",
+            "document",
+            types,
+            "video",
+            as_video(document(41, 3), unknown),
+        ),
+        (
+            "video attribute of a preview",
+            "webpage",
+            types,
+            "video",
+            as_video(covered(41, 90), unknown),
+        ),
+        (
+            "name for a MIME type",
+            "document",
+            mimes,
+            "video/*",
+            named("CLIP.MOV"),
+        ),
+        ("name", "document", names, "mov", named("CLIP.MOV")),
+        ("name of a photo", "photo", names, "jpg", photo(41, 3)),
+    ] {
+        let (dir, db) = fixture().await;
+        pending(&db).await;
+        let _: (String,) = rows!(
+            &db,
+            fetch_one,
+            "UPDATE media SET type=$1,mime_type=NULL WHERE account_id=1 AND id='v' RETURNING id",
+            kind
+        )
+        .unwrap();
+        let root = dir.path().to_str().unwrap();
+        let cfg = Config::from_map([("BACKUP_PATH", root), (setting, value)]).unwrap();
+        // The second run finds the row as the first one left it.
+        for lookups in [1, 0] {
+            let source = Counted(Fake(live.clone(), Action::Unexpected), AtomicUsize::new(0));
+            let report = pass(&db, &cfg).drain(&source, 1).await.unwrap();
+            assert_eq!(source.1.into_inner(), lookups, "{case}");
+            assert_eq!(report.cleared, 0, "{case}");
+            let state: (Option<String>, i32) = rows!(
+                &db,
+                fetch_one,
+                "SELECT skip_reason,download_attempts FROM media WHERE account_id=1 AND id='v'"
+            )
+            .unwrap();
+            assert_eq!(state, (Some("filtered".into()), 0), "{case}");
+        }
+        let relaxed = config(&dir);
+        let source = Fake(live, Action::Save);
+        let report = pass(&db, &relaxed).drain(&source, 1).await.unwrap();
+        assert_eq!((report.cleared, report.downloaded), (1, 1), "{case}");
+    }
+}
+
+// Only Telegram's video attribute gives a size in pixels and a length. An audio
+// file has a length alone, and an image has a size alone.
+#[tokio::test]
+async fn a_stored_video_attribute_keeps_a_row_filtered_without_a_lookup() {
+    let (dir, db) = fixture().await;
+    let root = dir.path().to_str().unwrap();
+    let cfg = Config::from_map([("BACKUP_PATH", root), ("EXCLUDE_MEDIA_TYPES", "video")]).unwrap();
+    let (size, length) = (Some(4), Some(2));
+    for (kind, pixels, duration, queued) in [
+        ("document", size, length, 0),
+        ("webpage", size, length, 0),
+        ("animation", size, length, 0),
+        ("sticker", size, length, 0),
+        ("webpage", None, length, 1),
+        ("document", size, None, 1),
+        ("audio", size, length, 1),
+    ] {
+        let _: (String,) = rows!(
+            &db,
+            fetch_one,
+            "UPDATE media SET downloaded=0,file_path=NULL,file_name=NULL,skip_reason='filtered',
+             mime_type='application/octet-stream',type=$1,width=$2,height=$2,duration=$3
+             WHERE account_id=1 AND id='v' RETURNING id",
+            kind,
+            pixels,
+            duration
+        )
+        .unwrap();
+        let mut report = Report::default();
+        let work = pass(&db, &cfg).queue(&mut report).await.unwrap();
+        let case = format!("{kind} {pixels:?} {duration:?}");
+        assert_eq!((work.len(), report.cleared), (queued, queued), "{case}");
+    }
+}
+
+// A link preview that changed from a video to a photo could keep the video's
+// length. A photo has no MIME type, so the row does not count as a video.
+#[tokio::test]
+async fn a_preview_photo_with_the_length_of_an_old_video_is_not_filtered() {
+    let (dir, db) = fixture().await;
+    let root = dir.path().to_str().unwrap();
+    let cfg = Config::from_map([("BACKUP_PATH", root), ("EXCLUDE_MEDIA_TYPES", "video")]).unwrap();
+    for (reason, mime) in [
+        (None, None),
+        (None, Some("")),
+        (Some("filtered"), None),
+        (Some("filtered"), Some("")),
+    ] {
+        let _: (String,) = rows!(
+            &db,
+            fetch_one,
+            "UPDATE media SET downloaded=0,file_path=NULL,file_name='91.jpg',telegram_file_id='91',
+             type='webpage',width=4,height=2,duration=9,skip_reason=$1,mime_type=$2
+             WHERE account_id=1 AND id='v' RETURNING id",
+            reason,
+            mime
+        )
+        .unwrap();
+        let mut report = Report::default();
+        let work = pass(&db, &cfg).queue(&mut report).await.unwrap();
+        let state = (work.len(), report.filtered, report.cleared);
+        let cleared = usize::from(reason.is_some());
+        assert_eq!(state, (1, 0, cleared), "{reason:?} {mime:?}");
+    }
 }
 
 fn rich(text: &str, part: bool) -> e::RichMessage {
@@ -1520,7 +1730,8 @@ async fn pending_still_checks_a_hash_recorded_at_the_declared_size() {
 /// that file and keep the old version and its bytes.
 struct Replaced {
     transfer: Option<ta_backup::Result<Vec<u8>>>,
-    sent: bool,
+    message: Option<ta_backup::Message>,
+    metadata: Option<ta_backup::HistoryMetadata>,
 }
 
 fn sender() -> ta_backup::User {
@@ -1547,7 +1758,10 @@ impl ta_backup::Client for Replaced {
         Ok(())
     }
     async fn next_message(&mut self) -> ta_backup::Result<Option<ta_backup::Message>> {
-        Ok((!std::mem::replace(&mut self.sent, true)).then(|| attachment(60, None)))
+        Ok(self.message.take())
+    }
+    fn take_metadata(&mut self) -> Option<ta_backup::HistoryMetadata> {
+        self.metadata.take()
     }
     async fn download(
         &mut self,
@@ -1617,7 +1831,8 @@ async fn the_retry_pass_downloads_a_row_an_edit_replacement_left_pending() {
     let account = archive.account_id();
     let mut client = Replaced {
         transfer: Some(Ok(b"old".to_vec())),
-        sent: false,
+        message: Some(attachment(60, None)),
+        metadata: None,
     };
     archive
         .sweep(&mut client, start(), 1.try_into().unwrap())

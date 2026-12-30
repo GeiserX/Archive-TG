@@ -47,7 +47,7 @@ fn settings_lists_fixed_rows_then_templates() {
         .chain(names(ACCOUNT_SETTINGS))
         .collect();
     assert_eq!(all, expected);
-    assert_eq!(ACCOUNT_SETTINGS.len(), 21);
+    assert_eq!(ACCOUNT_SETTINGS.len(), 22);
     for s in settings() {
         assert_eq!(lookup(s.name), Some(s), "{}", s.name);
     }

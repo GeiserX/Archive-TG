@@ -3,6 +3,7 @@
 use super::*;
 
 const NONE: [(&str, &str); 0] = [];
+const NOBODY: ta_config::Ids = ta_config::Ids::new();
 
 /// The result of one sweep of the synthetic forum, and its lines.
 async fn sweep(
@@ -120,6 +121,61 @@ async fn only_log_chat_titles_puts_a_title_in_the_log() {
     );
 }
 
+/// PERSONAL_PRIORITY_CHAT_IDS orders the queue by chat type, so no priority chat
+/// is said to go first in the whole run.
+#[tokio::test]
+async fn personal_priority_says_that_priority_counts_within_a_chat_type() {
+    let chat = "-1000000000007";
+    for (config, archived, line) in [
+        (
+            &[
+                ("PRIORITY_CHAT_IDS", chat),
+                ("PERSONAL_PRIORITY_CHAT_IDS", "5"),
+            ][..],
+            false,
+            "0 personal priority and 1 priority chat(s) will be processed first within their chat type",
+        ),
+        // A chat in both settings is a personal priority chat.
+        (
+            &[
+                ("PRIORITY_CHAT_IDS", chat),
+                ("PERSONAL_PRIORITY_CHAT_IDS", chat),
+            ],
+            true,
+            "1 personal priority and 0 priority chat(s) will be processed first within their chat type",
+        ),
+    ] {
+        let mut dialog = forum_dialog();
+        dialog.archived = archived;
+        let (result, said) = sweep(Fake::default(), config, dialog).await;
+        result.unwrap();
+        let said: Vec<_> = said.iter().filter(|l| l.contains("priority")).collect();
+        let line = format!("INFO - telegram_archive.telegram_backup - \u{1f4cc} {line}");
+        assert_eq!(said, [&line]);
+    }
+    // Both lists count together, and a chat in both counts once.
+    let user = |id| User {
+        id,
+        first_name: String::new(),
+    };
+    let (personal, priority) = ([5, 8].into(), [5, 6, 9].into());
+    let mut progress = progress::Progress::default();
+    let log = ta_say::capture();
+    progress.list(false, &[5, 6, 7].map(user), &personal, &priority);
+    progress.list(true, &[6, 8, 9].map(user), &personal, &priority);
+    assert_eq!(
+        log.take(),
+        [
+            "INFO - telegram_archive.telegram_backup - Backing up 3 dialogs after filtering",
+            "INFO - telegram_archive.telegram_backup - \u{1f4cc} 2 personal priority and 2 priority chat(s) will be processed first within their chat type",
+        ]
+    );
+    // No listed chat has priority, so there is nothing to say.
+    let none = [("PERSONAL_PRIORITY_CHAT_IDS", "5")];
+    let (_, said) = sweep(Fake::default(), &none, forum_dialog()).await;
+    assert!(!said.iter().any(|l| l.contains("priority")), "{said:?}");
+}
+
 /// The other person of a private chat is not named, with the setting too.
 #[test]
 fn a_private_chat_has_no_name_in_the_log() {
@@ -134,12 +190,69 @@ fn a_private_chat_has_no_name_in_the_log() {
     );
 }
 
+/// PERSONAL_PRIORITY_CHAT_IDS puts both lists in one queue. Each list keeps its
+/// own count, in the order in which its chats start.
+#[test]
+fn a_mixed_queue_counts_regular_and_archived_chats_apart() {
+    let user = |id| User {
+        id,
+        first_name: String::new(),
+    };
+    let said = |regular: &[i64], hidden: &[i64], queue: &[i64]| {
+        let list = |ids: &[i64]| ids.iter().copied().map(user).collect::<Vec<_>>();
+        let mut progress = progress::Progress::default();
+        progress.list(false, &list(regular), &NOBODY, &NOBODY);
+        progress.list(true, &list(hidden), &NOBODY, &NOBODY);
+        let log = ta_say::capture();
+        for chat in queue {
+            let mut dialog = forum_dialog();
+            dialog.archived = hidden.contains(chat);
+            progress.start(*chat, &dialog, false, false);
+        }
+        log.take()
+            .iter()
+            .map(|l| l.rsplit_once("telegram_backup - ").unwrap().1.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        said(&[CHAT], &[8], &[8, CHAT]),
+        [
+            "Backing up 1 additional archived dialogs...",
+            "  [Archived 1/1]",
+            "[1/1] Backing up",
+        ]
+    );
+    // The archived chats start in another order than their list has.
+    assert_eq!(
+        said(&[CHAT, 5], &[8, 9, 10], &[10, 5, 8, CHAT, 9]),
+        [
+            "Backing up 3 additional archived dialogs...",
+            "  [Archived 1/3]",
+            "[1/2] Backing up",
+            "  [Archived 2/3]",
+            "[2/2] Backing up",
+            "  [Archived 3/3]",
+        ]
+    );
+    // The default order: every archived chat comes last.
+    assert_eq!(
+        said(&[CHAT, 5], &[8, 9], &[CHAT, 5, 8, 9]),
+        [
+            "[1/2] Backing up",
+            "[2/2] Backing up",
+            "Backing up 2 additional archived dialogs...",
+            "  [Archived 1/2]",
+            "  [Archived 2/2]",
+        ]
+    );
+}
+
 #[test]
 fn a_run_without_chats_says_so() {
     let mut progress = progress::Progress::default();
     let log = ta_say::capture();
-    progress.list(false, &[], &ta_config::Ids::new());
-    progress.list(true, &[], &ta_config::Ids::new());
+    progress.list(false, &[], &NOBODY, &NOBODY);
+    progress.list(true, &[], &NOBODY, &NOBODY);
     assert_eq!(
         log.take(),
         [
@@ -184,6 +297,20 @@ fn a_chat_in_both_dialog_lists_is_named_as_not_archived() {
             "WARNING - telegram_archive.telegram_backup -   Chat appears in both regular and archived dialog lists - treating as NOT archived",
             "INFO - telegram_archive.telegram_backup - [1/0] Backing up",
         ]
+    );
+    // It counts as a regular chat, also when the archived list names it.
+    let users = [CHAT, 8].map(|id| User {
+        id,
+        first_name: String::new(),
+    });
+    let mut progress = progress::Progress::default();
+    progress.list(false, &users[..1], &NOBODY, &NOBODY);
+    progress.list(true, &users, &NOBODY, &NOBODY);
+    let log = ta_say::capture();
+    progress.start(CHAT, &forum_dialog(), false, true);
+    assert_eq!(
+        log.take()[1..],
+        ["INFO - telegram_archive.telegram_backup - [1/1] Backing up"]
     );
 }
 

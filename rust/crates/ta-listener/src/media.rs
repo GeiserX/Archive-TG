@@ -24,6 +24,7 @@ pub(super) struct Attachment {
     thumb: Option<Download>,
     document: Option<Document>,
     youtube: bool,
+    video_attribute: bool,
 }
 
 pub(super) struct File {
@@ -86,6 +87,7 @@ impl Attachment {
         let max = i64::MAX as u64;
         let mut original = None;
         let mut thumb = None;
+        let mut video_attribute = false;
         let (id, download, payload) = if let Some(e::Photo::Photo(p)) = photo {
             let sizes = p
                 .sizes
@@ -106,7 +108,10 @@ impl Attachment {
                 use e::DocumentAttribute::*;
                 Some(match a {
                     Filename(f)=>{original.get_or_insert(&f.file_name);return None}
-                    Video(v)=>json!({"_":"DocumentAttributeVideo","round_message":v.round_message,"w":v.w,"h":v.h,"duration":v.duration}),
+                    Video(v)=>{
+                        video_attribute = true;
+                        json!({"_":"DocumentAttributeVideo","round_message":v.round_message,"w":v.w,"h":v.h,"duration":v.duration})
+                    }
                     Audio(a)=>json!({"_":"DocumentAttributeAudio","voice":a.voice,"duration":a.duration}),
                     ImageSize(i)=>json!({"w":i.w,"h":i.h}),
                     Sticker(_)=>json!({"_":"DocumentAttributeSticker"}),
@@ -152,19 +157,23 @@ impl Attachment {
             thumb: thumb.filter(|_| matches!(kind, "video" | "animation" | "video_note")),
             document,
             youtube: doc.is_some() && url.is_some_and(|u| ta_messages::is_youtube_url(u)),
+            video_attribute,
         })
     }
 
     // 9.x reports the kind even if live downloads are off, but respects
     // type, MIME and preview filters when choosing the indicator.
     pub fn allowed(&self, cfg: &ta_config::MediaConfig) -> bool {
-        // As the file came, not as the archive stores it.
+        // The document filter reads the file as it came.
         let (mime, name) = self.document.as_ref().map_or((None, &self.name), |d| {
             (Some(d.mime_type.as_str()), &d.name)
         });
+        // The exclusions read the name it is stored under, as in a backup.
+        let stored = ta_messages::media_display_filename(&self.name);
         cfg.should_download_media_type(Some(self.kind))
             && (!self.youtube || cfg.download_youtube_videos)
             && (self.kind != "document" || cfg.document_mime_allowed(mime, Some(name)))
+            && !cfg.media_excluded(Some(self.kind), mime, Some(stored), self.video_attribute)
     }
 
     /// Whether the settings let the listener download this file.

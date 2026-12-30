@@ -281,6 +281,24 @@ pub(super) static SETTINGS: &[Setting] = &[
     )
     .backup(),
     row(
+        "EXCLUDE_MEDIA_EXTENSIONS",
+        Some(""),
+        "Filename extensions, such as mp4,mov, whose media files are not downloaded. Messages and media metadata stay archived.",
+    )
+    .backup(),
+    row(
+        "EXCLUDE_MEDIA_MIME_TYPES",
+        Some(""),
+        "MIME types, such as video/*, whose media files are not downloaded. Messages and media metadata stay archived.",
+    )
+    .backup(),
+    row(
+        "EXCLUDE_MEDIA_TYPES",
+        Some(""),
+        "Media types, such as video,video_note, that are not downloaded. Messages and media metadata stay archived.",
+    )
+    .backup(),
+    row(
         "FILL_GAPS",
         Some("false"),
         "Fill message id gaps after the startup backup and after each scheduled backup.",
@@ -615,6 +633,13 @@ pub(super) static SETTINGS: &[Setting] = &[
         Some("512"),
         "Chunk size: 4, 8, 16, 32, 64, 128, 256 or 512.",
     )
+    .backup(),
+    row(
+        "PERSONAL_PRIORITY_CHAT_IDS",
+        Some(""),
+        "When set, order chats by type (private, Saved Messages, bots, groups, channels). These chats go first within their type, then PRIORITY_CHAT_IDS, then recent activity.",
+    )
+    .ids()
     .backup(),
     row(
         "POSTGRES_DB",
@@ -1170,6 +1195,13 @@ pub(super) static ACCOUNT_SETTINGS: &[Setting] = &[
         None,
         "Name on the account tags in the viewer. Unset means default for account 1 and accountN otherwise.",
     )
+    .backup(),
+    row(
+        "TG_ACCOUNT_<N>_PERSONAL_PRIORITY_CHAT_IDS",
+        None,
+        "PERSONAL_PRIORITY_CHAT_IDS for account N.",
+    )
+    .ids()
     .backup(),
     row(
         "TG_ACCOUNT_<N>_PHONE_NUMBER",

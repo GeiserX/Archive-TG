@@ -181,6 +181,7 @@ fn observe(media: &e::MessageMedia, config: &MediaConfig) -> Option<Observation>
     };
     let mut meta = MediaMetadata::default();
     let mut thumb = None;
+    let mut video_attribute = false;
     let (id, name, download) = if let Some(e::Photo::Photo(p)) = photo {
         meta.kind = if web { "webpage" } else { "photo" };
         // 9.x reads a MIME type only from a document, so a photo has none.
@@ -213,6 +214,7 @@ fn observe(media: &e::MessageMedia, config: &MediaConfig) -> Option<Observation>
                 A::Filename(n) if name.is_empty() => name = n.file_name.clone(),
                 A::Audio(a) => meta.duration = Some(a.duration),
                 A::Video(v) => {
+                    video_attribute = true;
                     meta.width = Some(v.w);
                     meta.height = Some(v.h);
                     // Unknown, as in 9.x, rather than a false length.
@@ -236,7 +238,9 @@ fn observe(media: &e::MessageMedia, config: &MediaConfig) -> Option<Observation>
         // in 9.x, its row tells the viewer that there was one.
         meta.kind = "photo";
         meta.file_id = photo.map(e::Photo::id);
-        if !config.should_download_media_type(Some(meta.kind)) {
+        if !config.should_download_media_type(Some(meta.kind))
+            || config.media_excluded(Some(meta.kind), None, None, false)
+        {
             meta.skip_reason = Some("filtered");
         }
         return Some((meta, None));
@@ -266,6 +270,14 @@ fn observe(media: &e::MessageMedia, config: &MediaConfig) -> Option<Observation>
     });
     if !config.should_download_media_type(Some(kind))
         || (kind == "document" && !config.document_mime_allowed(meta.mime.as_deref(), Some(&name)))
+        || config.media_excluded(
+            Some(kind),
+            meta.mime.as_deref(),
+            meta.name
+                .as_deref()
+                .map(ta_messages::media_display_filename),
+            video_attribute,
+        )
     {
         meta.skip_reason = Some("filtered");
     } else if size > max {

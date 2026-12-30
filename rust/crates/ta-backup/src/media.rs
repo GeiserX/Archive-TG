@@ -18,6 +18,8 @@ pub(super) enum Download {
     Deferred,
     Pending(Option<Missing>),
     Stored(FileRecord),
+    // The file that the row already has, found in place and not read again.
+    Reused(FileRecord),
     // The file of a row from before file IDs were recorded, kept as the
     // row names it, with the stored path this sweep inspected.
     Kept(FileRecord, String),
@@ -943,8 +945,10 @@ impl Archive {
         tries: usize,
     ) -> Result<Download> {
         let download = self.receive(client, chat, item, tries).await?;
-        if let (Download::Stored(file) | Download::Kept(file, _), Some(doc)) =
-            (&download, &item.message.document)
+        if let (
+            Download::Stored(file) | Download::Reused(file) | Download::Kept(file, _),
+            Some(doc),
+        ) = (&download, &item.message.document)
         {
             // Compare in one form, whatever form the root is stored in: the
             // resolved root. The chat folder and the file name stay as
@@ -1072,6 +1076,7 @@ impl Archive {
             Ok(Some(file)) => {
                 return Ok(match kept {
                     Some(stored) => Download::Kept(file, stored),
+                    None if dest.adopted => Download::Reused(file),
                     None => Download::Stored(file),
                 });
             }

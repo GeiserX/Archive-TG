@@ -74,6 +74,192 @@ async fn postgres_takes_each_value_as_9x_does() {
     each_value(cluster.database("pending").await).await;
 }
 
+/// PostgreSQL keeps 100 characters of a MIME type. A row that a longer
+/// exclusion declined stays filtered, without a lookup in each run. SQLite
+/// keeps the whole type, so one of 100 characters is not that exclusion.
+async fn a_cut_mime_type_keeps_its_exclusion(db: Database) {
+    run(
+        &db,
+        "UPDATE accounts SET telegram_user_id=22 WHERE id=1;
+        INSERT INTO chats(id,ref,type,last_synced_message_id) VALUES(7,'a','private',0);
+        INSERT INTO messages(chat_id,id,date,is_outgoing,is_pinned)
+          VALUES(7,1,CURRENT_TIMESTAMP,0,0);
+        INSERT INTO media(chat_id,message_id,id,type,downloaded,telegram_file_id)
+          VALUES(7,1,'v','document',0,'41')",
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let long = format!("application/x-{}", "a".repeat(100));
+    let excluded =
+        |mime: &str| Config::from_map([("BACKUP_PATH", root), ("EXCLUDE_MEDIA_MIME_TYPES", mime)]);
+    let cfg = excluded(&long).unwrap();
+    let typed = |mime: &str| {
+        let mut m = document(41, 3);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(d)) = &mut media.document
+        {
+            d.mime_type = mime.into();
+        }
+        m
+    };
+    let set = async |reason: Option<&str>, mime: &str| {
+        let _: (String,) = rows!(
+            &db,
+            fetch_one,
+            "UPDATE media SET downloaded=0,file_path=NULL,file_name=NULL,type='document',
+             download_attempts=0,skip_reason=$1,mime_type=$2 WHERE account_id=1 AND id='v' RETURNING id",
+            reason,
+            mime
+        )
+        .unwrap();
+    };
+    let state = async || -> (Option<String>, i32) {
+        let row = "SELECT skip_reason,downloaded FROM media WHERE account_id=1 AND id='v'";
+        rows!(&db, fetch_one, row).unwrap()
+    };
+    let filtered = (Some("filtered".to_owned()), 0);
+    let pg = db.is_postgres();
+    set(Some("filtered"), &long[..100]).await;
+    for _ in 0..if pg { 2 } else { 0 } {
+        let source = Counted(Fake(typed(&long), Action::Unexpected), AtomicUsize::new(0));
+        let report = pass(&db, &cfg).drain(&source, 1).await.unwrap();
+        assert_eq!((source.1.into_inner(), report.cleared), (0, 0));
+        assert_eq!(state().await, filtered);
+    }
+    // Only the exclusion that holds the whole stored text counts, and a MIME
+    // type with fewer characters was not cut.
+    let other = excluded(&format!("application/x-b{}", "a".repeat(100))).unwrap();
+    let open = config(&dir);
+    let mut cleared = vec![
+        (&open, &long[..100]),
+        (&other, &long[..100]),
+        (&cfg, &long[..99]),
+    ];
+    if !pg {
+        cleared.push((&cfg, &long[..100]));
+    }
+    for (cfg, mime) in cleared {
+        set(Some("filtered"), mime).await;
+        let mut report = Report::default();
+        let work = pass(&db, cfg).queue(&mut report).await.unwrap();
+        assert_eq!((work.len(), report.cleared), (1, 1), "{mime}");
+    }
+    // A row that nothing declined yet is judged by the live MIME type, once.
+    set(None, &long[..100]).await;
+    for lookups in [1, 0] {
+        let source = Counted(Fake(typed(&long), Action::Unexpected), AtomicUsize::new(0));
+        pass(&db, &cfg).drain(&source, 1).await.unwrap();
+        assert_eq!(
+            (source.1.into_inner(), state().await),
+            (lookups, filtered.clone())
+        );
+    }
+    set(None, &long[..100]).await;
+    let live = typed(&format!("{}b", &long[..100]));
+    let report = pass(&db, &cfg)
+        .drain(&Fake(live, Action::Save), 1)
+        .await
+        .unwrap();
+    assert_eq!((report.downloaded, state().await), (1, (None, 1)));
+}
+
+#[tokio::test]
+async fn a_whole_mime_type_of_100_characters_is_not_a_longer_one_on_sqlite() {
+    a_cut_mime_type_keeps_its_exclusion(sqlite().await).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_cut_mime_type_keeps_its_exclusion_on_postgres() {
+    let cluster = Cluster::new();
+    a_cut_mime_type_keeps_its_exclusion(cluster.database("cut").await).await;
+}
+
+/// The video of a link preview is stored under the ID of its cover photo. When
+/// the preview loses the video, the same ID names the photo alone, which an
+/// exclusion of videos does not hold back.
+async fn a_preview_that_loses_its_video_is_a_photo(db: Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let cfg = Config::from_map([("BACKUP_PATH", root), ("EXCLUDE_MEDIA_TYPES", "video")]).unwrap();
+    let archive = ta_backup::Archive::open(db.clone(), cfg.media_path.clone(), 33, 1, "Synthetic")
+        .await
+        .unwrap();
+    let account = archive.account_id();
+    type Row = (String, Option<String>, Option<i32>, Option<i32>, i32);
+    for (mime, width, duration, reason) in [
+        (Some("video/mp4"), 640, Some(9), Some("filtered")),
+        (None, 4, None, None),
+    ] {
+        run(&db, "DELETE FROM sync_status").await;
+        let mut message = attachment(90, None);
+        // A file that an exclusion declines is not offered for download.
+        message.document = message.document.filter(|_| reason.is_none());
+        if let Some(photo) = &mut message.document {
+            photo.mime_type.clear();
+        }
+        let mut client = Replaced {
+            transfer: None,
+            message: Some(message),
+            metadata: Some(ta_backup::HistoryMetadata {
+                raw: json!({"entities": []}),
+                media: Some(ta_backup::MediaMetadata {
+                    kind: "webpage",
+                    file_id: Some(90),
+                    size: Some(3),
+                    mime: mime.map(Into::into),
+                    width: Some(width),
+                    height: Some(width),
+                    duration,
+                    skip_reason: reason,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        };
+        archive
+            .sweep(&mut client, start(), 1.try_into().unwrap())
+            .await
+            .unwrap();
+        let row: Row = rows!(
+            &db,
+            fetch_one,
+            "SELECT telegram_file_id,mime_type,width,duration,downloaded FROM media
+             WHERE account_id=$1",
+            account
+        )
+        .unwrap();
+        let mut report = Report::default();
+        let pass = Pass {
+            account,
+            ..pass(&db, &cfg)
+        };
+        let queued = pass.queue(&mut report).await.unwrap().len();
+        let mime = mime.map(str::to_owned);
+        assert_eq!(
+            (row, queued, report.filtered),
+            (
+                ("90".into(), mime, Some(width), duration, 0),
+                usize::from(reason.is_none()),
+                0
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_preview_that_loses_its_video_is_a_photo_on_sqlite() {
+    a_preview_that_loses_its_video_is_a_photo(sqlite().await).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_preview_that_loses_its_video_is_a_photo_on_postgres() {
+    let cluster = Cluster::new();
+    a_preview_that_loses_its_video_is_a_photo(cluster.database("cover").await).await;
+}
+
 /// Message 1 of chat 7 has a new file since its row was stored.
 struct Chats;
 impl Source for Chats {

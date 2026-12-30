@@ -21,6 +21,7 @@ These settings decide which chats the backup captures.
 [GROUPS_INCLUDE_FOLDER_IDS]: ../reference/environment-variables.md#groups_include_folder_ids
 [CHANNELS_INCLUDE_FOLDER_IDS]: ../reference/environment-variables.md#channels_include_folder_ids
 [PRIORITY_CHAT_IDS]: ../reference/environment-variables.md#priority_chat_ids
+[PERSONAL_PRIORITY_CHAT_IDS]: ../reference/environment-variables.md#personal_priority_chat_ids
 [SKIP_TOPIC_IDS]: ../reference/environment-variables.md#skip_topic_ids
 [SKIP_MEDIA_CHAT_IDS]: ../reference/environment-variables.md#skip_media_chat_ids
 [EXCLUDE_DELETE_EXISTING]: ../reference/environment-variables.md#exclude_delete_existing
@@ -66,6 +67,7 @@ For exact [CHAT_IDS] entries, the backup ignores the following settings.
 These settings still apply:
 
 - [PRIORITY_CHAT_IDS]
+- [PERSONAL_PRIORITY_CHAT_IDS]
 - [SKIP_MEDIA_CHAT_IDS]
 - supergroups adopted through [FOLLOW_CHAT_MIGRATIONS], minus any chat in [GLOBAL_EXCLUDE_CHAT_IDS], [GROUPS_EXCLUDE_CHAT_IDS] or [CHANNELS_EXCLUDE_CHAT_IDS]
 
@@ -77,7 +79,7 @@ Telegram sometimes cannot resolve an id the session has not seen yet. This is us
 
 The backup remembers ids that still fail after a full scan, so it does not repeat the scan on every run. Raising the limit clears that memory and allows a new scan. The warning about missing ids advises a higher limit only when the scan stopped at the limit. An interrupted scan does not put new ids on that list.
 
-The backup looks for each [CHAT_IDS] entry. When only one other form of the number matches, it can use it unless a different form of the number appears in [CHAT_IDS], in an include or exclude list, or among followed migrations. An exact [CHAT_IDS] match still wins over an exclusion. [PRIORITY_CHAT_IDS] and [SKIP_MEDIA_CHAT_IDS] do not prevent a correction. The log gives a count for corrections during discovery. On every run, it reports missing entries that share a number with another configured chat separately from other misses, using counts only.
+The backup looks for each [CHAT_IDS] entry. When only one other form of the number matches, it can use it unless a different form of the number appears in [CHAT_IDS], in an include or exclude list, or among followed migrations. An exact [CHAT_IDS] match still wins over an exclusion. [PRIORITY_CHAT_IDS], [PERSONAL_PRIORITY_CHAT_IDS] and [SKIP_MEDIA_CHAT_IDS] do not prevent a correction. The log gives a count for corrections during discovery. On every run, it reports missing entries that share a number with another configured chat separately from other misses, using counts only.
 
 ### Type-based mode
 
@@ -184,6 +186,7 @@ The backup first looks for a unique archived match for each missing id. For exam
 | `CHAT_IDS` or any include list | No different form of the number appears in `CHAT_IDS` or any include or exclude list. | Each run warns how many requested chats it could not find. They are not backed up. Enter their full ids. |
 | Any exclude list | No different form appears in `CHAT_IDS`, any include list or this same exclude list. Other exclude lists, media skips and priority settings do not block it. The id as written stays excluded too. | A warning counts conflicts that can leave chats eligible for backup. |
 | `SKIP_MEDIA_CHAT_IDS` or `PRIORITY_CHAT_IDS` | No different form appears in any of the account’s chat id lists. | A warning counts conflicting entries. The matching chat may still download media or miss priority. |
+| `PERSONAL_PRIORITY_CHAT_IDS` | No different form appears in any of the account’s chat id lists. | A warning counts conflicting entries. The matching chat may miss personal priority. |
 | Deleting stored data | Never. Only the exact id in the applicable exclude or media skip list can authorize deletion. | A warning counts the chats whose data was kept when deletion was enabled. |
 
 Repeating the same id in several lists still allows correction. The log gives counts without listing ids. When a global include list overrides per-type includes, the log counts the ignored ids. After looking up the active include lists, every backup, including scheduled runs, warns how many entries still match no chat. Those chats are not backed up. Enter the full id shown in the archive (`-100...` for a channel or supergroup, `-...` for a basic group).
@@ -229,6 +232,8 @@ The viewer shows the stored folders as tabs above the chat list.
 ## Priority, topics and media
 
 [PRIORITY_CHAT_IDS] lists chats the backup processes first. Every other chat follows, most recently active first.
+
+[PERSONAL_PRIORITY_CHAT_IDS] changes the queue to order regular and archived dialogs together by type: private conversations, Saved Messages, bots, groups and channels. Within each type, chats in [PERSONAL_PRIORITY_CHAT_IDS] go first, then chats in [PRIORITY_CHAT_IDS], then the most recently active chats. A chat can be in either priority list or both. When [PERSONAL_PRIORITY_CHAT_IDS] is empty, the unset default keeps the existing order.
 
 [SKIP_TOPIC_IDS] skips single topics of a forum group. Each entry is `chat_id:topic_id`, and entries are separated by commas:
 
