@@ -538,6 +538,30 @@ async fn hold(db: &Database, sql: &'static str) -> Held {
     }
 }
 
+/// Apply an update while another writer adds a row. That one commits when the
+/// message has read the names and asks for the write lock.
+async fn apply_during(
+    db: &Database,
+    row: &'static str,
+    l: &mut Listener<'_>,
+    new: &UpdateAndPeers,
+) {
+    let held = hold(db, row).await;
+    let probe = l.probe();
+    let commit = async {
+        let limit = std::time::Duration::from_secs(30);
+        tokio::time::timeout(limit, probe.saving.notified())
+            .await
+            .expect("the message never asked for the write lock");
+        match held {
+            Held::Lite(tx) => tx.commit().await.unwrap(),
+            Held::Pg(tx) => tx.commit().await.unwrap(),
+        }
+    };
+    let mut client = Offline;
+    tokio::join!(l.apply(&mut client, new), commit).0.unwrap();
+}
+
 /// Another writer adds the row of a chat whose name only the listener knows.
 /// The stored name then decides, as after a restart: about the chat and about
 /// its media, in both directions, also when the row comes during the message.
@@ -589,25 +613,7 @@ pub(super) async fn a_row_of_another_writer_decides_by_its_name(db: Database) {
         for (id, step) in [(1, "first"), (2, "same listener"), (3, "reopen")] {
             let update = file_in(-11, id);
             match step {
-                "first" if during => {
-                    let held = hold(&db, row).await;
-                    let probe = l.probe();
-                    let commit = async {
-                        // The message has read the names and asks for the lock.
-                        let limit = std::time::Duration::from_secs(30);
-                        tokio::time::timeout(limit, probe.saving.notified())
-                            .await
-                            .expect("the message never asked for the write lock");
-                        match held {
-                            Held::Lite(tx) => tx.commit().await.unwrap(),
-                            Held::Pg(tx) => tx.commit().await.unwrap(),
-                        }
-                    };
-                    let mut client = Offline;
-                    tokio::join!(l.apply(&mut client, &update), commit)
-                        .0
-                        .unwrap();
-                }
+                "first" if during => apply_during(&db, row, &mut l, &update).await,
                 _ => {
                     match step {
                         "first" => run(&db, row).await,
@@ -649,6 +655,113 @@ async fn a_row_of_another_writer_decides_by_its_name_sqlite() {
     let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
     db.migrate().await.unwrap();
     a_row_of_another_writer_decides_by_its_name(db).await;
+}
+
+/// A partial user fills the row that another writer adds during the message.
+/// The name that results decides about that message, as after a restart.
+pub(super) async fn a_partial_user_fills_the_row_of_another_writer(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    const ANN: &str = "INSERT INTO chats(account_id,id,type,ref,first_name,last_synced_message_id)
+        VALUES(1,7,'private','a','Ann',0)";
+    const BARE: &str = "INSERT INTO chats(account_id,id,type,ref,last_synced_message_id)
+        VALUES(1,7,'private','a',0)";
+    const EXCLUDE: (&str, &str) = ("EXCLUDE_CHAT_TITLE_PATTERNS", "ann lee");
+    const SKIP: (&str, &str) = ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "ann lee");
+    const INCLUDE: (&str, &str) = ("INCLUDE_CHAT_TITLE_PATTERNS", "ann*");
+    const LISTED: (&str, &str) = ("CHAT_IDS", "7");
+    let mut wrong = Vec::new();
+    // The settings, whether an edit told "Ann" before, the row, the messages
+    // and downloads of each step, how often the first one is judged again, and
+    // the stored name.
+    for (env, told, row, expected, retries, name) in [
+        (&[EXCLUDE][..], false, ANN, (0, 0), 1, "Ann Lee"),
+        (&[SKIP], false, ANN, (1, 0), 1, "Ann Lee"),
+        // An exact entry still wins over the pattern.
+        (&[EXCLUDE, LISTED], false, ANN, (1, 1), 1, "Ann Lee"),
+        // The name that results decides nothing else.
+        (&[EXCLUDE, SKIP], false, BARE, (1, 1), 0, " Lee"),
+        // The row takes the waiting name first, and then the partial one.
+        (&[INCLUDE, SKIP], true, BARE, (1, 0), 1, "Ann Lee"),
+        (&[INCLUDE, SKIP], true, ANN, (1, 0), 1, "Ann Lee"),
+    ] {
+        for table in [
+            "DELETE FROM media",
+            "DELETE FROM messages",
+            "DELETE FROM chats",
+        ] {
+            run(&db, table).await;
+        }
+        let case = format!("{env:?} told={told} {row}");
+        let mut env = env.to_vec();
+        env.push(("BACKUP_PATH", temp.path().to_str().unwrap()));
+        env.push(("LISTEN_EDITS", "false"));
+        let cfg = config(&env);
+        let open = || async {
+            Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+                .await
+                .unwrap()
+        };
+        let mut l = open().await;
+        if told {
+            let users = vec![person(7, "Ann", "")];
+            let told = known(vec![edit(msg(7, 9, "text"), 60)], users, vec![]);
+            l.apply(&mut Offline, &told).await.unwrap();
+            let rows = count(&db, "SELECT count(*) FROM chats").await;
+            assert_eq!(rows, 0, "an edit that is left out adds no chat");
+        }
+        let mut last = (0, 0);
+        for (id, step) in [(1, "first"), (2, "same listener"), (3, "reopen")] {
+            let mut update = file_in(7, id);
+            if step == "first" {
+                let mut lee = names::user(7, "");
+                (lee.min, lee.first_name, lee.last_name) = (true, None, Some("Lee".into()));
+                update.1 = vec![lee.into()];
+                let limit = std::time::Duration::from_secs(60);
+                tokio::time::timeout(limit, apply_during(&db, row, &mut l, &update))
+                    .await
+                    .expect("the message is judged again without an end");
+            } else {
+                if step == "reopen" {
+                    l = open().await;
+                }
+                l.apply(&mut Offline, &update).await.unwrap();
+            }
+            let again = l.probe().renamed.load(std::sync::atomic::Ordering::Relaxed);
+            if again != if step == "reopen" { 0 } else { retries } {
+                wrong.push(format!("{case}, {step}: judged again {again} times"));
+            }
+            let now = (
+                count(&db, "SELECT count(*) FROM messages").await,
+                count(&db, DOWNLOADED).await,
+            );
+            let found = (now.0 - last.0, now.1 - last.1);
+            last = now;
+            if found != expected {
+                wrong.push(format!("{case}, {step}: {found:?}, not {expected:?}"));
+            }
+            const NAME: &str =
+                "SELECT COALESCE(first_name,'') || ' ' || COALESCE(last_name,'') FROM chats";
+            let stored: String = match &db {
+                Database::Sqlite(p) => sqlx::query_scalar(NAME).fetch_one(p).await,
+                Database::Postgres(p) => sqlx::query_scalar(NAME).fetch_one(p).await,
+            }
+            .unwrap();
+            if stored != name {
+                wrong.push(format!("{case}, {step}: stored {stored:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_partial_user_fills_the_row_of_another_writer_sqlite() {
+    // A file, so that two connections can write.
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:///{}", dir.path().join("archive.db").display());
+    let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
+    db.migrate().await.unwrap();
+    a_partial_user_fills_the_row_of_another_writer(db).await;
 }
 
 /// With only an include pattern, no name changes a decision that is stored. A

@@ -23,8 +23,8 @@ use ta_db::{Database, SenderProfile, Stamp, clean, fill};
 
 pub(super) enum Outcome {
     Missing,
-    /// Another writer added the chat, with a name that the filters have not
-    /// seen yet. Nothing is stored.
+    /// Another writer added the chat. The filters have not seen the name that
+    /// the chat has now, or gets from this message. Nothing is stored.
     Renamed,
     Inserted,
     Applied {
@@ -1042,7 +1042,9 @@ impl Listener<'_> {
         let silent = service && incoming["action_type"] != "chat_edit_title";
         let mut unstored = self.unstored.get(&c);
         let mut keeps_chat = false;
-        if silent || unstored.is_some() {
+        let filters = &self.config.filters;
+        let fills = filters.has_title_patterns() && identity["min"] == true && has_name(&identity);
+        if silent || unstored.is_some() || fills {
             let known: Option<Known> = rows!(
                 &mut tx,
                 fetch_optional,
@@ -1051,6 +1053,20 @@ impl Listener<'_> {
                 c
             );
             keeps_chat = silent && known.is_some();
+            // A partial user fills a row that came after the filters decided.
+            // They decide again if the name that results changes the decision.
+            // The next try has seen that name, so it changes nothing then.
+            if fills && let Some(known) = &known {
+                let title = match_name(&self.filled(c, known.clone(), &identity));
+                let title = title.as_deref();
+                if title.is_some()
+                    && (filters.exclude_title_patterns.matches(title)
+                        != self.title_excluded.contains(&c)
+                        || filters.title_changes_media_skip(c, title))
+                {
+                    return Ok((Outcome::Renamed, None, None));
+                }
+            }
             // Another writer added the row, with the name it saw. Only a row
             // without one gets the name that an earlier update told.
             if let Some(known) = known
