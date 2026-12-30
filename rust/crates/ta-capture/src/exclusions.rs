@@ -42,7 +42,7 @@ impl Catalog {
     /// name that another writer stored since discovery began stays.
     pub(crate) async fn store_names(&mut self, store: &Store) {
         let mut failed = 0;
-        for (id, stored) in &mut self.names {
+        for (id, stored) in self.names.iter_mut().flatten() {
             if let Some(d) = self.peers.get(id)
                 && !d.partial
                 && let title @ Some(_) = d.match_title()
@@ -720,7 +720,7 @@ mod tests {
                 let scope = cfg.for_account(account as usize).unwrap();
                 let names = ta_db::chat_names(&db, account).await.unwrap();
                 let mut catalog = Catalog {
-                    names: names.into_iter().collect(),
+                    names: Some(names.into_iter().collect()),
                     ..Default::default()
                 };
                 catalog.observe_exclusion(&scope, id, &peer);

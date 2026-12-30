@@ -167,6 +167,9 @@ pub(crate) struct Fake {
     refused: Option<Failure>,
     /// This SQL runs once, when that sweep reads its first page.
     meanwhile: Mutex<Option<(Database, &'static str)>>,
+    /// This SQL runs once, when the first description is read. The chat has its
+    /// row then, and `describe` comes next.
+    described: Mutex<Option<(Database, &'static str)>>,
     /// The people that page carries.
     users: Vec<e::User>,
     /// This SQL runs when the supergroup is read. An empty one closes the archive.
@@ -412,6 +415,10 @@ impl Source for Fake {
     }
     async fn description(&self, _: PeerRef) -> Rpc<(Option<String>, Option<i32>)> {
         self.refusal("description")?;
+        let live = self.described.lock().unwrap().take();
+        if let Some((db, sql)) = live {
+            people::run(&db, sql.into()).await;
+        }
         self.step("description")?;
         Ok((Some("Example forum".into()), Some(13)))
     }
@@ -2838,7 +2845,10 @@ async fn deleted_account_time_keeps_six_fractional_digits() {
     .await
     .unwrap();
     let _clock = ta_clock::fix(at.and_utc());
-    store.describe(42, &dialog, None, None).await.unwrap();
+    store
+        .describe(42, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     let text: String = sqlx::query_scalar("SELECT account_deleted_at FROM chats WHERE id=42")
         .fetch_one(pool)
         .await
@@ -2868,7 +2878,10 @@ async fn the_dialog_sweep_writes_no_user_profile() {
     let mut dialog = forum_dialog();
     (dialog.kind, dialog.forum) = (ChatKind::default(), false);
     (dialog.last, dialog.username) = (Some("Example".into()), Some("example".into()));
-    store.describe(42, &dialog, None, None).await.unwrap();
+    store
+        .describe(42, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
         .fetch_one(pool)
         .await
@@ -2909,9 +2922,15 @@ async fn a_deleted_account_dialog_records_the_deletion_on_its_user_row() {
     dialog.name = String::new();
     let at = chrono::DateTime::from_timestamp(1_735_689_600, 0).unwrap();
     let _clock = ta_clock::fix(at);
-    store.describe(42, &dialog, None, None).await.unwrap();
+    store
+        .describe(42, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     dialog.phone = Some("200".into());
-    store.describe(43, &dialog, None, None).await.unwrap();
+    store
+        .describe(43, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     type Row = (
         i64,
         Option<String>,

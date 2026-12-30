@@ -32,7 +32,7 @@ use store::Store;
 use ta_assets::map::{Location, Previews};
 use ta_backup::{
     Archive, Client, DialogOrder, Document, Error, Folder, ForumTopic, HistoryMetadata, Message,
-    Result, Running, SharedDialog, SharedKind, User,
+    NameGuard, Result, Running, SharedDialog, SharedKind, User,
 };
 use ta_config::AccountScopedConfig;
 use ta_db::Database;
@@ -778,8 +778,19 @@ impl<S: Source> Client for TelegramClient<'_, S> {
         })
     }
 
-    fn stored_name(&self, chat: i64) -> Option<&ta_db::StoredName> {
-        self.catalog.names.get(&chat)
+    fn stored_name(&self, chat: i64) -> NameGuard<'_> {
+        let Some(names) = &self.catalog.names else {
+            return NameGuard::Unguarded;
+        };
+        if let Some(stored) = names.get(&chat) {
+            return NameGuard::Present(stored);
+        }
+        let dialog = self.catalog.peers.get(&chat);
+        NameGuard::Absent {
+            person: dialog
+                .filter(|d| d.category() == "private" && !d.deleted)
+                .map(|d| (d.name.as_str(), d.last.as_deref())),
+        }
     }
 
     async fn topics(&mut self, chat: i64) -> Result<Vec<ForumTopic>> {

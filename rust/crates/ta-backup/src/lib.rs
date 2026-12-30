@@ -306,6 +306,35 @@ pub struct Folder {
     pub chat_ids: Vec<i64>,
 }
 
+/// What a client knows about the stored name of a chat from before it asked for
+/// the dialogs.
+#[derive(Clone, Copy, Debug)]
+pub enum NameGuard<'a> {
+    /// The client did not look. A sweep always stores the name of the dialog.
+    Unguarded,
+    /// The chat had no row. A name in the row now is newer than the dialog, so
+    /// a sweep names only a new row or one that still has no name.
+    Absent {
+        /// The first and last name in the dialog of a private chat. A new row
+        /// gets both at once, so a rename stored later is not taken for a half.
+        person: Option<(&'a str, Option<&'a str>)>,
+    },
+    /// The chat had this name. A sweep replaces a title only while it is still
+    /// this one, and leaves the name of a private chat to the client.
+    Present(&'a StoredName),
+}
+
+impl<'a> NameGuard<'a> {
+    /// The variant as SQL sees it, 0 to 2 in the order above, and the name.
+    pub fn parts(self) -> (i32, Option<&'a StoredName>) {
+        match self {
+            Self::Unguarded => (0, None),
+            Self::Absent { .. } => (1, None),
+            Self::Present(name) => (2, Some(name)),
+        }
+    }
+}
+
 /// History yields one message at a time in strictly ascending order. Report
 /// cooperative cancellation with Error::Interrupted from next_message.
 pub trait Client {
@@ -314,12 +343,10 @@ pub trait Client {
         None
     }
     /// The stored name of this chat from before the client asked for the
-    /// dialogs, which can be older than a rename stored since. A sweep then
-    /// replaces a title only while it is still this one, and leaves the name of
-    /// a private chat to the client, which also knows the last name.
-    /// With None a sweep always stores the name of the dialog.
-    fn stored_name(&self, _peer: i64) -> Option<&StoredName> {
-        None
+    /// dialogs. It decides whether a sweep can replace the name that is stored
+    /// now, which another writer can have stored since.
+    fn stored_name(&self, _peer: i64) -> NameGuard<'_> {
+        NameGuard::Unguarded
     }
     /// How many times a history sweep asks for a file that came back
     /// short. 9.x tries a file in one loop of MEDIA_REFRESH_MAX_ATTEMPTS, 3
@@ -1324,7 +1351,7 @@ impl Listener<'_> {
             db.account,
             peer,
             client.shared_dialog(chat),
-            None,
+            NameGuard::Unguarded,
             None,
             now,
         )
