@@ -6,6 +6,25 @@ See [Upgrading](operations/upgrading.md) for the steps for each release.
 
 ## [Unreleased]
 
+## [10.3.0] - 2026-12-30
+
+From 10.0.x, 10.1.x or 10.2.x, follow [the routine upgrade](operations/upgrading.md#the-routine-upgrade). The database stays at revision 044. If you use 10.0.x, check the numeric settings before upgrading. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).
+
+### Added
+
+- Set `PERSONAL_PRIORITY_CHAT_IDS` to back up regular and archived chats together by type. Within each type, these chats come first, followed by `PRIORITY_CHAT_IDS`, then the most recently active chats. Leave the list empty to keep the previous order. You can override it per account with `TG_ACCOUNT_<N>_PERSONAL_PRIORITY_CHAT_IDS` or load either list from a file with the `_FILE` suffix. Contributed by @s0kil ([#1181](https://github.com/GeiserX/Archive-TG/pull/1181)).
+- Use `EXCLUDE_MEDIA_TYPES`, `EXCLUDE_MEDIA_MIME_TYPES` or `EXCLUDE_MEDIA_EXTENSIONS` to skip downloads across all accounts. The archive keeps the messages and media details. If you remove a filter, the next backup downloads the pending files. Contributed by @s0kil (#1181).
+- [Match chats by title](configuration/choosing-chats.md#match-chats-by-title) with `INCLUDE_CHAT_TITLE_PATTERNS` and `EXCLUDE_CHAT_TITLE_PATTERNS`. Use `SKIP_MEDIA_CHAT_TITLE_PATTERNS` to keep messages without downloading media. Patterns ignore case and accept `*` for any text and `?` for one character. Use the `TG_ACCOUNT_<N>_` prefix to override a list, `none` to clear it or the `_FILE` suffix to read it from a file. A title match never deletes archived messages or media. Both `EXCLUDE_DELETE_EXISTING` and `SKIP_MEDIA_DELETE_EXISTING` still require an exact chat ID. Requested by @SpangleLabs ([#1182](https://github.com/GeiserX/Archive-TG/issues/1182), [#1183](https://github.com/GeiserX/Archive-TG/pull/1183)).
+
+### Security
+
+- Updating `openidconnect` to `4.1.1` removes `rsa` 0.9 and resolves GHSA-c38w-74pg-36hr. The `cargo-audit` check passes without ignoring any advisories. ([#1179](https://github.com/GeiserX/Archive-TG/pull/1179))
+
+### Changed
+
+- The command line now uses `rpassword` 8.0.0 for password prompts. ([#1178](https://github.com/GeiserX/Archive-TG/pull/1178))
+- The documentation site now builds with `zensical` 0.1.8. ([#1177](https://github.com/GeiserX/Archive-TG/pull/1177))
+
 ## [10.2.0] - 2026-12-28
 
 From 10.0.x or 10.1.x, follow [the routine upgrade](operations/upgrading.md#the-routine-upgrade). The database stays at revision 044. If you use 10.0.x, check the numeric settings before upgrading. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).

@@ -3,7 +3,7 @@
 # PyPI packages, so there is no build backend and there are no dependencies.
 [project]
 name = "telegram-archive"
-version = "10.2.0"
+version = "10.3.0"
 description = "Archive-TG backs up Telegram messages and media on a schedule you choose."
 readme = "README.md"
 requires-python = ">=3.14"
