@@ -18,11 +18,14 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Sqlite, Transaction};
 use std::collections::HashSet;
 use ta_backup::{Client, Update, User, archive_json};
-use ta_config::{CaptureDecision, ChatKind};
+use ta_config::ChatKind;
 use ta_db::{Database, SenderProfile, Stamp, clean, fill};
 
 pub(super) enum Outcome {
     Missing,
+    /// Another writer added the chat. The filters have not seen the name that
+    /// the chat has now, or gets from this message. Nothing is stored.
+    Renamed,
     Inserted,
     Applied {
         preserved: Option<String>,
@@ -164,6 +167,31 @@ impl Tx {
             identity["forum"].as_bool().map(i32::from),Stamp(now),deleted.map(Stamp),i32::from(keep));
         Ok(())
     }
+    /// Name a chat that has a row without a name. The name that another writer
+    /// stores meanwhile stays.
+    async fn name_chat(
+        &mut self,
+        (a, c): (i32, i64),
+        told: &Value,
+        [title, first, last]: [Option<String>; 3],
+    ) -> Result<()> {
+        write!(
+            self,
+            "UPDATE chats SET title=COALESCE($3,title),first_name=COALESCE($4,first_name),
+                last_name=COALESCE($5,last_name)
+             WHERE account_id=$1 AND id=$2 AND title IS NOT DISTINCT FROM $6
+                AND first_name IS NOT DISTINCT FROM $7 AND last_name IS NOT DISTINCT FROM $8",
+            a,
+            c,
+            name(told, "title"),
+            name(told, "first_name"),
+            name(told, "last_name"),
+            title,
+            first,
+            last
+        );
+        Ok(())
+    }
     async fn prior(&mut self, account: i32, (chat, id): (i64, i64)) -> Result<Option<Prior>> {
         Ok(rows!(
             self,
@@ -294,6 +322,13 @@ pub(super) async fn name_event(db: &Database, account: i32, r: &Unnamed) -> Resu
     }))
 }
 
+/// Type, title, first and last name of a stored chat.
+type Known = (String, Option<String>, Option<String>, Option<String>);
+
+fn match_name((kind, title, first, last): &Known) -> Option<String> {
+    ta_config::stored_match_name(kind, title.as_deref(), first.as_deref(), last.as_deref())
+}
+
 impl Listener<'_> {
     async fn writer(&self) -> Result<Tx> {
         Ok(writer(&self.db, self.account_id()).await?)
@@ -302,10 +337,11 @@ impl Listener<'_> {
     /// Publish the complete scope only after both reads succeed.
     pub async fn reload_scope(&mut self) -> Result<()> {
         let a = self.account_id();
-        let chats: Vec<(i64, String)> = read!(
+        type Chat = (i64, String, Option<String>, Option<String>, Option<String>);
+        let chats: Vec<Chat> = read!(
             self.db,
             fetch_all,
-            "SELECT id,type FROM chats WHERE account_id=$1",
+            "SELECT id,type,title,first_name,last_name FROM chats WHERE account_id=$1",
             a
         );
         let mut followed = Ids::new();
@@ -335,18 +371,66 @@ impl Listener<'_> {
         // written include IDs, even if another form is already archived.
         let mut filters = self.config.account.filters.clone();
         let mut excluded = Ids::new();
+        filters.normalize_filter_ids(&tracked);
+        let mut listed = filters.chat_ids.clone();
+        listed.extend(&self.config.filters.chat_ids);
         if !filters.whitelist_mode() {
-            filters.normalize_filter_ids(&tracked);
-            for (id, kind) in chats {
+            for (id, kind, ..) in &chats {
                 // Both private users and bots use the private exclusion list.
-                if filters.capture_decision(id, ChatKind::archived(&kind, false))
-                    == CaptureDecision::Excluded
-                {
-                    excluded.insert(id);
+                if filters.explicitly_excluded(*id, ChatKind::archived(kind, false)) {
+                    excluded.insert(*id);
                 }
             }
         }
-        match excluded.len() {
+        // As in the backup, any of these lists stops adoption, but an exact
+        // CHAT_IDS entry wins. It counts as corrected and as written: a
+        // correction can turn it into an archived user with the same number.
+        // The id is known to be a supergroup's, so its exclusion holds without
+        // a row and for an update that tells no type.
+        let group = ChatKind::archived("supergroup", false);
+        followed.retain(|&id| {
+            let stopped = [&filters.global, &filters.groups, &filters.channels]
+                .iter()
+                .any(|scope| scope.exclude_ids.contains(&id));
+            if !stopped || listed.contains(&id) {
+                return true;
+            }
+            // Without a whitelist, its type can still select a supergroup that
+            // only the channel list names.
+            if filters.whitelist_mode() || filters.explicitly_excluded(id, group) {
+                excluded.insert(id);
+            }
+            false
+        });
+        // A chat that has no row, or no name in it, keeps what its last
+        // update told.
+        let mut title_excluded = self.title_excluded.clone();
+        for (id, kind, title, first, last) in &chats {
+            let title = ta_config::stored_match_name(
+                kind,
+                title.as_deref(),
+                first.as_deref(),
+                last.as_deref(),
+            );
+            if title.is_none() {
+                continue;
+            }
+            self.unstored.remove(id);
+            if filters.exclude_title_patterns.matches(title.as_deref()) {
+                title_excluded.insert(*id);
+            } else {
+                title_excluded.remove(id);
+            }
+            self.config.filters.observe_title(*id, title.as_deref());
+        }
+        // In whitelist mode the patterns decide only about followed chats.
+        let stopped = |id: &i64| {
+            excluded.contains(id)
+                || (title_excluded.contains(id)
+                    && (!filters.whitelist_mode()
+                        || (followed.contains(id) && !listed.contains(id))))
+        };
+        match tracked.iter().filter(|id| stopped(id)).count() {
             0 => {}
             1 => ta_say::say!(
                 Info,
@@ -362,8 +446,117 @@ impl Listener<'_> {
         tracked.extend(&followed);
         self.tracked = tracked;
         self.excluded = excluded;
+        self.title_excluded = title_excluded;
+        self.listed = listed;
         self.followed = followed;
         Ok(())
+    }
+
+    /// The name in the row of a chat, if it has a row and that has a name.
+    pub(super) async fn stored_name(&self, chat: i64) -> Result<Option<Option<String>>> {
+        let row: Option<Known> = read!(
+            self.db,
+            fetch_optional,
+            "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
+            self.account_id(),
+            chat
+        );
+        Ok(row.as_ref().map(match_name))
+    }
+
+    /// The row of a chat after a partial user has filled the empty parts of its
+    /// name, as [Tx::chat] does. A row without a name first takes the waiting one.
+    fn filled(&self, chat: i64, known: Known, user: &Value) -> Known {
+        let told = self.unstored.get(&chat);
+        let told = told.filter(|_| match_name(&known).is_none());
+        let fill = |stored: Option<String>, field| {
+            if stored.as_ref().is_some_and(|s| !s.trim().is_empty()) {
+                return stored;
+            }
+            let new = told.and_then(|told| name(told, field));
+            new.or_else(|| name(user, field))
+                .map(str::to_owned)
+                .or(stored)
+        };
+        let (kind, title, first, last) = known;
+        let (first, last) = (fill(first, "first_name"), fill(last, "last_name"));
+        (kind, title, first, last)
+    }
+
+    /// The name that a stored chat gets from a partial user. None without a row.
+    /// The message can be left out, or not touch the chat. So the name is stored
+    /// here if the row would decide otherwise after a restart, or has none yet.
+    pub(super) async fn fill_name(&self, chat: i64, user: &Value) -> Result<Option<String>> {
+        let a = self.account_id();
+        let row: Option<Known> = read!(
+            self.db,
+            fetch_optional,
+            "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
+            a,
+            chat
+        );
+        let Some(row) = row else { return Ok(None) };
+        let filters = &self.config.filters;
+        let decides = |name: Option<&str>| {
+            (
+                filters.exclude_title_patterns.matches(name),
+                filters.skip_media_title_patterns.matches(name),
+            )
+        };
+        let stored = decides(match_name(&row).as_deref());
+        let title = match_name(&self.filled(chat, row, user));
+        if decides(title.as_deref()) == stored && !self.unstored.contains_key(&chat) {
+            return Ok(title);
+        }
+        // Another writer can have changed the row, so read it under the lock.
+        let mut tx = self.writer().await?;
+        let row: Option<Known> = rows!(
+            &mut tx,
+            fetch_optional,
+            "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
+            a,
+            chat
+        );
+        let Some(row) = row else { return Ok(None) };
+        let row = self.filled(chat, row, user);
+        write!(
+            &mut tx,
+            "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2",
+            a,
+            chat,
+            row.2.as_deref(),
+            row.3.as_deref()
+        );
+        tx.commit().await?;
+        Ok(match_name(&row))
+    }
+
+    /// Store the current name of an archived chat, and nothing else of it.
+    /// False when the chat has no row. This never adds one.
+    pub(super) async fn rename(&self, chat: i64, identity: &Value) -> Result<bool> {
+        let (a, pg) = (self.account_id(), self.db.is_postgres());
+        let mut tx = self.writer().await?;
+        let rows = if chat > 0 {
+            changed!(
+                &mut tx,
+                "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2",
+                a,
+                chat,
+                name(identity, "first_name"),
+                name(identity, "last_name")
+            )
+        } else {
+            let title = identity["title"].as_str().unwrap_or_default();
+            changed!(
+                &mut tx,
+                "UPDATE chats SET title=$3 WHERE account_id=$1 AND id=$2",
+                a,
+                chat,
+                clean::text(pg, title, 255)
+            )
+        };
+        tx.commit().await?;
+        Ok(rows > 0)
     }
 
     // The writer also repairs missing history baselines on unchanged reads.
@@ -735,6 +928,8 @@ impl Listener<'_> {
         let c = msg.chat();
         let id = msg.id();
         let now = ta_clock::now().naive_utc();
+        #[cfg(feature = "test-probe")]
+        self.probe.saving.notify_one();
         let mut tx = self.writer().await?;
         let prior = tx.prior(a, (c, id)).await?;
         if edit && prior.is_none() && !self.config.base.listener.listen_new_messages {
@@ -844,16 +1039,47 @@ impl Listener<'_> {
         }
         // As in 9.x, a service message changes its chat only with a new title. A
         // new photo is refreshed after the message (ta-assets, avatar.rs).
+        let silent = service && incoming["action_type"] != "chat_edit_title";
+        let mut unstored = self.unstored.get(&c);
         let mut keeps_chat = false;
-        if service && incoming["action_type"] != "chat_edit_title" {
-            let known: Option<(i64,)> = rows!(
+        let filters = &self.config.filters;
+        let fills = filters.has_title_patterns() && identity["min"] == true && has_name(&identity);
+        if silent || unstored.is_some() || fills {
+            let known: Option<Known> = rows!(
                 &mut tx,
                 fetch_optional,
-                "SELECT id FROM chats WHERE account_id=$1 AND id=$2",
+                "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
                 a,
                 c
             );
-            keeps_chat = known.is_some();
+            keeps_chat = silent && known.is_some();
+            // A partial user fills a row that came after the filters decided.
+            // They decide again if the name that results changes the decision.
+            // The next try has seen that name, so it changes nothing then.
+            if fills && let Some(known) = &known {
+                let title = match_name(&self.filled(c, known.clone(), &identity));
+                let title = title.as_deref();
+                if title.is_some()
+                    && (filters.exclude_title_patterns.matches(title)
+                        != self.title_excluded.contains(&c)
+                        || filters.title_changes_media_skip(c, title))
+                {
+                    return Ok((Outcome::Renamed, None, None));
+                }
+            }
+            // Another writer added the row, with the name it saw. Only a row
+            // without one gets the name that an earlier update told.
+            if let Some(known) = known
+                && let Some(told) = unstored.take()
+            {
+                if match_name(&known).is_some() {
+                    return Ok((Outcome::Renamed, None, None));
+                }
+                let (_, title, first, last) = known;
+                tx.mark(alone).await?;
+                let written = tx.name_chat((a, c), told, [title, first, last]).await;
+                lose("chat row", tx.settle(alone, written).await?);
+            }
         }
         if !keeps_chat && (!edit || prior.is_none()) {
             let kind = peers.kind(c).map(|k| {
@@ -865,17 +1091,35 @@ impl Listener<'_> {
                     "channel"
                 }
             });
-            let title = match incoming["action_type"].as_str() {
+            let action_title = match incoming["action_type"].as_str() {
                 Some("chat_edit_title" | "chat_create" | "channel_create") => {
                     incoming["new_title"].as_str()
                 }
-                _ => identity["title"].as_str(),
+                _ => None,
             };
-            let title = title.map(|s| clean::text(pg, s, 255));
+            // An earlier update can have told the name that this one lacks. It is
+            // stored first, and this one then fills only what is still empty.
+            let nameless = !has_name(&identity) && identity["title"].is_null();
+            let earlier = unstored
+                .filter(|_| action_title.is_none() && (nameless || identity["min"] == true));
+            let mut identity = identity;
+            if earlier.is_some() {
+                identity["min"] = true.into();
+            }
+            // The envelope has the newest title. An old rename can be replayed.
+            let title = identity["title"].as_str().or(action_title);
+            let clean = |s| clean::text(pg, s, 255);
+            let title = title.map(clean);
             tx.mark(alone).await?;
-            let written = tx
-                .chat((a, c), kind, title.as_deref(), &identity, now)
-                .await;
+            let written = async {
+                if let Some(told) = earlier {
+                    let title = told["title"].as_str().map(clean);
+                    tx.chat((a, c), kind, title.as_deref(), told, now).await?;
+                }
+                tx.chat((a, c), kind, title.as_deref(), &identity, now)
+                    .await
+            }
+            .await;
             let code = tx.settle(alone, written).await?;
             if code.is_some() {
                 // The message needs the chat, but not the names in it.
@@ -1342,6 +1586,24 @@ fn name<'a>(user: &'a Value, field: &str) -> Option<&'a str> {
     user[field]
         .as_str()
         .filter(|s| user["deleted"] != true && !s.trim().is_empty())
+}
+
+/// Give a user the parts of the name that only the other one told.
+pub(super) fn complete(user: &mut Value, told: &Value) {
+    for field in ["username", "first_name", "last_name"] {
+        if name(user, field).is_none()
+            && let Some(part) = name(told, field)
+        {
+            user[field] = part.into();
+        }
+    }
+}
+
+/// Whether this user tells a part of the name.
+pub(super) fn has_name(user: &Value) -> bool {
+    ["first_name", "last_name"]
+        .iter()
+        .any(|field| name(user, field).is_some())
 }
 
 impl Listener<'_> {

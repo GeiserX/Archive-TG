@@ -5,7 +5,7 @@ use crate::{
     storage::{rows, with_db},
 };
 use chrono::Utc;
-use std::{io::Write, time::Duration};
+use std::{collections::HashMap, io::Write, time::Duration};
 use ta_assets::map::{Location, Previews};
 use ta_backup::{Archive, Error, Prepared, Result};
 use ta_command::{Context, Failure, HandlerResult};
@@ -229,11 +229,12 @@ async fn open_archive(
 pub(super) async fn scan_account(
     db: &Database,
     client: &Account,
-    config: AccountScopedConfig<'_>,
+    mut config: AccountScopedConfig<'_>,
     chat_id: Option<i64>,
 ) -> Result<Summary> {
     let owner = client.me().id();
     let archive = open_archive(db, owner, &config).await?;
+    ta_db::observe_stored_titles(db, archive.account_id(), &mut config.filters).await?;
     Scan {
         db,
         archive: &archive,
@@ -265,32 +266,44 @@ impl<S: Source> Scan<'_, S> {
              WHERE c.account_id=$1 ORDER BY c.id",
             self.archive.account_id()
         )?;
+        let mut names = HashMap::new();
+        if self.config.filters.has_title_patterns() {
+            names.extend(ta_db::chat_match_names(self.db, self.archive.account_id()).await?);
+        }
+        let title = |id: &i64| names.get(id).and_then(Option::as_deref);
         let mut filters = self.config.filters.clone();
         if !filters.whitelist_mode() {
             filters.normalize_filter_ids(&facts.iter().map(|row| row.0).collect());
         }
         if let Some(id) = requested {
-            if let Some((_, kind, bot, _)) = facts.iter().find(|row| row.0 == id)
-                && filters.capture_decision(id, ChatKind::archived(kind, *bot != 0))
-                    == CaptureDecision::Excluded
-            {
-                ta_say::say!(
-                    Info,
-                    "telegram_backup",
-                    "The requested chat is in an exclude list. Filling gaps because you named it explicitly."
-                );
+            if let Some((_, kind, bot, _)) = facts.iter().find(|row| row.0 == id) {
+                let kind = ChatKind::archived(kind, *bot != 0);
+                if filters.capture_decision(id, kind, title(&id)) == CaptureDecision::Excluded {
+                    let why = if filters.explicitly_excluded(id, kind) {
+                        "is in an exclude list"
+                    } else {
+                        "is excluded by a title pattern"
+                    };
+                    ta_say::say!(
+                        Info,
+                        "telegram_backup",
+                        "The requested chat {why}. Filling gaps because you named it explicitly."
+                    );
+                }
             }
             return Ok(vec![id]);
         }
         let mut selected = Vec::new();
-        let mut excluded = 0;
+        let (mut excluded, mut titled) = (0, 0);
         for (id, kind, bot, has_messages) in facts {
             if !has_messages {
                 continue;
             }
-            match filters.capture_decision(id, ChatKind::archived(&kind, bot != 0)) {
+            let kind = ChatKind::archived(&kind, bot != 0);
+            match filters.capture_decision(id, kind, title(&id)) {
                 CaptureDecision::Selected => selected.push(id),
-                CaptureDecision::Excluded => excluded += 1,
+                CaptureDecision::Excluded if filters.explicitly_excluded(id, kind) => excluded += 1,
+                CaptureDecision::Excluded => titled += 1,
                 CaptureDecision::Unselected => {}
             }
         }
@@ -299,6 +312,13 @@ impl<S: Source> Scan<'_, S> {
                 Info,
                 "telegram_backup",
                 "Gap-fill skipped {excluded} stored chat(s) in exclude lists."
+            );
+        }
+        if titled > 0 {
+            ta_say::say!(
+                Info,
+                "telegram_backup",
+                "Gap-fill skipped {titled} stored chat(s) excluded by title pattern."
             );
         }
         Ok(selected)

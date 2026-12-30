@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use crate::env::{Env, csv, ids, integer};
+use crate::titles::TitlePatterns;
 use crate::{ConfigError, Ids, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +69,16 @@ pub struct AccountFilters {
     pub priority_chat_ids: Ids,
     pub personal_priority_chat_ids: Ids,
     pub skip_media_chat_ids: Ids,
+    pub include_title_patterns: TitlePatterns,
+    pub exclude_title_patterns: TitlePatterns,
+    pub skip_media_title_patterns: TitlePatterns,
+    /// Chats whose current title matches a media skip pattern. This stays
+    /// apart from the ids above because only those can authorize a deletion.
+    title_media_skips: Ids,
     live: Arc<RwLock<Arc<FolderIncludeSnapshot>>>,
 }
 
-pub(crate) const FILTER_NAMES: [&str; 17] = [
+pub(crate) const FILTER_NAMES: [&str; 20] = [
     "CHAT_IDS",
     "CHAT_TYPES",
     "INCLUDE_CHAT_IDS",
@@ -89,6 +96,9 @@ pub(crate) const FILTER_NAMES: [&str; 17] = [
     "PRIORITY_CHAT_IDS",
     "PERSONAL_PRIORITY_CHAT_IDS",
     "SKIP_MEDIA_CHAT_IDS",
+    "INCLUDE_CHAT_TITLE_PATTERNS",
+    "EXCLUDE_CHAT_TITLE_PATTERNS",
+    "SKIP_MEDIA_CHAT_TITLE_PATTERNS",
 ];
 
 impl AccountFilters {
@@ -157,6 +167,15 @@ impl AccountFilters {
                 self.personal_priority_chat_ids = ids(key, value)?;
             }
             "SKIP_MEDIA_CHAT_IDS" => self.skip_media_chat_ids = ids(key, value)?,
+            "INCLUDE_CHAT_TITLE_PATTERNS" => {
+                self.include_title_patterns = TitlePatterns::parse(value)
+            }
+            "EXCLUDE_CHAT_TITLE_PATTERNS" => {
+                self.exclude_title_patterns = TitlePatterns::parse(value)
+            }
+            "SKIP_MEDIA_CHAT_TITLE_PATTERNS" => {
+                self.skip_media_title_patterns = TitlePatterns::parse(value)
+            }
             _ => {
                 let (scope, suffix) = if let Some(k) = name.strip_prefix("PRIVATE_") {
                     (&mut self.private, k)
@@ -219,6 +238,8 @@ impl AccountFilters {
         })
     }
 
+    /// Whether an exclude list names this exact id. A title match is never
+    /// enough here: this is what authorizes `EXCLUDE_DELETE_EXISTING`.
     pub fn explicitly_excluded(&self, id: i64, kind: ChatKind) -> bool {
         self.global.exclude_ids.contains(&id)
             || ((kind.is_user || kind.is_bot) && self.private.exclude_ids.contains(&id))
@@ -226,18 +247,34 @@ impl AccountFilters {
             || (kind.is_channel && self.channels.exclude_ids.contains(&id))
     }
 
+    /// Whether an exclude list or an exclude title pattern matches.
+    pub fn is_excluded(&self, id: i64, kind: ChatKind, title: Option<&str>) -> bool {
+        self.explicitly_excluded(id, kind) || self.exclude_title_patterns.matches(title)
+    }
+
+    /// The decision for a chat whose title is unknown. No pattern matches it.
     pub fn should_backup_chat(&self, id: i64, kind: ChatKind) -> bool {
-        self.capture_decision(id, kind) == CaptureDecision::Selected
+        self.should_backup_chat_titled(id, kind, None)
+    }
+
+    pub fn should_backup_chat_titled(&self, id: i64, kind: ChatKind, title: Option<&str>) -> bool {
+        self.capture_decision(id, kind, title) == CaptureDecision::Selected
     }
 
     /// Apply this account's filters after correcting ids against its archive.
-    pub fn capture_decision(&self, id: i64, kind: ChatKind) -> CaptureDecision {
+    /// `title` is the chat's [crate::chat_match_name].
+    pub fn capture_decision(
+        &self,
+        id: i64,
+        kind: ChatKind,
+        title: Option<&str>,
+    ) -> CaptureDecision {
         let selected = if self.whitelist_mode() {
             self.chat_ids.contains(&id)
-        } else if self.explicitly_excluded(id, kind) {
+        } else if self.is_excluded(id, kind, title) {
             return CaptureDecision::Excluded;
         } else {
-            self.matches_includes_or_type(id, kind)
+            self.matches_includes_or_type(id, kind, title)
         };
         if selected {
             CaptureDecision::Selected
@@ -246,10 +283,61 @@ impl AccountFilters {
         }
     }
 
-    fn matches_includes_or_type(&self, id: i64, kind: ChatKind) -> bool {
+    /// Record a chat's current title for the media skip patterns. An unknown
+    /// title leaves the last answer in place.
+    pub fn observe_title(&mut self, id: i64, title: Option<&str>) {
+        if title.is_none() {
+            return;
+        }
+        if self.skip_media_title_patterns.matches(title) {
+            self.title_media_skips.insert(id);
+        } else {
+            self.title_media_skips.remove(&id);
+        }
+    }
+
+    /// Whether [Self::observe_title] would change the answer for this title.
+    pub fn title_changes_media_skip(&self, id: i64, title: Option<&str>) -> bool {
+        title.is_some()
+            && self.skip_media_title_patterns.matches(title) != self.title_media_skips.contains(&id)
+    }
+
+    /// Whether media is skipped for this chat, by id or by its observed title.
+    pub fn skips_media(&self, id: i64) -> bool {
+        self.skip_media_chat_ids.contains(&id) || self.title_media_skips.contains(&id)
+    }
+
+    /// As [Self::skips_media], for a caller that has the title at hand.
+    pub fn skips_media_titled(&self, id: i64, title: Option<&str>) -> bool {
+        self.skip_media_chat_ids.contains(&id)
+            || match title {
+                Some(_) => self.skip_media_title_patterns.matches(title),
+                None => self.title_media_skips.contains(&id),
+            }
+    }
+
+    pub fn has_title_patterns(&self) -> bool {
+        !self.include_title_patterns.is_empty()
+            || !self.exclude_title_patterns.is_empty()
+            || !self.skip_media_title_patterns.is_empty()
+    }
+
+    /// Whether a global include list, folder or title pattern is set. It then
+    /// decides alone, without `CHAT_TYPES` or the per-type include lists.
+    pub fn has_global_include(&self) -> bool {
+        !self.global.include_ids.is_empty()
+            || !self.global.include_folder_ids.is_empty()
+            || !self.include_title_patterns.is_empty()
+    }
+
+    fn matches_includes_or_type(&self, id: i64, kind: ChatKind, title: Option<&str>) -> bool {
         let live = self.live.read().unwrap();
+        if self.has_global_include() {
+            return self.global.include_ids.contains(&id)
+                || live.global_ids.contains(&id)
+                || self.include_title_patterns.matches(title);
+        }
         for (applies, scope, resolved) in [
-            (true, &self.global, &live.global_ids),
             (
                 kind.is_user || kind.is_bot,
                 &self.private,

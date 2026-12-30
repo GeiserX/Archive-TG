@@ -4,7 +4,7 @@ use ta_config::Ids;
 
 const OTHER: i64 = -1_000_000_000_008;
 
-fn group(id: i64, target: Option<i64>) -> Dialog {
+pub(super) fn group(id: i64, target: Option<i64>) -> Dialog {
     let chat = t::Chat {
         creator: false,
         left: false,
@@ -242,8 +242,12 @@ async fn one_failed_follow_lookup_does_not_block_the_others() {
         ..Default::default()
     };
     let mut catalog = Catalog::default();
-    let admitted = catalog.admit_followed(&source, &wanted).await.unwrap();
-    assert_eq!(admitted, Ids::from([CHAT]));
+    let cfg = Config::from_map([("CHAT_TYPES", "groups")]).unwrap();
+    let found = catalog
+        .admit_followed(&cfg.for_account(1).unwrap(), &source, &wanted)
+        .await
+        .unwrap();
+    assert_eq!(found.admitted, Ids::from([CHAT]));
     assert!(!catalog.peers.contains_key(&OTHER));
 }
 
@@ -421,4 +425,189 @@ async fn a_failed_chat_list_clears_the_mark_of_a_killed_backup() {
     .await;
     assert!(matches!(result, Err(CaptureError::Telegram(_))));
     assert_eq!(mark().await.unwrap(), "0");
+}
+
+// The new supergroup's title is known only after its lookup. The decision to
+// follow stays saved, and a title exclusion is not a chat out of reach.
+#[tokio::test]
+async fn a_followed_supergroup_with_an_excluded_title_is_not_adopted() {
+    for (whitelist, pattern, adopted) in [
+        ("", "for*", false),
+        ("-3", "for*", false),
+        ("-3", "other*", true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let archive = Archive::open(db.clone(), temp.path().join("a"), OWNER, 1, "A")
+            .await
+            .unwrap();
+        let cfg = Config::from_map([
+            ("CHAT_IDS", whitelist),
+            ("GROUPS_INCLUDE_CHAT_IDS", "-3"),
+            ("EXCLUDE_CHAT_TITLE_PATTERNS", pattern),
+            ("FOLLOW_CHAT_MIGRATIONS", "true"),
+        ])
+        .unwrap();
+        // First the run that meets the migration, then one that remembers it.
+        for run in 0..2 {
+            let mut sweep = client(scripted(vec![]), &db, archive.account_id(), &cfg);
+            sweep.catalog = Catalog::default();
+            sweep.catalog.insert(-3, group(3, Some(7)));
+            sweep.catalog.followed = sweep.store.followed(true).await.unwrap();
+            let log = ta_say::capture();
+            let report = sweep.run(&archive).await.unwrap();
+            assert_eq!(report.completed.contains(&CHAT), adopted, "{run}");
+            assert_eq!(report.unresolved, 0, "{run}");
+            let said = log.take().join("\n");
+            assert_eq!(said.contains("adopted 1 "), adopted && run == 0, "{said}");
+        }
+    }
+}
+
+// A group already listed under an excluded title needs no advice to add it.
+#[tokio::test]
+async fn an_excluded_title_silences_the_migration_warning() {
+    for (pattern, warned) in [("for*", false), ("other*", true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let archive = Archive::open(db.clone(), temp.path().join("a"), OWNER, 1, "A")
+            .await
+            .unwrap();
+        let cfg = Config::from_map([
+            ("GROUPS_INCLUDE_CHAT_IDS", "-3"),
+            ("EXCLUDE_CHAT_TITLE_PATTERNS", pattern),
+        ])
+        .unwrap();
+        let mut sweep = client(scripted(vec![]), &db, archive.account_id(), &cfg);
+        sweep.catalog.insert(-3, group(3, Some(7)));
+        let log = ta_say::capture();
+        sweep.run(&archive).await.unwrap();
+        let said = log.take().join("\n");
+        assert_eq!(said.contains("not in scope"), warned, "{said}");
+    }
+}
+
+// The listener and the gap fill judge a chat by its stored name. So a backup
+// stores each new name it is told, also of a chat that it does not capture.
+#[tokio::test]
+async fn a_backup_stores_the_new_names_of_chats_it_leaves_out() {
+    const INCLUDE: (&str, &str) = ("GROUPS_INCLUDE_CHAT_IDS", "-3");
+    let mut wrong = Vec::new();
+    for (case, id, stored, env, followed, upgraded) in [
+        (
+            "an unnamed chat gets an excluded title",
+            -5,
+            None,
+            [INCLUDE, ("EXCLUDE_CHAT_TITLE_PATTERNS", "basic*")],
+            false,
+            None,
+        ),
+        (
+            "a chat loses its include match",
+            -5,
+            Some("News"),
+            [INCLUDE, ("INCLUDE_CHAT_TITLE_PATTERNS", "news*")],
+            false,
+            None,
+        ),
+        (
+            "a followed supergroup gets an excluded title",
+            CHAT,
+            Some("Old"),
+            [INCLUDE, ("EXCLUDE_CHAT_TITLE_PATTERNS", "for*")],
+            true,
+            None,
+        ),
+        (
+            "a supergroup found in this run has an excluded title",
+            CHAT,
+            Some("Old"),
+            [INCLUDE, ("EXCLUDE_CHAT_TITLE_PATTERNS", "for*")],
+            false,
+            Some(7),
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let archive = Archive::open(db.clone(), temp.path().join("a"), OWNER, 1, "A")
+            .await
+            .unwrap();
+        let other = Archive::open(db.clone(), temp.path().join("b"), OWNER + 1, 2, "B")
+            .await
+            .unwrap();
+        let Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        for account in [archive.account_id(), other.account_id()] {
+            sqlx::query(
+                "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+                 VALUES($1,$2,'group',$3,$4,0)",
+            )
+            .bind(account)
+            .bind(id)
+            .bind(format!("ref{account}"))
+            .bind(stored)
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO messages(account_id,chat_id,id,date,is_outgoing,is_pinned)
+                 VALUES($1,$2,1,'2026-01-01 00:00:00',0,0)",
+            )
+            .bind(account)
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let cfg = Config::from_map(env.into_iter().chain([
+            ("FOLLOW_CHAT_MIGRATIONS", "true"),
+            ("EXCLUDE_DELETE_EXISTING", "true"),
+        ]))
+        .unwrap();
+        let mut sweep = client(scripted(vec![]), &db, archive.account_id(), &cfg);
+        sweep.catalog = Catalog::default();
+        sweep.catalog.names = Some(
+            ta_db::chat_names(&db, archive.account_id())
+                .await
+                .unwrap()
+                .into_iter()
+                .collect(),
+        );
+        if followed {
+            sweep.catalog.followed.insert(CHAT);
+        }
+        if upgraded.is_some() {
+            sweep.catalog.insert(-3, group(3, upgraded));
+        }
+        // The second one has no row and must not get one.
+        sweep.catalog.insert(-5, group(5, None));
+        sweep.catalog.insert(-4, group(4, None));
+        let report = sweep.run(&archive).await.unwrap();
+        assert!(!report.completed.contains(&id), "{case}");
+        let rows: Vec<(i32, Option<String>, i64)> = sqlx::query_as(
+            "SELECT account_id,title,(SELECT count(*) FROM messages m
+                WHERE m.account_id=c.account_id AND m.chat_id=c.id)
+             FROM chats c WHERE id=$1 ORDER BY account_id",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        let live = if id == CHAT { "Forum" } else { "Basic group" };
+        let stored = stored.map(str::to_owned);
+        if rows != [(1, Some(live.to_owned()), 1), (2, stored, 1)] {
+            wrong.push((case, rows));
+        }
+        let added: i64 = sqlx::query_scalar("SELECT count(*) FROM chats WHERE id NOT IN ($1,-3)")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(added, 0, "{case}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

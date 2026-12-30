@@ -163,6 +163,8 @@ fn log_refresh(reason: &str) {
 struct Metadata<'a> {
     kind: &'static str,
     title: &'a str,
+    /// The stored title when Telegram was asked. A newer one is kept.
+    replaces: Option<&'a str>,
     username: Option<&'a str>,
 }
 
@@ -246,11 +248,11 @@ impl Capture<'_> {
         if self.scope.base.should_skip_topic(chat, topic) {
             return Ok(());
         }
-        if !with_pool!(
+        let stored: Option<Option<String>> = with_pool!(
             self.db,
             pool,
-            sqlx::query(
-                "SELECT 1 FROM chats c JOIN accounts a ON a.id=c.account_id
+            sqlx::query_scalar(
+                "SELECT c.title FROM chats c JOIN accounts a ON a.id=c.account_id
              WHERE c.account_id=$1 AND c.id=$2 AND a.telegram_user_id=$3"
             )
             .bind(self.account)
@@ -258,10 +260,9 @@ impl Capture<'_> {
             .bind(self.owner)
             .fetch_optional(pool)
             .await?
-            .is_some()
-        ) {
-            return Ok(());
-        }
+        );
+        let Some(stored) = stored else { return Ok(()) };
+        let replaces = stored.as_deref();
         let chats = match fetch(id).await {
             Ok(chats) => chats,
             Err(e) => {
@@ -276,6 +277,7 @@ impl Capture<'_> {
                     Metadata {
                         kind: "group",
                         title: &c.title,
+                        replaces,
                         username: None,
                     },
                 ),
@@ -284,6 +286,7 @@ impl Capture<'_> {
                     Metadata {
                         kind: if c.megagroup { "group" } else { "channel" },
                         title: &c.title,
+                        replaces,
                         username: c.username.as_deref(),
                     },
                 ),
@@ -325,10 +328,11 @@ impl Capture<'_> {
                 let Some(old) = prior else { return Ok(false) };
                 let now = $now;
                 if let Some(m) = meta {
-                    sqlx::query("UPDATE chats SET type=$3,title=$4,username=$5,updated_at=$6
+                    sqlx::query("UPDATE chats SET type=$3,username=$5,updated_at=$6,
+                        title=CASE WHEN title IS NOT DISTINCT FROM $7 THEN $4 ELSE title END
                         WHERE account_id=$1 AND id=$2")
                         .bind(self.account).bind(chat).bind(m.kind).bind(stored(m.title)).bind(m.username.map(stored))
-                        .bind(&now).execute(&mut *tx).await?;
+                        .bind(&now).bind(m.replaces).execute(&mut *tx).await?;
                 }
                 if old != photo {
                     sqlx::query("UPDATE chats SET avatar_photo_id=$3,updated_at=$4

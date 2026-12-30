@@ -32,7 +32,7 @@ use store::Store;
 use ta_assets::map::{Location, Previews};
 use ta_backup::{
     Archive, Client, DialogOrder, Document, Error, Folder, ForumTopic, HistoryMetadata, Message,
-    Result, Running, SharedDialog, SharedKind, User,
+    NameGuard, Result, Running, SharedDialog, SharedKind, User,
 };
 use ta_config::AccountScopedConfig;
 use ta_db::Database;
@@ -435,8 +435,12 @@ impl<'a, S: Source> TelegramClient<'a, S> {
 
     async fn passes(&mut self, archive: &Archive) -> std::result::Result<Report, CaptureError> {
         let wanted = migrations::additions(&self.config, &self.catalog.followed);
-        let admitted = self.catalog.admit_followed(&self.source, &wanted).await?;
-        self.report.unresolved += wanted.len() - admitted.len();
+        let found = self
+            .catalog
+            .admit_followed(&self.config, &self.source, &wanted)
+            .await?;
+        self.report.unresolved += wanted.len() - found.title_excluded - found.admitted.len();
+        self.catalog.store_names(&self.store).await;
         // Both lists and all required lookups succeeded. Run once, even if
         // every primary dialog was excluded, before the migration replay.
         self.catalog
@@ -774,6 +778,21 @@ impl<S: Source> Client for TelegramClient<'_, S> {
         })
     }
 
+    fn stored_name(&self, chat: i64) -> NameGuard<'_> {
+        let Some(names) = &self.catalog.names else {
+            return NameGuard::Unguarded;
+        };
+        if let Some(stored) = names.get(&chat) {
+            return NameGuard::Present(stored);
+        }
+        let dialog = self.catalog.peers.get(&chat);
+        NameGuard::Absent {
+            person: dialog
+                .filter(|d| d.category() == "private" && !d.deleted)
+                .map(|d| (d.name.as_str(), d.last.as_deref())),
+        }
+    }
+
     async fn topics(&mut self, chat: i64) -> Result<Vec<ForumTopic>> {
         // A failed write leaves the count of the listing before.
         self.listed_topics = None;
@@ -897,6 +916,10 @@ impl<S: Source> Client for TelegramClient<'_, S> {
             return Err(Error::Invalid);
         }
         self.start(chat)?;
+        // Before any message of the chat is mapped: files and map pictures ask
+        // the filters by chat id alone.
+        let title = self.catalog.title(chat);
+        self.config.filters.observe_title(chat, title.as_deref());
         let peer = self.dialog(chat)?.peer;
         let details = if self.config.base.media.download_chat_description
             && !self.descriptions_paused
@@ -927,7 +950,8 @@ impl<S: Source> Client for TelegramClient<'_, S> {
             None
         };
         let d = self.dialog(chat)?;
-        ta_backup::details_stored(self.store.describe(chat, d, details).await)?;
+        let seen = self.stored_name(chat);
+        ta_backup::details_stored(self.store.describe(chat, d, seen, details).await)?;
         let root = &self.config.base.media_path;
         if let Some(avatar) = d.avatar
             && !ta_backup::media_offline(&self.store.db, root).await?

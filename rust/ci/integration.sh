@@ -28,7 +28,7 @@ export TA_VIEWER_STATS_TEST_POSTGRES="postgresql+asyncpg:///stats_test?host=$soc
 createdb exports_test
 createdb merge_first
 createdb merge_second
-for suite in skip_media exclude_chat; do
+for suite in skip_media skip_title exclude_chat exclude_title; do
     for kind in private group channel; do
         createdb "${suite}_${kind}"
     done

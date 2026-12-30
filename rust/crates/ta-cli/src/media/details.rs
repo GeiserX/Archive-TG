@@ -531,7 +531,8 @@ pub(super) async fn run(
     let root = visible_media_root(&cfg.media_path);
     let skip = super::skipped(db, account, scope.account)
         .await
-        .map_err(database_error)?;
+        .map_err(database_error)?
+        .all;
     let source = super::pending::reader(source, cfg);
     Pass {
         db,

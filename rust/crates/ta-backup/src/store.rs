@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    Archive, Database, Document, Error, Folder, ForumTopic, Prepared, Result, SenderProfile,
-    SharedDialog, SharedKind, User,
+    Archive, Database, Document, Error, Folder, ForumTopic, NameGuard, Prepared, Result,
+    SenderProfile, SharedDialog, SharedKind, User,
 };
 use crate::{formatting::archive_json, media::Download};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -270,6 +270,7 @@ impl Tx {
         a: i32,
         peer: &User,
         shared: Option<SharedDialog<'_>>,
+        seen: NameGuard<'_>,
         archived: Option<bool>,
         now: Time,
     ) -> Result<()> {
@@ -277,26 +278,40 @@ impl Tx {
         let pg = self.pg();
         let name = |s| clean::text(pg, s, 255);
         let kind = chat_kind(shared);
+        let (guard, stored) = seen.parts();
         if let Some(d) = shared {
             // Listener observations only carry basic identity. Leave sweep
             // fields and the stable opaque reference untouched on conflict.
             run!(self,"INSERT INTO chats(account_id,id,ref,type,title,username,participants_count,is_forum,
                 is_archived,last_synced_message_id,created_at,updated_at)
                 VALUES($1,$2,$3,$4,$5,$6,$7,COALESCE($8,0),COALESCE($9,0),0,$10,$10)
-                ON CONFLICT(account_id,id) DO UPDATE SET type=excluded.type,title=excluded.title,
+                ON CONFLICT(account_id,id) DO UPDATE SET type=excluded.type,
+                title=CASE WHEN $11=0 OR ($11=1 AND COALESCE(chats.title,'')='')
+                    OR ($11=2 AND chats.title IS NOT DISTINCT FROM $12) THEN excluded.title ELSE chats.title END,
                 username=excluded.username,first_name=NULL,last_name=NULL,
                 participants_count=COALESCE(excluded.participants_count,chats.participants_count),
                 is_forum=COALESCE($8,chats.is_forum),is_archived=COALESCE($9,chats.is_archived),
                 updated_at=excluded.updated_at",
                 a,peer.id,token,kind,name(d.title),d.username.map(name),archived.and(d.participants),
-                archived.map(|_| i32::from(d.forum)),archived.map(i32::from),Stamp(now));
+                archived.map(|_| i32::from(d.forum)),archived.map(i32::from),Stamp(now),
+                guard,stored.and_then(|s| s.title.as_deref()));
             return Ok(());
         }
-        run!(self,"INSERT INTO chats(account_id,id,ref,type,first_name,is_archived,last_synced_message_id,created_at,updated_at)
-            VALUES($1,$2,$3,'private',$4,COALESCE($5,0),0,$6,$6)
-            ON CONFLICT(account_id,id) DO UPDATE SET first_name=COALESCE(NULLIF(excluded.first_name,''),chats.first_name),
+        let (first, last) = match seen {
+            NameGuard::Absent {
+                person: Some((first, last)),
+            } => (Some(first).filter(|s| !s.is_empty()), last),
+            _ => (Some(peer.first_name.as_str()), None),
+        };
+        run!(self,"INSERT INTO chats(account_id,id,ref,type,first_name,last_name,is_archived,last_synced_message_id,created_at,updated_at)
+            VALUES($1,$2,$3,'private',$4,NULLIF($8,''),COALESCE($5,0),0,$6,$6)
+            ON CONFLICT(account_id,id) DO UPDATE SET
+            first_name=CASE WHEN $7=0 OR ($7=1 AND COALESCE(chats.first_name,'')='' AND COALESCE(chats.last_name,'')='')
+                THEN COALESCE(NULLIF(excluded.first_name,''),chats.first_name) ELSE chats.first_name END,
+            last_name=CASE WHEN $7=1 AND COALESCE(chats.first_name,'')='' AND COALESCE(chats.last_name,'')=''
+                THEN COALESCE(excluded.last_name,chats.last_name) ELSE chats.last_name END,
             updated_at=excluded.updated_at,is_archived=COALESCE($5,chats.is_archived)",
-            a,peer.id,token,name(&peer.first_name),archived.map(i32::from),Stamp(now));
+            a,peer.id,token,first.map(name),archived.map(i32::from),Stamp(now),guard,last.map(name));
         Ok(())
     }
     /// The chat with its ID and type alone. A stored row keeps its details.

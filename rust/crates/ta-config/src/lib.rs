@@ -23,6 +23,7 @@ mod filters;
 mod listener;
 mod media;
 mod services;
+mod titles;
 pub mod v10;
 mod viewer;
 
@@ -54,6 +55,7 @@ pub use filters::{
 pub use listener::{DeletionMode, ListenerConfig};
 pub use media::MediaConfig;
 pub use services::{EventWebhook, Transcription};
+pub use titles::{TitlePatterns, chat_match_name, stored_match_name};
 pub use viewer::{
     PushMode, VIEWER_AUTH_UNCONFIGURED_WARNING, ViewerConfig, viewer_auth_configured,
 };
@@ -561,7 +563,12 @@ impl Config {
     }
 
     pub fn should_download_media_for_chat(&self, id: i64) -> bool {
-        self.media.download_media && !self.filters.skip_media_chat_ids.contains(&id)
+        self.media.download_media && !self.filters.skips_media(id)
+    }
+
+    /// As [Self::should_download_media_for_chat], with the chat's current title.
+    pub fn should_download_media_for_chat_titled(&self, id: i64, title: Option<&str>) -> bool {
+        self.media.download_media && !self.filters.skips_media_titled(id, title)
     }
     pub fn should_skip_topic(&self, chat: i64, topic: Option<i64>) -> bool {
         self.skip_topic_ids.should_skip_topic(chat, topic)

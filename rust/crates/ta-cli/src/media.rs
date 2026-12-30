@@ -133,11 +133,20 @@ pub(crate) async fn maintain(
     Ok(())
 }
 
+/// The chats of one account whose media is not downloaded.
+#[derive(Default)]
+struct MediaSkips {
+    /// Those the skip list names, with corrected ids.
+    listed: Ids,
+    /// Those, and the archived chats whose stored name matches a pattern.
+    all: Ids,
+}
+
 async fn skipped(
     db: &Database,
     account: i32,
     input: &ta_config::AccountConfig,
-) -> Result<Ids, sqlx::Error> {
+) -> Result<MediaSkips, sqlx::Error> {
     let mut filters = input.filters.clone();
     if !filters.skip_media_chat_ids.is_empty() {
         let chats: Vec<(i64,)> = rows!(
@@ -148,7 +157,19 @@ async fn skipped(
         )?;
         filters.normalize_filter_ids(&chats.into_iter().map(|(id,)| id).collect());
     }
-    Ok(filters.skip_media_chat_ids)
+    let listed = filters.skip_media_chat_ids;
+    let mut all = listed.clone();
+    let patterns = filters.skip_media_title_patterns;
+    if !patterns.is_empty() {
+        let names = ta_db::chat_match_names(db, account).await?;
+        all.extend(
+            names
+                .into_iter()
+                .filter(|(_, name)| patterns.matches(name.as_deref()))
+                .map(|(id, _)| id),
+        );
+    }
+    Ok(MediaSkips { listed, all })
 }
 
 async fn cleanup(
@@ -156,9 +177,9 @@ async fn cleanup(
     cfg: &ta_config::Config,
     report: &ta_capture::Report,
     input: &ta_config::AccountConfig,
-    skip: &Ids,
+    skip: &MediaSkips,
 ) {
-    if !cfg.media.skip_media_delete_existing || skip.is_empty() {
+    if !cfg.media.skip_media_delete_existing || skip.all.is_empty() {
         return;
     }
     // As in 9.x, an error costs only the clean-up of its chat.
@@ -172,8 +193,8 @@ async fn cleanup(
     // 9.x deletes before it reads the messages, so also in a chat that failed
     // after its row was saved.
     let saved = [&report.completed[..], &report.unfinished].concat();
-    let mut kept = 0;
-    for &chat in skip.difference(&input.filters.skip_media_chat_ids) {
+    let (mut kept, mut titled) = (0, 0);
+    for &chat in skip.all.difference(&input.filters.skip_media_chat_ids) {
         if !saved.contains(&chat) {
             continue;
         }
@@ -186,7 +207,8 @@ async fn cleanup(
             chat,
         );
         match has_media {
-            Ok((has_media,)) => kept += usize::from(has_media),
+            Ok((has_media,)) if skip.listed.contains(&chat) => kept += usize::from(has_media),
+            Ok((has_media,)) => titled += usize::from(has_media),
             Err(e) => failure(e.into()),
         }
     }
@@ -195,6 +217,13 @@ async fn cleanup(
             Warn,
             "telegram_backup",
             "SKIP_MEDIA_DELETE_EXISTING kept media for {kept} skipped chat(s) with corrected IDs. To delete, write the full ID shown in the archive (-100... for a channel or supergroup, -... for a basic group)."
+        );
+    }
+    if titled > 0 {
+        ta_say::say!(
+            Info,
+            "telegram_backup",
+            "Keeping media of {titled} chat(s) skipped only by title pattern. SKIP_MEDIA_DELETE_EXISTING needs the exact ID in SKIP_MEDIA_CHAT_IDS."
         );
     }
     // Capture already applied the account's filters. Defer inaccessible
@@ -407,7 +436,7 @@ async fn follow_up(
     let source = pending::reader(client.backup(), cfg);
     let reader = Reader::new(source, cfg.whitelist_resolve_dialog_limit);
     let emoji = match &skip {
-        Some(skip) => retry_mounted(db, &reader, cfg, index, report, skip).await?,
+        Some(skip) => retry_mounted(db, &reader, cfg, index, report, &skip.all).await?,
         None => report.dialogs > 0,
     };
     if emoji {
@@ -419,7 +448,7 @@ async fn follow_up(
     if cfg.verify_media
         && let Some(skip) = skip
     {
-        let r = verify::run(db, &reader, cfg, report.account_id, skip).await?;
+        let r = verify::run(db, &reader, cfg, report.account_id, skip.all).await?;
         if r.media_root_not_visible {
             ta_say::say!(
                 Warn,

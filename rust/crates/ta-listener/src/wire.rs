@@ -256,6 +256,15 @@ impl Message<'_> {
         }
         ta_messages::extract_topic_id(&json!({"reply_to":self.reply()}))
     }
+    /// The chat title this service message sets, as Telegram sent it.
+    pub fn new_title(&self) -> Option<&str> {
+        match &self.service()?.action {
+            e::MessageAction::ChatEditTitle(a) => Some(&a.title),
+            e::MessageAction::ChatCreate(a) => Some(&a.title),
+            e::MessageAction::ChannelCreate(a) => Some(&a.title),
+            _ => None,
+        }
+    }
     pub fn service(&self) -> Option<&t::MessageService> {
         match self {
             Self::Service(m) => Some(m),

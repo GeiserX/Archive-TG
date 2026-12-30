@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use ta_config::{
-    AccountFilters, ChatKind, ChatType, Config, FolderIncludeSnapshot, Ids, TelegramProxy,
-    normalize_chat_ids,
+    AccountFilters, CaptureDecision, ChatKind, ChatType, Config, FolderIncludeSnapshot, Ids,
+    TelegramProxy, TitlePatterns, normalize_chat_ids,
 };
 
 const GROUP: ChatKind = ChatKind {
@@ -871,4 +871,151 @@ fn row_two_exclusion_correction_adds_the_match_and_retains_the_original() {
             );
         }
     }
+}
+
+#[test]
+fn title_patterns_inherit_replace_or_clear_per_account() {
+    type Field = fn(&AccountFilters) -> &TitlePatterns;
+    let fields: [(&str, Field); 3] = [
+        ("INCLUDE_CHAT_TITLE_PATTERNS", |f| &f.include_title_patterns),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", |f| &f.exclude_title_patterns),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", |f| {
+            &f.skip_media_title_patterns
+        }),
+    ];
+    for (global, field) in fields {
+        let name = format!("TG_ACCOUNT_1_{global}");
+        for (value, first, second) in [
+            ("", true, false),
+            ("  ", true, false),
+            ("Second *", false, true),
+            (" NoNe ", false, false),
+            (",,", false, false),
+        ] {
+            let cfg = Config::from_map([(global, " First room ,,\n"), (&name, value)]).unwrap();
+            assert!(field(&cfg.filters).matches(Some("first ROOM")));
+            let own = field(cfg.filters_for(1).unwrap());
+            assert_eq!(own.matches(Some("First room")), first, "{name}={value}");
+            assert_eq!(own.matches(Some("second room")), second, "{name}={value}");
+            assert_eq!(own.is_empty(), !first && !second, "{name}={value}");
+        }
+    }
+}
+
+#[test]
+fn an_exclude_pattern_wins_and_an_include_pattern_replaces_the_type_filters() {
+    let decide = |env: &[(&str, &str)], id, kind, title| {
+        let cfg = Config::from_map(env.iter().copied()).unwrap();
+        cfg.filters_for(1)
+            .unwrap()
+            .capture_decision(id, kind, title)
+    };
+    use CaptureDecision::{Excluded, Selected, Unselected};
+    let include = ("INCLUDE_CHAT_TITLE_PATTERNS", "*news*");
+    let exclude = ("EXCLUDE_CHAT_TITLE_PATTERNS", "*spam*");
+    // Type filters alone, with an exclusion on top.
+    for (title, expected) in [
+        (Some("Spam room"), Excluded),
+        (Some("Room"), Selected),
+        (None, Selected),
+    ] {
+        assert_eq!(decide(&[exclude], 1, GROUP, title), expected, "{title:?}");
+    }
+    // Every kind of include, and each priority list, loses against a title
+    // exclusion.
+    for list in [
+        "GLOBAL_INCLUDE_CHAT_IDS",
+        "GROUPS_INCLUDE_CHAT_IDS",
+        "PRIORITY_CHAT_IDS",
+        "PERSONAL_PRIORITY_CHAT_IDS",
+    ] {
+        let env = [exclude, (list, "1")];
+        assert_eq!(decide(&env, 1, GROUP, Some("spam")), Excluded, "{list}");
+    }
+    let both = [include, exclude];
+    assert_eq!(decide(&both, 1, GROUP, Some("Spam news")), Excluded);
+    // The include pattern reaches types CHAT_TYPES leaves out, and drops the
+    // rest of the types it names, per-type include lists too.
+    let env = [
+        include,
+        ("CHAT_TYPES", "groups"),
+        ("GROUPS_INCLUDE_CHAT_IDS", "2"),
+        ("GLOBAL_INCLUDE_CHAT_IDS", "3"),
+    ];
+    for (id, kind, title, expected) in [
+        (1, USER, Some("Daily NEWS"), Selected),
+        (1, BOT, Some("news"), Selected),
+        (1, GROUP, Some("Room"), Unselected),
+        (1, GROUP, None, Unselected),
+        (2, GROUP, Some("Room"), Unselected),
+        (3, GROUP, Some("Room"), Selected),
+        (3, USER, None, Selected),
+    ] {
+        assert_eq!(decide(&env, id, kind, title), expected, "{id} {title:?}");
+    }
+    // A folder member stays selected beside a pattern.
+    let cfg = Config::from_map([include, ("GLOBAL_INCLUDE_FOLDER_IDS", "4")]).unwrap();
+    let scope = cfg.for_account(1).unwrap();
+    scope.update_folder_resolved_chat_ids(FolderIncludeSnapshot {
+        global_ids: Ids::from([8]),
+        ..Default::default()
+    });
+    assert!(scope.should_backup_chat_titled(8, GROUP, Some("Room")));
+    assert!(scope.should_backup_chat_titled(9, GROUP, Some("news")));
+    assert!(!scope.should_backup_chat_titled(9, GROUP, Some("Room")));
+}
+
+#[test]
+fn a_whitelist_ignores_the_title_filters_but_not_the_media_skip() {
+    let cfg = Config::from_map([
+        ("CHAT_IDS", "1"),
+        ("INCLUDE_CHAT_TITLE_PATTERNS", "*news*"),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "*"),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "Room*"),
+    ])
+    .unwrap();
+    let scope = cfg.for_account(1).unwrap();
+    assert!(scope.should_backup_chat_titled(1, GROUP, Some("Room")));
+    assert!(!scope.should_backup_chat_titled(2, GROUP, Some("news")));
+    assert!(!scope.should_download_media_for_chat_titled(1, Some("Room 1")));
+    assert!(scope.should_download_media_for_chat_titled(1, Some("Other")));
+}
+
+#[test]
+fn a_media_skip_follows_the_title_and_never_authorizes_a_deletion() {
+    let cfg = Config::from_map([
+        ("SKIP_MEDIA_CHAT_IDS", "5"),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "*gifs input*"),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "Gallery-DL*"),
+    ])
+    .unwrap();
+    let mut scope = cfg.for_account(1).unwrap();
+    let title = Some("My GIFs input");
+    assert!(scope.should_download_media_for_chat(1));
+    assert!(!scope.should_download_media_for_chat_titled(1, title));
+    assert!(!cfg.should_download_media_for_chat_titled(1, title));
+    scope.filters.observe_title(1, title);
+    assert!(!scope.should_download_media_for_chat(1));
+    // An update without a title says nothing about it.
+    scope.filters.observe_title(1, None);
+    assert!(!scope.should_download_media_for_chat(1));
+    assert!(!scope.should_download_media_for_chat_titled(1, None));
+    // The other account view and the parsed settings know nothing of it.
+    assert!(
+        cfg.for_account(1)
+            .unwrap()
+            .should_download_media_for_chat(1)
+    );
+    assert!(!scope.skip_media_chat_ids.contains(&1));
+    let exact = scope.account.exact_media_skips(&[1, 5]);
+    assert_eq!(exact.chats().collect::<Vec<_>>(), [5]);
+    scope.filters.observe_title(1, Some("Renamed"));
+    assert!(scope.should_download_media_for_chat(1));
+    scope.filters.observe_title(5, Some("Renamed"));
+    assert!(!scope.should_download_media_for_chat(5));
+
+    let excluded = Some("gallery-dl cats");
+    assert!(scope.is_excluded(1, GROUP, excluded));
+    assert!(!scope.explicitly_excluded(1, GROUP));
+    assert!(scope.account.exact_exclusion(1, GROUP).is_none());
 }

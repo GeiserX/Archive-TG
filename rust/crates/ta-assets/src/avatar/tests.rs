@@ -501,3 +501,72 @@ async fn failed_avatars_and_refreshes_are_in_the_log() {
         "WARNING - telegram_archive.listener - Failed to update chat metadata: ",
     );
 }
+
+/// A rename can be stored while the refresh waits for Telegram. The answer is
+/// then the older one: its photo is recorded, its title is not.
+#[cfg(unix)]
+async fn a_rename_during_the_refresh(db: Database) {
+    use crate::cluster::{list, run};
+    run(&db, "UPDATE accounts SET telegram_user_id=101 WHERE id=1").await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::from_map([("DOWNLOAD_MEDIA", "false")]).unwrap();
+    cfg.media_path = dir.path().into();
+    let scope = cfg.for_account(1).unwrap();
+    let capture = Capture {
+        db: &db,
+        account: 1,
+        owner: 101,
+        scope: &scope,
+    };
+    let edit = service(
+        t::MessageActionChatEditTitle {
+            title: "Old".into(),
+        }
+        .into(),
+    );
+    for (old, renamed, expected) in [
+        ("'Old'", None, "New title"),
+        ("NULL", None, "New title"),
+        ("'Old'", Some("'Excluded'"), "Excluded"),
+        ("NULL", Some("'Excluded'"), "Excluded"),
+    ] {
+        run(
+            &db,
+            &format!(
+                "DELETE FROM avatar_history; DELETE FROM chats;
+                 INSERT INTO chats(account_id,id,ref,type,title,last_synced_message_id)
+                 VALUES(1,-1000000000007,'r','group',{old},1)"
+            ),
+        )
+        .await;
+        let fetch = async |_| {
+            if let Some(title) = renamed {
+                run(&db, &format!("UPDATE chats SET title={title}")).await;
+            }
+            Ok(vec![channel(Some(6)).into()])
+        };
+        capture.refresh(&edit, fetch, unexpected).await.unwrap();
+        for (sql, expected) in [
+            ("SELECT title FROM chats", expected),
+            ("SELECT username FROM chats", "group"),
+            ("SELECT CAST(avatar_photo_id AS TEXT) FROM chats", "6"),
+            ("SELECT CAST(photo_id AS TEXT) FROM avatar_history", "6"),
+        ] {
+            assert_eq!(list(&db, sql).await, expected, "{old} {renamed:?}: {sql}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rename_during_the_refresh_is_kept_sqlite() {
+    a_rename_during_the_refresh(crate::cluster::sqlite().await).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_rename_during_the_refresh_is_kept_on_postgres() {
+    let cluster = crate::cluster::Cluster::new();
+    a_rename_during_the_refresh(cluster.database("rename").await).await;
+}

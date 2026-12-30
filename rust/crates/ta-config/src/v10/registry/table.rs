@@ -275,6 +275,13 @@ pub(super) static SETTINGS: &[Setting] = &[
     .hidden()
     .backup(),
     row(
+        "EXCLUDE_CHAT_TITLE_PATTERNS",
+        Some(""),
+        "Do not archive a chat whose title matches one of these globs. A chat in CHAT_IDS is archived all the same. See [Match chats by title](../configuration/choosing-chats.md#match-chats-by-title).",
+    )
+    .ids()
+    .backup(),
+    row(
         "EXCLUDE_DELETE_EXISTING",
         Some("false"),
         "Delete what the archive holds for a chat whose exact id is in an exclude list that applies to it.",
@@ -390,6 +397,13 @@ pub(super) static SETTINGS: &[Setting] = &[
         Some("180"),
         "Oldest heartbeat the backup health check accepts.",
     )
+    .backup(),
+    row(
+        "INCLUDE_CHAT_TITLE_PATTERNS",
+        Some(""),
+        "When set, archive only chats whose title matches one of these globs, plus the GLOBAL_INCLUDE_CHAT_IDS chats and GLOBAL_INCLUDE_FOLDER_IDS members.",
+    )
+    .ids()
     .backup(),
     row(
         "INTERNAL_PUSH_SECRET",
@@ -766,6 +780,13 @@ pub(super) static SETTINGS: &[Setting] = &[
         "SKIP_MEDIA_CHAT_IDS",
         Some(""),
         "Chats whose media is not downloaded. Their messages are still archived.",
+    )
+    .ids()
+    .backup(),
+    row(
+        "SKIP_MEDIA_CHAT_TITLE_PATTERNS",
+        Some(""),
+        "Do not download media from a chat whose title matches one of these globs. Applies with CHAT_IDS too.",
     )
     .ids()
     .backup(),
@@ -1156,6 +1177,13 @@ pub(super) static ACCOUNT_SETTINGS: &[Setting] = &[
     .ids()
     .backup(),
     row(
+        "TG_ACCOUNT_<N>_EXCLUDE_CHAT_TITLE_PATTERNS",
+        None,
+        "EXCLUDE_CHAT_TITLE_PATTERNS for account N.",
+    )
+    .ids()
+    .backup(),
+    row(
         "TG_ACCOUNT_<N>_GROUPS_EXCLUDE_CHAT_IDS",
         None,
         "GROUPS_EXCLUDE_CHAT_IDS for account N.",
@@ -1180,6 +1208,13 @@ pub(super) static ACCOUNT_SETTINGS: &[Setting] = &[
         "TG_ACCOUNT_<N>_INCLUDE_CHAT_IDS",
         None,
         "GLOBAL_INCLUDE_CHAT_IDS for account N.",
+    )
+    .ids()
+    .backup(),
+    row(
+        "TG_ACCOUNT_<N>_INCLUDE_CHAT_TITLE_PATTERNS",
+        None,
+        "INCLUDE_CHAT_TITLE_PATTERNS for account N.",
     )
     .ids()
     .backup(),
@@ -1248,6 +1283,13 @@ pub(super) static ACCOUNT_SETTINGS: &[Setting] = &[
         "TG_ACCOUNT_<N>_SKIP_MEDIA_CHAT_IDS",
         None,
         "SKIP_MEDIA_CHAT_IDS for account N.",
+    )
+    .ids()
+    .backup(),
+    row(
+        "TG_ACCOUNT_<N>_SKIP_MEDIA_CHAT_TITLE_PATTERNS",
+        None,
+        "SKIP_MEDIA_CHAT_TITLE_PATTERNS for account N.",
     )
     .ids()
     .backup(),

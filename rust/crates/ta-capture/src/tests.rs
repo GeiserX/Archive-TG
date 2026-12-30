@@ -12,6 +12,7 @@ mod failure;
 mod forwards;
 mod log_lines;
 mod migration;
+mod names;
 mod parts;
 mod receipt;
 #[cfg(unix)]
@@ -20,7 +21,7 @@ mod staging;
 mod usernames;
 
 const CHAT: i64 = -1_000_000_000_007;
-const OWNER: i64 = 71;
+pub(crate) const OWNER: i64 = 71;
 
 #[test]
 fn a_batch_size_of_zero_or_less_is_one_message() {
@@ -141,7 +142,7 @@ fn topic(id: i32) -> e::ForumTopic {
 type Failure = fn() -> RpcError;
 
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     starts: Mutex<Vec<i32>>,
     lookups: Mutex<Vec<(PeerId, Option<PeerRef>)>>,
     migration_row: Option<e::Message>,
@@ -164,6 +165,11 @@ struct Fake {
     sweep_target: Option<PeerId>,
     /// That earlier chat always fails with this error.
     refused: Option<Failure>,
+    /// This SQL runs once, when that sweep reads its first page.
+    meanwhile: Mutex<Option<(Database, &'static str)>>,
+    /// This SQL runs once, when the first description is read. The chat has its
+    /// row then, and `describe` comes next.
+    described: Mutex<Option<(Database, &'static str)>>,
     /// The people that page carries.
     users: Vec<e::User>,
     /// This SQL runs when the supergroup is read. An empty one closes the archive.
@@ -257,6 +263,10 @@ impl Source for Fake {
     async fn page(&self, p: PeerRef, after: i32) -> Rpc<HistoryPage> {
         self.refusal("page")?;
         if let Some(target) = self.sweep_target {
+            let live = self.meanwhile.lock().unwrap().take();
+            if let Some((db, sql)) = live {
+                people::run(&db, sql.into()).await;
+            }
             if p.id == PeerId::chat(8).unwrap()
                 && let Some(error) = self.refused
             {
@@ -405,6 +415,10 @@ impl Source for Fake {
     }
     async fn description(&self, _: PeerRef) -> Rpc<(Option<String>, Option<i32>)> {
         self.refusal("description")?;
+        let live = self.described.lock().unwrap().take();
+        if let Some((db, sql)) = live {
+            people::run(&db, sql.into()).await;
+        }
         self.step("description")?;
         Ok((Some("Example forum".into()), Some(13)))
     }
@@ -554,7 +568,7 @@ fn forum_dialog() -> Dialog {
     }
 }
 
-fn client<'a>(
+pub(crate) fn client<'a>(
     source: Fake,
     db: &Database,
     account: i32,
@@ -1665,7 +1679,7 @@ fn rich(text: &str, part: bool) -> e::RichMessage {
     .into()
 }
 
-fn scripted(rows: Vec<e::Message>) -> Fake {
+pub(crate) fn scripted(rows: Vec<e::Message>) -> Fake {
     Fake {
         script: Some(rows),
         ..Default::default()
@@ -2547,6 +2561,43 @@ async fn skipped_chat_media_keeps_the_location_card_without_requesting_a_map() {
 }
 
 #[tokio::test]
+async fn a_title_media_skip_keeps_the_text_without_a_file_or_a_map() {
+    for (pattern, skipped) in [("for*", true), ("other*", false)] {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::from_map([
+            ("BACKUP_PATH", temp.path().to_str().unwrap()),
+            ("CHAT_IDS", &CHAT.to_string()),
+            ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", pattern),
+        ])
+        .unwrap();
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let archive = Archive::open(db.clone(), config.media_path.clone(), OWNER, 1, "A")
+            .await
+            .unwrap();
+        let mut file = raw(2);
+        file.message = "with a file".into();
+        file.media = Some(media(20));
+        let rows = vec![location(1, 1.5, 11, false), file.into()];
+        let mut history = client(scripted(rows), &db, archive.account_id(), &config);
+        let report = history.run(&archive).await.unwrap();
+        assert_eq!(report.messages, 2);
+        let Database::Sqlite(pool) = db else {
+            unreachable!()
+        };
+        let (texts, files): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM messages WHERE text='with a file'),
+                (SELECT count(*) FROM media)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((texts, files), (1, if skipped { 0 } else { 2 }));
+        assert_eq!(*history.source.saves.lock().unwrap() == 0, skipped);
+    }
+}
+
+#[tokio::test]
 async fn guessed_legacy_id_does_not_discard_a_completed_history_download() {
     let root = tempfile::tempdir().unwrap();
     let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -2794,7 +2845,10 @@ async fn deleted_account_time_keeps_six_fractional_digits() {
     .await
     .unwrap();
     let _clock = ta_clock::fix(at.and_utc());
-    store.describe(42, &dialog, None).await.unwrap();
+    store
+        .describe(42, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     let text: String = sqlx::query_scalar("SELECT account_deleted_at FROM chats WHERE id=42")
         .fetch_one(pool)
         .await
@@ -2824,7 +2878,10 @@ async fn the_dialog_sweep_writes_no_user_profile() {
     let mut dialog = forum_dialog();
     (dialog.kind, dialog.forum) = (ChatKind::default(), false);
     (dialog.last, dialog.username) = (Some("Example".into()), Some("example".into()));
-    store.describe(42, &dialog, None).await.unwrap();
+    store
+        .describe(42, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
         .fetch_one(pool)
         .await
@@ -2865,9 +2922,15 @@ async fn a_deleted_account_dialog_records_the_deletion_on_its_user_row() {
     dialog.name = String::new();
     let at = chrono::DateTime::from_timestamp(1_735_689_600, 0).unwrap();
     let _clock = ta_clock::fix(at);
-    store.describe(42, &dialog, None).await.unwrap();
+    store
+        .describe(42, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     dialog.phone = Some("200".into());
-    store.describe(43, &dialog, None).await.unwrap();
+    store
+        .describe(43, &dialog, NameGuard::Unguarded, None)
+        .await
+        .unwrap();
     type Row = (
         i64,
         Option<String>,

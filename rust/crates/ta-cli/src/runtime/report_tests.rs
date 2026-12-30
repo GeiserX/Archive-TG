@@ -584,3 +584,19 @@ async fn a_failed_backup_logs_its_cause() {
         ["ERROR - telegram_archive.scheduler - Scheduled backup failed: not connected to Telegram"]
     );
 }
+
+/// Titles are private, so the summary counts the patterns and prints none.
+#[test]
+fn the_start_summary_counts_title_patterns() {
+    let cfg = Config::from_map([
+        ("INCLUDE_CHAT_TITLE_PATTERNS", "secret*"),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "secret one,secret two"),
+    ])
+    .unwrap();
+    let lines = report::start_lines(&cfg);
+    assert_eq!(
+        lines.last().unwrap(),
+        "Title patterns [account 1]: +1 include / -0 exclude, 2 skip media"
+    );
+    assert!(!lines.join("\n").contains("secret"));
+}

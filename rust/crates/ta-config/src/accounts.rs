@@ -83,7 +83,12 @@ impl AccountConfig {
 
 impl AccountScopedConfig<'_> {
     pub fn should_download_media_for_chat(&self, chat_id: i64) -> bool {
-        self.base.media.download_media && !self.skip_media_chat_ids.contains(&chat_id)
+        self.base.media.download_media && !self.skips_media(chat_id)
+    }
+
+    /// As [Self::should_download_media_for_chat], with the chat's current title.
+    pub fn should_download_media_for_chat_titled(&self, id: i64, title: Option<&str>) -> bool {
+        self.base.media.download_media && !self.skips_media_titled(id, title)
     }
 
     pub fn normalize_filter_ids(&mut self, existing: &Ids) -> (usize, usize) {

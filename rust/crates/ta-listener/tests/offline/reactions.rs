@@ -3,13 +3,16 @@ use super::*;
 use std::time::Duration;
 use tokio::{sync::Notify, time};
 
-struct Live<'a> {
+pub(super) struct Live<'a> {
     feed: Feed,
     idle: &'a Notify,
 }
 
 impl<'a> Live<'a> {
-    fn new(idle: &'a Notify, envelopes: impl IntoIterator<Item = UpdateAndPeers>) -> Self {
+    pub(super) fn new(
+        idle: &'a Notify,
+        envelopes: impl IntoIterator<Item = UpdateAndPeers>,
+    ) -> Self {
         Self {
             feed: Feed {
                 queue: envelopes.into_iter().collect(),

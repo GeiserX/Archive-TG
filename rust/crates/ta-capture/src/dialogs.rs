@@ -13,7 +13,7 @@ use crate::{
 use cache::Proof;
 use std::{cmp::Reverse, collections::HashMap, time::Duration};
 use ta_backup::{Folder, Result, User};
-use ta_config::{AccountScopedConfig, ChatKind, FolderIncludeSnapshot, Ids};
+use ta_config::{AccountScopedConfig, ChatKind, FolderIncludeSnapshot, Ids, chat_match_name};
 use ta_telegram::{
     Backup, DialogCursor, Folder as Tab, Page, PeerId, PeerRef, Retry, tl::enums as e,
 };
@@ -40,6 +40,17 @@ pub(crate) struct Dialog {
 }
 
 impl Dialog {
+    /// The name title patterns see. None for a deleted or unnamed user.
+    pub fn match_title(&self) -> Option<String> {
+        if self.category() != "private" {
+            chat_match_name(Some(&self.name), None, None)
+        } else if self.deleted {
+            None
+        } else {
+            chat_match_name(None, Some(&self.name), self.last.as_deref())
+        }
+    }
+
     pub fn category(&self) -> &'static str {
         if self.kind.is_group {
             "group"
@@ -249,6 +260,13 @@ pub(crate) struct Catalog {
     pub unresolved: usize,
     pub followed: Ids,
     excluded: Ids,
+    /// The part of `excluded` that no exclude list names, only a title
+    /// pattern. It never authorizes a deletion.
+    title_excluded: Ids,
+    /// The archived chats and their names, as they were before discovery asked
+    /// Telegram, or as it stored them since. A chat that is not here had no row
+    /// then. None without title patterns: then nothing reads the names.
+    pub names: Option<HashMap<i64, ta_db::StoredName>>,
     // Excludes do not override exact CHAT_IDS entries. They only prevent
     // an unrequested peer from entering as an alternative spelling.
     excluded_alternates: Ids,
@@ -262,6 +280,13 @@ pub(crate) struct Catalog {
     pub in_both_lists: Ids,
     /// CHAT_IDS entries corrected from the session, before any scan.
     corrected: usize,
+}
+
+/// The outcome of a lookup of followed supergroups.
+pub(crate) struct Followed {
+    pub admitted: Ids,
+    /// Found, but a title pattern excludes them.
+    pub title_excluded: usize,
 }
 
 impl Catalog {
@@ -298,6 +323,35 @@ impl Catalog {
             Err(error) => return Err(error.into()),
         }
         Ok(catalog)
+    }
+
+    fn match_title(&self, id: i64, d: &Dialog) -> Option<String> {
+        let live = d.match_title();
+        let stored = || self.names.as_ref()?.get(&id)?.match_name();
+        // A partial user can lack a part of the name.
+        if d.partial {
+            stored().or(live)
+        } else {
+            live.or_else(stored)
+        }
+    }
+
+    /// Read the stored names, before Telegram is asked for the dialogs.
+    pub async fn read_names(
+        &mut self,
+        config: &AccountScopedConfig<'_>,
+        store: &Store,
+    ) -> ta_backup::Result<()> {
+        if config.has_title_patterns() {
+            let names = ta_db::chat_names(&store.db, store.account).await?;
+            self.names = Some(names.into_iter().collect());
+        }
+        Ok(())
+    }
+
+    /// The name title patterns see for this chat, if it is known.
+    pub fn title(&self, id: i64) -> Option<String> {
+        self.peers.get(&id).and_then(|d| self.match_title(id, d))
     }
 
     fn add_contacts(&mut self, answer: ta_telegram::Result<e::contacts::Contacts>) {
@@ -366,13 +420,15 @@ impl Catalog {
             .copied()
             .filter(|id| {
                 let d = &self.peers[id];
+                let title = self.match_title(*id, d);
+                let title = title.as_deref();
                 !self.excluded.contains(id)
                     && (d.archived && !self.primary.contains(id)) == archived
-                    && (config.should_backup_chat(*id, d.kind)
+                    && (config.should_backup_chat_titled(*id, d.kind, title)
                         || self.direct_admissions.contains(id)
                         || (d.archived
                             && self.primary.contains(id)
-                            && !config.explicitly_excluded(*id, d.kind)))
+                            && !config.is_excluded(*id, d.kind, title)))
             })
             .collect();
         if !archived {
@@ -470,13 +526,26 @@ impl Catalog {
 
     pub(crate) async fn admit_followed(
         &mut self,
+        config: &AccountScopedConfig<'_>,
         source: &impl Source,
         wanted: &Ids,
-    ) -> std::result::Result<Ids, CaptureError> {
+    ) -> std::result::Result<Followed, CaptureError> {
         self.lookup_followed(source, wanted).await?;
+        // The title is known only now. As with the exclude lists, a match
+        // keeps the supergroup out in whitelist mode too.
+        let title_excluded: Ids = wanted
+            .iter()
+            .copied()
+            .filter(|&id| {
+                config
+                    .exclude_title_patterns
+                    .matches(self.title(id).as_deref())
+            })
+            .collect();
         let admitted: Ids = wanted
             .iter()
             .copied()
+            .filter(|id| !title_excluded.contains(id))
             .filter(|id| {
                 self.peers
                     .get(id)
@@ -485,7 +554,10 @@ impl Catalog {
             .collect();
         self.primary.extend(&admitted);
         self.direct_admissions.extend(&admitted);
-        Ok(admitted)
+        Ok(Followed {
+            admitted,
+            title_excluded: title_excluded.len(),
+        })
     }
 
     pub(crate) fn only(&mut self, admitted: &Ids) {
@@ -757,9 +829,23 @@ impl Catalog {
     }
 
     pub(crate) fn insert(&mut self, id: i64, d: Dialog) {
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.peers.entry(id) {
-            self.order.push(id);
-            slot.insert(d);
+        use std::collections::hash_map::Entry;
+        match self.peers.entry(id) {
+            Entry::Vacant(slot) => {
+                self.order.push(id);
+                slot.insert(d);
+            }
+            // The complete user replaces the partial one. The first entry still
+            // says in which list the chat is, and its place there.
+            Entry::Occupied(mut slot) if slot.get().partial && !d.partial => {
+                let Dialog { archived, date, .. } = *slot.get();
+                slot.insert(Dialog {
+                    archived,
+                    date,
+                    ..d
+                });
+            }
+            Entry::Occupied(_) => {}
         }
     }
 
@@ -780,7 +866,7 @@ impl Catalog {
             *budget -= 1;
             let id = marked(&d.peer)?;
             // A partial primary peer can have complete evidence in the archive.
-            // insert() still keeps the regular dialog for capture.
+            // insert() still keeps the place of the regular dialog.
             if pending.is_some_and(|ids| !ids.contains(&id)) || self.excluded.contains(&id) {
                 continue;
             }
@@ -1122,6 +1208,7 @@ pub(crate) async fn discover(
     store: &Store,
 ) -> std::result::Result<Catalog, CaptureError> {
     let mut catalog = Catalog::with_folders(source.dialog_filters().await, owner, followed)?;
+    catalog.read_names(config, store).await?;
     if catalog.rules.iter().any(|f| f.contacts || f.others) {
         catalog.add_contacts(source.contacts().await);
     }
@@ -1191,7 +1278,7 @@ async fn admit_includes(
     // As for regular dialogs, global includes override per-type includes.
     // Only explicit IDs can cause a lookup outside the dialog lists.
     let mut includes = config.global.include_ids.clone();
-    if includes.is_empty() && config.global.include_folder_ids.is_empty() {
+    if !config.has_global_include() {
         for scope in [&config.private, &config.groups, &config.channels] {
             includes.extend(&scope.include_ids);
         }
@@ -1200,13 +1287,23 @@ async fn admit_includes(
         let inactive = config
             .include_ids()
             .difference(&includes)
-            .filter(|id| !folders.global_ids.contains(id))
+            .filter(|&&id| {
+                !folders.global_ids.contains(&id)
+                    && !config
+                        .include_title_patterns
+                        .matches(catalog.title(id).as_deref())
+            })
             .count();
         if inactive > 0 {
+            let set = if includes.is_empty() && config.global.include_folder_ids.is_empty() {
+                "INCLUDE_CHAT_TITLE_PATTERNS"
+            } else {
+                "a global include list"
+            };
             ta_say::say!(
                 Warn,
                 "telegram_backup",
-                "{inactive} per-type include ID(s) ignored because a global include list is set. Add these chats to the global list to back them up."
+                "{inactive} per-type include ID(s) ignored because {set} is set. Add these chats to the global list to back them up."
             );
         }
     }
@@ -1234,7 +1331,7 @@ async fn admit_includes(
             catalog
                 .peers
                 .get(id)
-                .is_some_and(|d| !config.explicitly_excluded(**id, d.kind))
+                .is_some_and(|d| !config.is_excluded(**id, d.kind, catalog.title(**id).as_deref()))
         })
         .copied()
         .collect();
@@ -1778,6 +1875,280 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    /// Group 1, channel 2, user 3 and bot 4, each with a title of its own.
+    fn titled() -> Catalog {
+        let mut catalog = Catalog::default();
+        for (id, name, kind) in [
+            (
+                -1,
+                "Gallery-DL cats",
+                ChatKind {
+                    is_group: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                -1_000_000_000_002,
+                "Daily News",
+                ChatKind {
+                    is_channel: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                3,
+                "Ann",
+                ChatKind {
+                    is_user: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                4,
+                "Gallery-DL bot",
+                ChatKind {
+                    is_bot: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let mut d = test_peer(id);
+            d.name = name.into();
+            d.last = (id == 3).then(|| "News".into());
+            d.kind = kind;
+            catalog.insert(id, d);
+        }
+        catalog
+    }
+
+    #[test]
+    fn title_patterns_select_dialogs_of_every_type() {
+        const CHANNEL: i64 = -1_000_000_000_002;
+        for (env, expected) in [
+            (
+                vec![("EXCLUDE_CHAT_TITLE_PATTERNS", "gallery-dl*")],
+                vec![CHANNEL, 3],
+            ),
+            // Priority orders the queue. It never brings a chat back.
+            (
+                vec![
+                    ("EXCLUDE_CHAT_TITLE_PATTERNS", "gallery-dl*"),
+                    ("PRIORITY_CHAT_IDS", "-1,3"),
+                    ("PERSONAL_PRIORITY_CHAT_IDS", "-1,4"),
+                ],
+                vec![CHANNEL, 3],
+            ),
+            (
+                vec![("INCLUDE_CHAT_TITLE_PATTERNS", "gallery-dl*")],
+                vec![-1, 4],
+            ),
+            // The first and the last name together.
+            (vec![("INCLUDE_CHAT_TITLE_PATTERNS", "ann news")], vec![3]),
+            (
+                vec![
+                    ("INCLUDE_CHAT_TITLE_PATTERNS", "*news"),
+                    ("EXCLUDE_CHAT_TITLE_PATTERNS", "daily*"),
+                    ("GLOBAL_INCLUDE_CHAT_IDS", "-1"),
+                ],
+                vec![-1, 3],
+            ),
+            (
+                vec![
+                    ("CHAT_IDS", "-1"),
+                    ("INCLUDE_CHAT_TITLE_PATTERNS", "*news"),
+                    ("EXCLUDE_CHAT_TITLE_PATTERNS", "gallery*"),
+                ],
+                vec![-1],
+            ),
+        ] {
+            let cfg = Config::from_map(env.iter().copied()).unwrap();
+            let scope = cfg.for_account(1).unwrap();
+            let mut listed: Vec<i64> = titled().list(false, &scope).iter().map(|u| u.id).collect();
+            let mut expected = expected;
+            listed.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(listed, expected, "{env:?}");
+        }
+    }
+
+    #[test]
+    fn a_user_without_a_live_name_is_judged_by_the_archived_one() {
+        let cfg = Config::from_map([("EXCLUDE_CHAT_TITLE_PATTERNS", "ann*")]).unwrap();
+        let scope = cfg.for_account(1).unwrap();
+        for (deleted, partial) in [(true, false), (false, true)] {
+            let mut catalog = titled();
+            let d = catalog.peers.get_mut(&3).unwrap();
+            d.name = "Shown".into();
+            (d.deleted, d.partial) = (deleted, partial);
+            let listed = |c: &Catalog| c.list(false, &scope).iter().any(|u| u.id == 3);
+            assert!(listed(&catalog));
+            let archived = ta_db::StoredName {
+                kind: "private".into(),
+                first_name: Some("Ann News".into()),
+                ..Default::default()
+            };
+            catalog.names = Some([(3, archived)].into());
+            assert!(!listed(&catalog));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_include_pattern_reports_only_the_per_type_ids_it_leaves_out() {
+        let cfg = Config::from_map([
+            ("INCLUDE_CHAT_TITLE_PATTERNS", "gallery-dl*"),
+            ("GROUPS_INCLUDE_CHAT_IDS", "-1"),
+            ("CHANNELS_INCLUDE_CHAT_IDS", "-1000000000002"),
+        ])
+        .unwrap();
+        let scope = cfg.for_account(1).unwrap();
+        let log = ta_say::capture();
+        admit_includes(&Direct::default(), &mut titled(), &scope)
+            .await
+            .unwrap();
+        assert_eq!(
+            log.take(),
+            [
+                "WARNING - telegram_archive.telegram_backup - 1 per-type include ID(s) ignored because INCLUDE_CHAT_TITLE_PATTERNS is set. Add these chats to the global list to back them up."
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_title_exclusion_also_stops_a_directly_fetched_include() {
+        for (pattern, admitted) in [("room*", false), ("other*", true)] {
+            let cfg = Config::from_map([
+                ("GLOBAL_INCLUDE_CHAT_IDS", "-7"),
+                ("EXCLUDE_CHAT_TITLE_PATTERNS", pattern),
+            ])
+            .unwrap();
+            let scope = cfg.for_account(1).unwrap();
+            let mut catalog = Catalog::default();
+            admit_includes(&Direct::default(), &mut catalog, &scope)
+                .await
+                .unwrap();
+            assert_eq!(catalog.title(-7).as_deref(), Some("Room 7"));
+            assert_eq!(!catalog.list(false, &scope).is_empty(), admitted);
+        }
+    }
+
+    // The regular list can hold a partial user, and the archived one the same
+    // user complete. The complete name decides, and the archive gets it.
+    #[tokio::test]
+    async fn a_complete_archived_duplicate_names_a_partial_regular_user() {
+        let store = store().await;
+        let ta_db::Database::Sqlite(pool) = &store.db else {
+            unreachable!()
+        };
+        sqlx::raw_sql(
+            "INSERT INTO chats(account_id,id,type,ref,first_name,last_synced_message_id)
+             VALUES(1,7,'private','a','Old',0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let cfg = Config::from_map([("INCLUDE_CHAT_TITLE_PATTERNS", "news*")]).unwrap();
+        let scope = cfg.for_account(1).unwrap();
+        let mut catalog = Catalog {
+            names: Some(
+                ta_db::chat_names(&store.db, 1)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        // A later partial entry does not replace the complete one.
+        for (tab, min, name) in [
+            (Tab::Main, true, "Part"),
+            (Tab::Archived, false, "News"),
+            (Tab::Archived, true, "Part"),
+        ] {
+            let mut row = dialog(7);
+            let (e::Dialog::Dialog(d), e::User::User(mut u)) = (&mut row, user(7)) else {
+                unreachable!()
+            };
+            d.peer = PeerId::user(7).unwrap().into();
+            (u.min, u.first_name) = (min, Some(name.into()));
+            let page = DialogPage {
+                dialogs: &[row],
+                messages: &[],
+                users: &[u.into()],
+                chats: &[],
+            };
+            catalog
+                .collect(page, Some((tab, &scope)), None, &mut 1)
+                .unwrap();
+        }
+        let listed = catalog.list(false, &scope);
+        assert_eq!(listed.iter().map(|u| u.id).collect::<Vec<_>>(), [7]);
+        assert_eq!(listed[0].first_name, "News");
+        assert!(catalog.list(true, &scope).is_empty());
+        assert!(!catalog.peers[&7].archived);
+        assert_eq!(catalog.in_both_lists, Ids::from([7]));
+        catalog.store_names(&store).await;
+        let stored = ta_db::chat_match_names(&store.db, 1).await.unwrap();
+        assert_eq!(stored, [(7, Some("News".to_owned()))]);
+    }
+
+    // Only a dialog list is evidence for an exclusion. The name of a chat that
+    // was fetched directly is stored all the same.
+    #[tokio::test]
+    async fn a_directly_fetched_chat_with_an_excluded_title_gets_its_new_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = store().await.db;
+        let archive = ta_backup::Archive::open(
+            db.clone(),
+            temp.path().join("a"),
+            crate::tests::OWNER,
+            1,
+            "A",
+        )
+        .await
+        .unwrap();
+        let ta_db::Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        sqlx::raw_sql(
+            "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+             VALUES(1,-7,'group','a','Old',0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let cfg = Config::from_map([
+            ("GLOBAL_INCLUDE_CHAT_IDS", "-7,-8"),
+            ("EXCLUDE_CHAT_TITLE_PATTERNS", "room*"),
+            ("EXCLUDE_DELETE_EXISTING", "true"),
+        ])
+        .unwrap();
+        let mut sweep = crate::tests::client(
+            crate::tests::scripted(vec![]),
+            &db,
+            archive.account_id(),
+            &cfg,
+        );
+        sweep.catalog = Catalog {
+            names: Some(
+                ta_db::chat_names(&db, archive.account_id())
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        admit_includes(&Direct::default(), &mut sweep.catalog, &sweep.config)
+            .await
+            .unwrap();
+        assert_eq!(sweep.run(&archive).await.unwrap().dialogs, 0);
+        let stored: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT id,title FROM chats")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, [(-7, Some("Room 7".into()))]);
     }
 
     #[tokio::test]

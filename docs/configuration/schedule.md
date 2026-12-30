@@ -108,8 +108,8 @@ Check these settings before you start the backup. At `LOG_LEVEL=INFO`, `DEBUG` o
 | Setting | What it can remove |
 | --- | --- |
 | `DELETION_MODE=hard` | Messages that Telegram reports as deleted, including their history and media. Use `soft` to keep and mark them. |
-| `EXCLUDE_DELETE_EXISTING=true` | Archived data for the chats whose exact ID is in an [exclude list](choosing-chats.md). |
-| `SKIP_MEDIA_DELETE_EXISTING=true` | Previously downloaded media for chats in `SKIP_MEDIA_CHAT_IDS`. |
+| `EXCLUDE_DELETE_EXISTING=true` | Archived data for the chats whose exact ID is in an [exclude list](choosing-chats.md), never for a title match. |
+| `SKIP_MEDIA_DELETE_EXISTING=true` | Previously downloaded media for chats whose exact ID is in `SKIP_MEDIA_CHAT_IDS`, never for a title match. |
 | `YOUTUBE_VIDEOS_DELETE_EXISTING=true` | Saved YouTube previews when `DOWNLOAD_YOUTUBE_VIDEOS=false`. |
 
 To keep existing data, use `DELETION_MODE=soft` and set all three `*_DELETE_EXISTING` switches to `false`. Each switch works independently of `DELETION_MODE`.

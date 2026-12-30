@@ -2,9 +2,9 @@
 //! Account-scoped discovery, profile enrichment and gap recovery.
 use crate::{dialogs::Dialog, migrations};
 use sqlx::Acquire;
-use ta_backup::Result;
+use ta_backup::{NameGuard, Result};
 use ta_config::Ids;
-use ta_db::{Database, SenderProfile, Stamp, begin_write, clean, fill, update};
+use ta_db::{Database, SenderProfile, Stamp, StoredName, begin_write, clean, fill, update};
 
 pub(crate) struct Store {
     pub db: Database,
@@ -131,13 +131,62 @@ impl Store {
         ))
     }
 
+    /// Only the name of a stored chat. This never adds a chat. It replaces only
+    /// the name that `seen` holds: another one was stored since and is newer.
+    pub async fn rename(&self, chat: i64, d: &Dialog, seen: &mut StoredName) -> Result<()> {
+        let pg = self.db.is_postgres();
+        let name = |s: &str| clean::text(pg, s, 255).to_string();
+        let mut new = seen.clone();
+        let (sql, [first, last], [old_first, old_last]) = if d.category() == "private" {
+            new.first_name = Some(name(&d.name));
+            new.last_name = d.last.as_deref().map(name);
+            (
+                "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2
+                 AND first_name IS NOT DISTINCT FROM $5 AND last_name IS NOT DISTINCT FROM $6",
+                [&new.first_name, &new.last_name],
+                [&seen.first_name, &seen.last_name],
+            )
+        } else {
+            new.title = Some(name(&d.name));
+            (
+                "UPDATE chats SET title=COALESCE($3,$4) WHERE account_id=$1 AND id=$2
+                 AND title IS NOT DISTINCT FROM COALESCE($5,$6)",
+                [&new.title, &None],
+                [&seen.title, &None],
+            )
+        };
+        let changed = with_pool!(self.db, p, {
+            let mut tx = begin_write(p).await?;
+            let done = sqlx::query(sql)
+                .bind(self.account)
+                .bind(chat)
+                .bind(first)
+                .bind(last)
+                .bind(old_first)
+                .bind(old_last)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            done.rows_affected()
+        });
+        if changed > 0 {
+            *seen = new;
+        }
+        Ok(())
+    }
+
+    /// The details of a stored chat. As in `rename`, the first and last name
+    /// change only together, and only while they are still the ones in `seen`, or
+    /// while there is no name when `seen` has no row.
     pub async fn describe(
         &self,
         chat: i64,
         d: &Dialog,
+        seen: NameGuard<'_>,
         details: Option<(Option<String>, Option<i32>)>,
     ) -> Result<()> {
         let private = d.category() == "private";
+        let (guard, stored) = seen.parts();
         let known = details.is_some();
         let (mut description, count) = details.unwrap_or_default();
         let pg = self.db.is_postgres();
@@ -164,12 +213,16 @@ impl Store {
             let mut tx = begin_write(p).await?;
             sqlx::query(concat!(
                 "UPDATE chats SET
-                first_name=",
+                first_name=CASE WHEN $13=0 OR ($13=1 AND COALESCE(first_name,'')=''
+                    AND COALESCE(last_name,'')='') OR ($13=2 AND first_name IS NOT DISTINCT FROM $14
+                    AND last_name IS NOT DISTINCT FROM $15) THEN ",
                 update!("first_name", "$12", "$3", "first_name"),
-                ",
-                last_name=",
+                " ELSE first_name END,
+                last_name=CASE WHEN $13=0 OR ($13=1 AND COALESCE(first_name,'')=''
+                    AND COALESCE(last_name,'')='') OR ($13=2 AND first_name IS NOT DISTINCT FROM $14
+                    AND last_name IS NOT DISTINCT FROM $15) THEN ",
                 update!("last_name", "$5", "$3", "last_name"),
-                ",
+                " ELSE last_name END,
                 username=",
                 update!("username", "$4", "$3", "username"),
                 ",
@@ -193,6 +246,9 @@ impl Store {
             .bind(i32::from(known))
             .bind(&description)
             .bind(first)
+            .bind(guard)
+            .bind(stored.and_then(|s| s.first_name.as_deref()))
+            .bind(stored.and_then(|s| s.last_name.as_deref()))
             .execute(&mut *tx)
             .await?;
             // A deleted account sends no more messages, so no sender write

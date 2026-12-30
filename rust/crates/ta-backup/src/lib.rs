@@ -21,7 +21,7 @@ use std::{
     },
 };
 use store::Tx;
-use ta_db::{Database, clean};
+use ta_db::{Database, StoredName, clean};
 
 /// Match the entire account and chat components, including the final delimiter.
 pub fn reaction_prefix(account: i32, chat: i64) -> String {
@@ -306,12 +306,47 @@ pub struct Folder {
     pub chat_ids: Vec<i64>,
 }
 
+/// What a client knows about the stored name of a chat from before it asked for
+/// the dialogs.
+#[derive(Clone, Copy, Debug)]
+pub enum NameGuard<'a> {
+    /// The client did not look. A sweep always stores the name of the dialog.
+    Unguarded,
+    /// The chat had no row. A name in the row now is newer than the dialog, so
+    /// a sweep names only a new row or one that still has no name.
+    Absent {
+        /// The first and last name in the dialog of a private chat. A new row
+        /// gets both at once, so a rename stored later is not taken for a half.
+        person: Option<(&'a str, Option<&'a str>)>,
+    },
+    /// The chat had this name. A sweep replaces a title only while it is still
+    /// this one, and leaves the name of a private chat to the client.
+    Present(&'a StoredName),
+}
+
+impl<'a> NameGuard<'a> {
+    /// The variant as SQL sees it, 0 to 2 in the order above, and the name.
+    pub fn parts(self) -> (i32, Option<&'a StoredName>) {
+        match self {
+            Self::Unguarded => (0, None),
+            Self::Absent { .. } => (1, None),
+            Self::Present(name) => (2, Some(name)),
+        }
+    }
+}
+
 /// History yields one message at a time in strictly ascending order. Report
 /// cooperative cancellation with Error::Interrupted from next_message.
 pub trait Client {
     /// Available for both sweep and listener upserts. None means private.
     fn shared_dialog(&self, _peer: i64) -> Option<SharedDialog<'_>> {
         None
+    }
+    /// The stored name of this chat from before the client asked for the
+    /// dialogs. It decides whether a sweep can replace the name that is stored
+    /// now, which another writer can have stored since.
+    fn stored_name(&self, _peer: i64) -> NameGuard<'_> {
+        NameGuard::Unguarded
     }
     /// How many times a history sweep asks for a file that came back
     /// short. 9.x tries a file in one loop of MEDIA_REFRESH_MAX_ATTEMPTS, 3
@@ -839,7 +874,8 @@ impl Archive {
         let shared = client.shared_dialog(chat);
         let forum = shared.is_some_and(|d| d.forum);
         let mut tx = self.writer().await?;
-        let details = tx.chat(self.account, peer, shared, Some(archived), now);
+        let seen = client.stored_name(chat);
+        let details = tx.chat(self.account, peer, shared, seen, Some(archived), now);
         if !details_stored(details.await)? {
             tx = self.writer().await?;
             tx.bare_chat(self.account, chat, shared, now).await?;
@@ -1311,8 +1347,15 @@ impl Listener<'_> {
             item.media = None;
         }
         let mut tx = db.writer().await?;
-        tx.chat(db.account, peer, client.shared_dialog(chat), None, now)
-            .await?;
+        tx.chat(
+            db.account,
+            peer,
+            client.shared_dialog(chat),
+            NameGuard::Unguarded,
+            None,
+            now,
+        )
+        .await?;
         if let Some(profile) = item.metadata.as_ref().and_then(|f| f.sender.as_ref()) {
             tx.profile(item.message.sender.id, profile, now).await?;
         } else if item.metadata.is_none() && item.message.sender.id > 0 {

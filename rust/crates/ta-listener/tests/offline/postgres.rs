@@ -62,9 +62,136 @@ pub(super) async fn cluster() -> (Cluster, Database) {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_media_only_rename_is_stored_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_media_only_rename_is_stored(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_replayed_rename_keeps_the_current_title_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_replayed_rename_keeps_the_current_title(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn title_excluded_chat_is_left_alone_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::title_excluded_chat_is_left_alone(db.clone()).await;
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn stored_exclusions_postgres() {
     let (_cluster, db) = cluster().await;
     super::excludes::stored_exclusions(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_followed_supergroup_obeys_the_exclusions_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_followed_supergroup_obeys_the_exclusions(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn an_exact_entry_wins_beside_an_archived_user_with_its_number_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::an_exact_entry_wins_beside_an_archived_user_with_its_number(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_corrected_entry_wins_over_the_exclusions_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_corrected_entry_wins_over_the_exclusions(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_rename_before_the_first_row_is_kept_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_rename_before_the_first_row_is_kept(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_row_of_another_writer_decides_by_its_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_row_of_another_writer_decides_by_its_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_partial_user_fills_the_row_of_another_writer_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_partial_user_fills_the_row_of_another_writer(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_partial_user_erases_no_name_of_another_writer_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_partial_user_erases_no_name_of_another_writer(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn an_include_pattern_keeps_the_complete_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::an_include_pattern_keeps_the_complete_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_user_without_a_name_keeps_the_part_told_before_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_user_without_a_name_keeps_the_part_told_before(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn partial_users_complete_a_name_before_the_first_row_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::partial_users_complete_a_name_before_the_first_row(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn an_unchanged_message_keeps_the_waiting_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::an_unchanged_message_keeps_the_waiting_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_partial_user_keeps_the_complete_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_partial_user_keeps_the_complete_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn every_update_follows_the_name_of_another_writer_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::every_update_follows_the_name_of_another_writer(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_partial_user_completes_a_stored_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_partial_user_completes_a_stored_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_private_chat_is_matched_by_the_name_of_the_person_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_private_chat_is_matched_by_the_name_of_the_person(db).await;
 }
 
 /// A chat purge locks the chat row before it deletes children. A hard

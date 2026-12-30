@@ -2654,3 +2654,42 @@ async fn each_long_wait_of_the_retry_pass_has_one_line_with_the_name_of_9x() {
     waited(&said[0], "_fetch_media_bytes_bounded");
     assert_eq!(said[1], end("_fetch_media_bytes_bounded"));
 }
+
+/// The retry reads stored names. A match is marked, not downloaded, and comes
+/// back when the pattern goes.
+#[tokio::test]
+async fn a_title_media_skip_marks_pending_rows_and_a_later_run_clears_them() {
+    let (dir, db) = fixture().await;
+    sql(
+        &db,
+        "UPDATE media SET downloaded=0;
+         UPDATE chats SET title='Saved Messages',first_name='My GIFs',last_name='input' WHERE id=8;",
+    )
+    .await;
+    let read = async |db: &Database| -> Vec<(i64, Option<String>)> {
+        rows!(
+            db,
+            fetch_all,
+            "SELECT chat_id,skip_reason FROM media WHERE account_id=1 ORDER BY chat_id"
+        )
+        .unwrap()
+    };
+    for (pattern, queued, reason) in [("my gifs input", 1, Some("filtered")), ("other", 2, None)] {
+        let cfg = Config::from_map([
+            ("BACKUP_PATH", dir.path().to_str().unwrap()),
+            ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", pattern),
+        ])
+        .unwrap();
+        let skip = super::super::skipped(&db, 1, &cfg.accounts[0])
+            .await
+            .unwrap();
+        assert!(skip.listed.is_empty());
+        let pass = Pass {
+            skip: &skip.all,
+            ..pass(&db, &cfg)
+        };
+        let work = pass.queue(&mut Report::default()).await.unwrap();
+        assert_eq!(work.len(), queued);
+        assert_eq!(read(&db).await, [(7, None), (8, reason.map(str::to_owned))]);
+    }
+}

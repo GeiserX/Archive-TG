@@ -153,6 +153,7 @@ impl<'a> Listener<'a> {
             // keep this account from listening.
             let _ = self.drain_reactions(client, &mut window).await;
             for (message, cut) in self.restore_cuts().await? {
+                self.reconcile_pending(message.0).await?;
                 if !self.allows(message.0, None) {
                     // Only the journal row goes.
                     let none = serde_json::Value::Null;
@@ -539,6 +540,7 @@ impl Listener<'_> {
             return Err(Error::Invalid);
         }
         let chat = peer.id.bot_api_dialog_id().ok_or(Error::Invalid)?;
+        self.reconcile_pending(chat).await?;
         if !self.allows(chat, None) {
             return Ok(());
         }

@@ -475,6 +475,46 @@ async fn gap_exclusions_warn_only_when_the_exclusion_applies() {
     );
 }
 
+#[tokio::test]
+async fn gap_fill_reads_the_stored_titles() {
+    let mut f = Fixture::new(&[1, 5]).await;
+    f.seed(1, 20, &[1, 5]).await;
+    sqlx::raw_sql("UPDATE chats SET title='Saved Messages',first_name='Ann' WHERE id=17; UPDATE chats SET first_name='Bob' WHERE id=20")
+        .execute(f.pool())
+        .await
+        .unwrap();
+    for (key, expected, line) in [
+        (
+            "EXCLUDE_CHAT_TITLE_PATTERNS",
+            vec![20],
+            Some("Gap-fill skipped 1 stored chat(s) excluded by title pattern."),
+        ),
+        ("INCLUDE_CHAT_TITLE_PATTERNS", vec![CHAT], None),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", vec![CHAT, 20], None),
+    ] {
+        f.config = Config::from_map([(key, "ann")]).unwrap();
+        let log = ta_say::capture();
+        let mut scan = f.scan([]);
+        assert_eq!(scan.chats(None).await.unwrap(), expected, "{key}");
+        let said = log.take();
+        assert_eq!(said.len(), usize::from(line.is_some()), "{said:?}");
+        assert!(line.is_none_or(|l| said[0].ends_with(l)), "{said:?}");
+        assert_eq!(scan.chats(Some(CHAT)).await.unwrap(), [CHAT]);
+        let named = log.take().join("");
+        assert_eq!(
+            named.contains("is excluded by a title pattern"),
+            line.is_some(),
+            "{named}"
+        );
+        ta_db::observe_stored_titles(&f.db, 1, &mut scan.config.filters)
+            .await
+            .unwrap();
+        let skipped = key.starts_with("SKIP");
+        assert_eq!(scan.config.should_download_media_for_chat(CHAT), !skipped);
+        assert!(scan.config.should_download_media_for_chat(20));
+    }
+}
+
 #[path = "../../../../ci/capture_exclusions.rs"]
 mod capture_exclusions;
 

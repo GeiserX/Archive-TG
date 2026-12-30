@@ -19,7 +19,7 @@ use indexmap::IndexMap;
 use reactions::{Pending, Snapshot};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use ta_backup::{Archive, Client, Update, User, set_aside};
@@ -48,6 +48,17 @@ impl ScopeReload {
     pub fn request(&self) {
         self.0.notify_one();
     }
+}
+
+/// What the tests see of the writes of a listener. Production builds have none.
+#[cfg(feature = "test-probe")]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Probe {
+    /// A message has read the names and now asks for the write lock.
+    pub saving: tokio::sync::Notify,
+    /// The messages judged again by the name of a row that came meanwhile.
+    pub renamed: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +134,15 @@ pub struct Listener<'a> {
     owner: i64,
     tracked: Ids,
     excluded: Ids,
+    /// Chats whose current title matches an exclude pattern. It follows
+    /// renames, unlike `excluded`, which holds what the id lists name.
+    title_excluded: Ids,
+    /// CHAT_IDS as written and as corrected. A correction can turn an entry
+    /// into an archived user with the same number, so both forms count.
+    listed: Ids,
+    /// The last name of each chat that had no row to store it. The message
+    /// that creates the row stores it. A row with a name replaces it.
+    unstored: HashMap<i64, Value>,
     followed: Ids,
     polls: IndexMap<i64, PollTargets>,
     stats: Stats,
@@ -147,6 +167,8 @@ pub struct Listener<'a> {
     refused: Vec<i64>,
     // The chats that the limiter blocked, for the line at the end.
     blocked: IndexMap<i64, guard::Block>,
+    #[cfg(feature = "test-probe")]
+    probe: Arc<Probe>,
 }
 
 /// When an envelope came. A new try keeps it.
@@ -242,6 +264,9 @@ impl<'a> Listener<'a> {
             owner,
             tracked: Ids::new(),
             excluded: Ids::new(),
+            title_excluded: Ids::new(),
+            listed: Ids::new(),
+            unstored: HashMap::new(),
             followed: Ids::new(),
             polls: IndexMap::new(),
             stats: Stats::default(),
@@ -257,6 +282,8 @@ impl<'a> Listener<'a> {
             standalone: None,
             refused: Vec::new(),
             blocked: IndexMap::new(),
+            #[cfg(feature = "test-probe")]
+            probe: Arc::default(),
         };
         this.reload_scope().await?;
         this.note_away(ta_clock::now()).await?;
@@ -267,6 +294,12 @@ impl<'a> Listener<'a> {
     }
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    #[cfg(feature = "test-probe")]
+    #[doc(hidden)]
+    pub fn probe(&self) -> Arc<Probe> {
+        self.probe.clone()
     }
 
     /// A handle that applies a scope change to this listener while it runs.
@@ -302,29 +335,175 @@ impl<'a> Listener<'a> {
             .get_or_insert_with(|| tokio::sync::broadcast::channel(256).0)
             .subscribe()
     }
-    fn allows(&self, chat: i64, kind: Option<ChatKind>) -> bool {
-        let filters = &self.config.filters;
-        if filters.whitelist_mode() {
-            return filters.chat_ids.contains(&chat) || self.followed.contains(&chat);
+    /// Whether an exclude list or an exclude title pattern stops this chat. An
+    /// exact CHAT_IDS entry wins over both.
+    fn is_excluded(&self, chat: i64) -> bool {
+        self.excluded.contains(&chat)
+            || (self.title_excluded.contains(&chat) && !self.listed.contains(&chat))
+    }
+
+    /// Another writer can have added the row of a chat since an update told its
+    /// name. A name in that row then decides, as after a restart. Call this
+    /// before the filters decide about a chat. It reads nothing unless a name
+    /// waits. True for a row without a name, which still needs the waiting one.
+    async fn reconcile_pending(&mut self, chat: i64) -> Result<bool> {
+        if !self.unstored.contains_key(&chat) {
+            return Ok(false);
         }
+        let row = self.stored_name(chat).await?;
+        if let Some(Some(_)) = row {
+            self.reload_scope().await?;
+        }
+        Ok(row == Some(None))
+    }
+
+    fn observe_title(&mut self, chat: i64, title: Option<&str>) {
+        if self.config.filters.exclude_title_patterns.matches(title) {
+            self.title_excluded.insert(chat);
+        } else {
+            self.title_excluded.remove(&chat);
+        }
+        self.config.filters.observe_title(chat, title);
+    }
+
+    /// Follow the chat's current title before the filters decide about it, so a
+    /// rename takes effect at once. Returns the title, if this update tells it.
+    async fn note_title(
+        &mut self,
+        chat: i64,
+        msg: Message<'_>,
+        peers: &Peers<'_>,
+    ) -> Result<Option<String>> {
+        if !self.config.filters.has_title_patterns() {
+            return Ok(None);
+        }
+        let unnamed = self.reconcile_pending(chat).await?;
+        let mut identity = store::identity(self.db.is_postgres(), peers, chat);
+        // The envelope has the newest title. An old rename can be replayed.
+        if identity.is_null()
+            && let Some(title) = msg.new_title()
+        {
+            identity = json!({"title":title});
+        }
+        let partial = identity["min"] == true;
+        // A partial user fills only the empty parts of a stored name. The name
+        // that results decides, as after a restart.
+        if partial
+            && store::has_name(&identity)
+            && let Some(title) = self.fill_name(chat, &identity).await?
+        {
+            self.unstored.remove(&chat);
+            self.observe_title(chat, Some(&title));
+            return Ok(Some(title));
+        }
+        let name = |identity: &Value| {
+            let field = |name: &str| identity[name].as_str();
+            ta_config::chat_match_name(field("title"), field("first_name"), field("last_name"))
+        };
+        // Without a row, it completes what an earlier user told. The name that
+        // results is the one [Self::save] stores, so it decides.
+        let mut completes = false;
+        if partial
+            && store::has_name(&identity)
+            && let Some(told) = self.unstored.get(&chat)
+        {
+            if told["min"] == true {
+                store::complete(&mut identity, told);
+                completes = true;
+            } else {
+                // It only fills the empty parts of a user that is not partial.
+                // The result is not partial either, so no later part weakens it.
+                let mut filled = told.clone();
+                store::complete(&mut filled, &identity);
+                if name(&filled) != name(told) {
+                    identity = filled;
+                    completes = true;
+                }
+            }
+        }
+        // Without a part of the name, it tells nothing about a known chat.
+        if partial && !completes && self.tracked.contains(&chat) {
+            return Ok(None);
+        }
+        let title = name(&identity);
+        // Without a row, an earlier update can have told the complete name. It
+        // also decides when this update tells no name at all.
+        if !completes
+            && (partial || title.is_none())
+            && let Some(told) = self.unstored.get(&chat)
+            && told["min"] != true
+        {
+            return Ok(name(told));
+        }
+        if title.is_none() {
+            return Ok(None);
+        }
+        let filters = &self.config.filters;
+        let matches = filters.exclude_title_patterns.matches(title.as_deref());
+        // Nor does a partial name lift what another name decided.
+        if partial
+            && !completes
+            && ((self.title_excluded.contains(&chat) && !matches)
+                || (filters.title_changes_media_skip(chat, title.as_deref())
+                    && !filters.skip_media_title_patterns.matches(title.as_deref())))
+        {
+            return Ok(title);
+        }
+        let changes = matches != self.title_excluded.contains(&chat)
+            || filters.title_changes_media_skip(chat, title.as_deref());
+        // A later partial user can lack the part that an include pattern needs.
+        // It can also complete a partial name that decides nothing yet.
+        let waits = (partial || !filters.include_title_patterns.is_empty())
+            && !self.tracked.contains(&chat);
+        // The rest of this update can be left out. Without its name, a
+        // restart and the offline commands would judge the chat by the old one.
+        // A partial user must not replace a row that came just now. It lacks
+        // parts of the name, and [Self::save] fills that row under the lock.
+        if !partial && (changes || unnamed) && self.rename(chat, &identity).await? {
+            self.unstored.remove(&chat);
+        } else if changes || waits || self.unstored.contains_key(&chat) {
+            self.unstored.insert(chat, identity);
+        }
+        self.observe_title(chat, title.as_deref());
+        Ok(title)
+    }
+
+    fn allows(&self, chat: i64, kind: Option<ChatKind>) -> bool {
+        self.admits(chat, kind, None)
+    }
+
+    fn admits(&self, chat: i64, kind: Option<ChatKind>, title: Option<&str>) -> bool {
+        let filters = &self.config.filters;
         // Updates such as deletions have no type. Never let an excluded
         // stored peer fall through to the explicit-include fallback.
-        if self.excluded.contains(&chat) {
+        if self.is_excluded(chat) {
             return false;
+        }
+        if filters.whitelist_mode() {
+            return filters.chat_ids.contains(&chat) || self.followed.contains(&chat);
         }
         if self.tracked.contains(&chat) {
             return true;
         }
         if let Some(kind) = kind {
-            return filters.should_backup_chat(chat, kind);
+            return filters.should_backup_chat_titled(chat, kind, title);
+        }
+        // Without a type, only the per-type exclude lists cannot be checked.
+        if filters.global.exclude_ids.contains(&chat)
+            || filters.exclude_title_patterns.matches(title)
+        {
+            return false;
         }
         let folders = filters.folder_snapshot();
+        if filters.has_global_include() {
+            return filters.global.include_ids.contains(&chat)
+                || folders.global_ids.contains(&chat)
+                || filters.include_title_patterns.matches(title);
+        }
         [
-            &filters.global.include_ids,
             &filters.private.include_ids,
             &filters.groups.include_ids,
             &filters.channels.include_ids,
-            &folders.global_ids,
             &folders.private_ids,
             &folders.group_ids,
             &folders.channel_ids,
@@ -376,6 +555,7 @@ impl<'a> Listener<'a> {
             &json!({"poll":ta_messages::extract_media_poll(&state)}),
         );
         for (chat, id, topic) in targets {
+            self.reconcile_pending(chat).await?;
             if self.allows(chat, None) && !self.skip(chat, topic) {
                 self.stats.snapshots_kept += self.snapshots(chat, id, &observed).await?;
             }
@@ -397,8 +577,11 @@ impl<'a> Listener<'a> {
             self.stats.deletions_skipped += ids.len() as u64;
             return Ok(removed);
         }
-        if known.is_some_and(|c| !self.allows(c, None)) {
-            return Ok(removed);
+        if let Some(chat) = known {
+            self.reconcile_pending(chat).await?;
+            if !self.allows(chat, None) {
+                return Ok(removed);
+            }
         }
         for &id in ids {
             self.stats.deletions_received += 1;
@@ -410,6 +593,7 @@ impl<'a> Listener<'a> {
                     None => continue,
                 },
             };
+            self.reconcile_pending(chat).await?;
             if !self.allows(chat, None) {
                 continue;
             }
@@ -484,13 +668,16 @@ impl<'a> Listener<'a> {
         let chat = msg.chat();
         let service = matches!(msg, Message::Service(_));
         let kind = peers.kind(chat);
+        let title = self.note_title(chat, msg, peers).await?;
+        let title = title.as_deref();
         if (service && !cfg.listen_chat_actions)
             || (edit && !cfg.listen_edits)
-            || !self.allows(chat, if service { None } else { kind })
+            || !self.admits(chat, if service { None } else { kind }, title)
             // A service action needs an explicit include for first contact,
             // but a known type can still rule the chat out.
             || kind.is_some_and(|kind| {
-                self.config.filters.capture_decision(chat, kind) == CaptureDecision::Excluded
+                self.config.filters.capture_decision(chat, kind, title)
+                    == CaptureDecision::Excluded
             })
         {
             return Ok(());
@@ -549,18 +736,40 @@ impl<'a> Listener<'a> {
                 clean::fix(pg, mime, 100);
             }
         }
-        let replacing = own.as_deref().unwrap_or(&self.replacing);
         let mut lost: Option<Vec<store::Lost>> = None;
         let (outcome, storage, stored) = loop {
+            let replacing = own.as_deref().unwrap_or(&self.replacing);
             let media = file.as_ref().map(|f| (f, replacing));
             let first = lost.is_none();
             let how = (edit, cut.as_ref(), lost.as_mut());
             match self.save(client, &msg, peers, &row, how, media).await {
                 // Again, with each detail on its own: only the refused one is lost.
                 Err(error) if first && error.refused().is_some() => lost = Some(vec![]),
+                // The row came just now. Its name decides about this message too.
+                Ok((store::Outcome::Renamed, ..)) => {
+                    #[cfg(feature = "test-probe")]
+                    self.probe
+                        .renamed
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.note_title(chat, msg, peers).await?;
+                    if self.is_excluded(chat) {
+                        return Ok(());
+                    }
+                }
                 result => break result?,
             }
         };
+        // The chat has a row now. Its next update can come without a title. An
+        // unchanged message can have undone the name with the rest, so the name
+        // still waits. If the row has one, [Self::reconcile_pending] forgets it.
+        if !matches!(outcome, store::Outcome::Missing) {
+            if !matches!(outcome, store::Outcome::Unchanged) {
+                self.unstored.remove(&chat);
+            }
+            if service {
+                self.tracked.insert(chat);
+            }
+        }
         for (what, code) in lost.into_iter().flatten() {
             set_aside("telegram_archive.listener", what, id, &code);
             self.stats.errors += 1;
@@ -684,7 +893,8 @@ impl<'a> Listener<'a> {
                 .await?;
             if let Some(media) = picture {
                 row["media"] = media;
-            } else {
+            } else if self.config.should_download_media_for_chat(chat) {
+                // The worker has the filters of the start, without this title.
                 let key = format!("map:{chat}:{id}");
                 self.files.push((chat, id), key, Work::Map(loc));
             }
@@ -811,7 +1021,8 @@ impl<'a> Listener<'a> {
             self.outlet().completed(message, Some(&name), None);
             return Ok(());
         };
-        let kept = !self.excluded.contains(&message.0);
+        self.reconcile_pending(message.0).await?;
+        let kept = !self.is_excluded(message.0);
         let full = full.as_ref().filter(|_| kept);
         let msg = full.map(|m| Message::Regular(m));
         let mut row = msg.map_or(Value::Null, |m| {
@@ -1056,6 +1267,7 @@ impl<'a> Listener<'a> {
                     }
                     Event::Pins { peer, pinned, ids } => {
                         let chat = peer.bot_api_dialog_id().ok_or(Error::Invalid)?;
+                        self.reconcile_pending(chat).await?;
                         if self.allows(chat, None) {
                             self.stats.pins += ids.len() as u64;
                             for &id in ids {
@@ -1070,6 +1282,7 @@ impl<'a> Listener<'a> {
                     }
                     Event::Reactions(r) if cfg.listen_reactions => {
                         let chat = marked(&r.peer);
+                        self.reconcile_pending(chat).await?;
                         if self.allows(chat, None)
                             && !self.skip(chat, r.top_msg_id.map(i64::from))
                             && let Some(counts) = wire::counts(&r.reactions)
@@ -1145,12 +1358,16 @@ impl<'a> Listener<'a> {
         client: &mut impl Client,
         pending: impl Iterator<Item = (&'s (i64, i64), &'s Snapshot)>,
     ) -> Result<()> {
+        let pending: Vec<_> = pending.collect();
+        for (key, _) in &pending {
+            self.reconcile_pending(key.0).await?;
+        }
         let mut writer = self.archive.listener();
         let mut snapshots = IndexMap::new();
         let pg = self.db.is_postgres();
         for (&(chat, id), snapshot) in pending {
             // A journaled reaction may predate a restart or scope reload.
-            if self.excluded.contains(&chat) {
+            if self.is_excluded(chat) {
                 continue;
             }
             writer

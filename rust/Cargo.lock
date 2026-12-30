@@ -4379,6 +4379,7 @@ dependencies = [
  "ta-config",
  "ta-db",
  "ta-jobs",
+ "ta-listener",
  "ta-media",
  "ta-media-db",
  "ta-messages",

@@ -66,6 +66,7 @@ fn candidates(
     stored: Vec<(i64, i64)>,
     completed: &[i64],
     followed: &Ids,
+    title: impl Fn(i64) -> Option<String>,
 ) -> Ids {
     for (old, target) in stored {
         live.entry(old).or_insert(target);
@@ -83,7 +84,12 @@ fn candidates(
                 && ![&config.global, &config.groups, &config.channels]
                     .iter()
                     .any(|scope| scope.include_ids.contains(&id))
-                && !config.should_backup_chat(id, group)
+                && {
+                    let title = title(id);
+                    let title = title.as_deref();
+                    !config.exclude_title_patterns.matches(title)
+                        && !config.should_backup_chat_titled(id, group, title)
+                }
         })
         .collect()
 }
@@ -116,6 +122,7 @@ impl<S: Source> TelegramClient<'_, S> {
             stored,
             &self.report.completed,
             &self.catalog.followed,
+            |id| self.catalog.title(id),
         );
         if new.is_empty() {
             return Ok((0, 0));
@@ -139,10 +146,15 @@ impl<S: Source> TelegramClient<'_, S> {
                 "Could not persist followed migrations. Attempting capture this run."
             );
         }
-        let admitted = self.catalog.admit_followed(&self.source, &new).await?;
-        self.report.unresolved += new.len() - admitted.len();
-        self.catalog.only(&admitted);
-        Ok((new.len(), admitted.len()))
+        let found = self
+            .catalog
+            .admit_followed(&self.config, &self.source, &new)
+            .await?;
+        self.catalog.store_names(&self.store).await;
+        let adopted = new.len() - found.title_excluded;
+        self.report.unresolved += adopted - found.admitted.len();
+        self.catalog.only(&found.admitted);
+        Ok((adopted, found.admitted.len()))
     }
 }
 
@@ -192,7 +204,14 @@ mod tests {
         let live = BTreeMap::from([(-1, A), (-2, A)]);
         let stored = vec![(-1, B), (-3, A)];
         let select = |done: &[i64], followed: &Ids| {
-            candidates(&config, live.clone(), stored.clone(), done, followed)
+            candidates(
+                &config,
+                live.clone(),
+                stored.clone(),
+                done,
+                followed,
+                |_| None,
+            )
         };
         assert_eq!(select(&[], &Ids::new()), Ids::from([A]));
         assert!(select(&[A], &Ids::new()).is_empty());
@@ -210,7 +229,15 @@ mod tests {
             let cfg = Config::from_map([("CHAT_TYPES", "private"), (key, value)]).unwrap();
             let config = cfg.for_account(1).unwrap();
             assert!(
-                candidates(&config, live.clone(), stored.clone(), &[], &Ids::new()).is_empty(),
+                candidates(
+                    &config,
+                    live.clone(),
+                    stored.clone(),
+                    &[],
+                    &Ids::new(),
+                    |_| None
+                )
+                .is_empty(),
                 "{key}"
             );
         }

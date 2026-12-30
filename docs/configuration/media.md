@@ -20,7 +20,7 @@ With no media settings, the backup downloads every media type up to 100 MB per f
 
 Some kinds of media have no file. The backup stores them as rows and never downloads anything for them: `contact`, `geo`, `venue`, `dice`, `invoice`, `story`, `giveaway`, `giveaway_results`, `geo_live`, `game` and `unsupported`. What they hold lives in the message data, under a key named after the kind: a location's coordinates under `geo`, a contact's name, phone and vCard under `contact`, a poll's question, answers and results under `poll` as first captured, and so on. A poll's later votes and closing are kept beside it as [snapshots](../reference/api.md#poll-and-link-preview-snapshots). The backup and the listener both keep them, and a download filter never drops them. For messages archived before these details were kept, run [`backfill-details`](../operations/maintenance.md#fill-old-locations-contacts-polls-and-edit-flags).
 
-A location, a venue and a live location are the exception: the backup also keeps the small map picture Telegram's own servers render for the point, as the official apps show it, in the chat's media folder as `map_<16 hex>.jpg` or `.png`. It is one request per location, made once. It follows `DOWNLOAD_MEDIA` and `SKIP_MEDIA_CHAT_IDS`, and for the listener `LISTEN_NEW_MESSAGES_MEDIA`, but not `DOWNLOAD_MEDIA_TYPES`, `DOWNLOAD_DOCUMENT_MIME_TYPES`, `EXCLUDE_MEDIA_TYPES`, `EXCLUDE_MEDIA_MIME_TYPES`, `EXCLUDE_MEDIA_EXTENSIONS` or `MAX_MEDIA_SIZE_MB`: the picture is a few tens of kilobytes. No other server sees the point. See [Locations and contacts](../viewer/using-the-viewer.md#locations-and-contacts).
+A location, a venue and a live location are the exception: the backup also keeps the small map picture Telegram's own servers render for the point, as the official apps show it, in the chat's media folder as `map_<16 hex>.jpg` or `.png`. It is one request per location, made once. It follows `DOWNLOAD_MEDIA`, `SKIP_MEDIA_CHAT_IDS` and `SKIP_MEDIA_CHAT_TITLE_PATTERNS`, and for the listener `LISTEN_NEW_MESSAGES_MEDIA`, but not `DOWNLOAD_MEDIA_TYPES`, `DOWNLOAD_DOCUMENT_MIME_TYPES`, `EXCLUDE_MEDIA_TYPES`, `EXCLUDE_MEDIA_MIME_TYPES`, `EXCLUDE_MEDIA_EXTENSIONS` or `MAX_MEDIA_SIZE_MB`: the picture is a few tens of kilobytes. No other server sees the point. See [Locations and contacts](../viewer/using-the-viewer.md#locations-and-contacts).
 
 ## Reversible or not
 
@@ -35,7 +35,7 @@ Some settings only postpone a download. Others make the backup skip the file for
 | `EXCLUDE_MEDIA_EXTENSIONS` | A row is written with skip reason `filtered` | Yes. Remove the extension and the next run downloads it. |
 | `MAX_MEDIA_SIZE_MB` | A row is written with skip reason `oversize` | Yes. Raise the limit and the next run downloads it. |
 | `DOWNLOAD_MEDIA=false` | No media row is written | No. Turning it back on only affects new messages. |
-| `SKIP_MEDIA_CHAT_IDS` | No media row is written for new messages in those chats. Rows already pending when you added a chat are kept and marked `filtered`. | Partly. Removing a chat makes the next run fetch its pending rows. Messages archived while it was listed stay without media. |
+| `SKIP_MEDIA_CHAT_IDS`, `SKIP_MEDIA_CHAT_TITLE_PATTERNS` | No media row is written for new messages in those chats. Rows already pending when you added a chat are kept and marked `filtered`. | Partly. Removing a chat makes the next run fetch its pending rows. Messages archived while it was listed stay without media. |
 | `YOUTUBE_VIDEOS_DELETE_EXISTING` | Downloaded YouTube preview videos are deleted | No. They are not fetched again. |
 
 A row skipped with a reason never counts as a failed attempt. It stays in the archive until you relax the setting.
@@ -103,6 +103,12 @@ On every run, `YOUTUBE_VIDEOS_DELETE_EXISTING=true` deletes the preview videos t
 ### Skip media for some chats
 
 `SKIP_MEDIA_CHAT_IDS` lists chats whose text is archived without media. `SKIP_MEDIA_DELETE_EXISTING=true` deletes existing media only for a chat whose exact id you entered in this account's skip list and whose backup completed. If the backup corrected a skip entry, it still skips downloads, keeps the existing media and warns once per run. Correcting an include entry does not change what an exact skip entry can delete. To delete the media, enter the full id shown in the archive (`-100...` for a channel or supergroup, `-...` for a basic group). Unlike 9.15.1, the backup does not correct a skip entry to a different id you wrote in another chat list. For example, if only group `-7` exists, `GLOBAL_INCLUDE_CHAT_IDS=-7` with `SKIP_MEDIA_CHAT_IDS=7` still downloads media for that group if enabled. A warning gives the count even when deletion is off. Deletion cannot be undone. The backup deletes the rows first, then the recorded files and symlinks in the chat folder, and removes the folder when it is empty. A file or symlink that a row of another account still names stays, because every account's copy of a chat shares one chat folder. It keeps the files in `media/_shared`.
+
+`SKIP_MEDIA_CHAT_TITLE_PATTERNS` does the same for every chat whose title matches a pattern, such as `Gallery-DL*`. It also applies in whitelist mode. [Match chats by title](choosing-chats.md#match-chats-by-title) explains the patterns. When a chat is renamed, the listener and the next backup use the new title. A title match never deletes media: `SKIP_MEDIA_DELETE_EXISTING` acts only on exact ids in `SKIP_MEDIA_CHAT_IDS`.
+
+```bash
+SKIP_MEDIA_CHAT_TITLE_PATTERNS=Gallery-DL*,*gifs input*
+```
 
 ### Chat descriptions
 
@@ -223,7 +229,7 @@ The run logs a warning with the number of files that gave up. Archive status in 
 - A symlink into `_shared` whose shared file is gone is a missing file. Other symlinks are trusted and not checked.
 - A damaged file is moved aside to `.verify-bak` and put back if the new download fails.
 - A missing file whose download fails goes back to pending, so the retry pass picks it up, when its folder exists under the media folder.
-- Chats in `SKIP_MEDIA_CHAT_IDS` are skipped.
+- Chats in `SKIP_MEDIA_CHAT_IDS`, or with a title that matches `SKIP_MEDIA_CHAT_TITLE_PATTERNS`, are skipped.
 - When the media folder is missing, unreadable or empty, verification is skipped with a warning and nothing changes.
 
 Verification reads every media row on every run. Turn it on for one run after a disk problem or a restore, then turn it off again.
@@ -289,7 +295,7 @@ A message whose file the viewer cannot show keeps its place: a placeholder in th
 | Viewer text | Meaning |
 |-------------|---------|
 | over the download limit | Skip reason `oversize`. Raise `MAX_MEDIA_SIZE_MB` to fetch it. |
-| skipped by the media filter | Skip reason `filtered`. Relax `DOWNLOAD_MEDIA_TYPES`, `DOWNLOAD_DOCUMENT_MIME_TYPES`, `EXCLUDE_MEDIA_TYPES`, `EXCLUDE_MEDIA_MIME_TYPES` or `EXCLUDE_MEDIA_EXTENSIONS`, or remove the chat from `SKIP_MEDIA_CHAT_IDS`. |
+| skipped by the media filter | Skip reason `filtered`. Relax `DOWNLOAD_MEDIA_TYPES`, `DOWNLOAD_DOCUMENT_MIME_TYPES`, `EXCLUDE_MEDIA_TYPES`, `EXCLUDE_MEDIA_MIME_TYPES` or `EXCLUDE_MEDIA_EXTENSIONS`, or remove the chat from `SKIP_MEDIA_CHAT_IDS` or its pattern from `SKIP_MEDIA_CHAT_TITLE_PATTERNS`. |
 | hidden for this login, hidden for this link | The viewer account or share token has downloads off. A share-link session reads "link". The file may be archived. See [No-download logins](../viewer/access.md#no-download-logins). |
 | not downloaded yet | The row is pending. The retry pass picks it up, until it gives up. Archive status counts the files that gave up. A file `check-media --repair` marked to download again, such as one cut short, reads this way too, even while its old bytes are still on disk. The viewer does not load those bytes. |
 | missing from the archive disk | The row says the file was downloaded, but the server could not open such a file. It was moved or deleted outside the archive, or the viewer has no right to read it. A file that your browser cannot draw does not read this way. It shows as a normal file row with a download. A video, and any file in an album, stays a tile, and you download it after you open it. |

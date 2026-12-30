@@ -5,6 +5,10 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[features]
+# Lets tests follow a message to its write. Enable it only from [dev-dependencies].
+test-probe = []
+
 [dependencies]
 ta-capture = { path = "../ta-capture" }
 ta-media = { path = "../ta-media" }
@@ -35,6 +39,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time", "fs"] }
 
 [dev-dependencies]
+ta-listener = { path = ".", features = ["test-probe"] }
 ta-say = { path = "../ta-say", features = ["test-log"] }
 ta-clock = { path = "../ta-clock", features = ["test-clock"] }
 grammers-session = { version = "0.12", default-features = false }

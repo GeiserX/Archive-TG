@@ -27,6 +27,15 @@ pub(super) async fn archive(url: &str) -> Database {
     db
 }
 
+/// The skips of an account whose skip list has these ids and no patterns.
+fn listed(ids: impl IntoIterator<Item = i64>) -> MediaSkips {
+    let listed: Ids = ids.into_iter().collect();
+    MediaSkips {
+        all: listed.clone(),
+        listed,
+    }
+}
+
 pub(super) async fn sql(db: &Database, statement: &'static str) {
     let Database::Sqlite(pool) = db else {
         unreachable!()
@@ -135,7 +144,7 @@ async fn cleanup_is_opt_in_and_account_scoped() {
             &cfg,
             &report,
             scope.account,
-            &scope.skip_media_chat_ids,
+            &listed(scope.skip_media_chat_ids.iter().copied()),
         )
         .await;
         let (count,): (i64,) = rows!(&db, fetch_one, "SELECT count(*) FROM media").unwrap();
@@ -305,7 +314,7 @@ async fn skip_cleanup_preserves_media_outside_capture() {
             &cfg,
             &report,
             scope.account,
-            &scope.skip_media_chat_ids,
+            &listed(scope.skip_media_chat_ids.iter().copied()),
         )
         .await;
     }
@@ -751,7 +760,7 @@ async fn exact_skip_deletes(postgres: bool) {
                     .unwrap();
                 cleanup(&db, &cfg, &report, scope.account, &resolved).await;
                 check(&db, root, id, 2, 2).await;
-                assert_eq!(resolved.contains(&id), skip, "{extra:?}");
+                assert_eq!(resolved.all.contains(&id), skip, "{extra:?}");
             }
         }
         // Discovery may admit this exact skip via a differently written
@@ -816,7 +825,7 @@ async fn protection_warning_counts_only_completed_chats_with_media() {
             completed: vec![7, 9],
             ..Default::default()
         };
-        cleanup(&db, &cfg, &report, scope.account, &Ids::from([7, 8, 9])).await;
+        cleanup(&db, &cfg, &report, scope.account, &listed([7, 8, 9])).await;
         return;
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1082,7 +1091,7 @@ async fn a_failed_cleanup_costs_only_itself() {
         ..Default::default()
     };
     cleanup_youtube(&db, &cfg, 22).await;
-    cleanup(&db, &cfg, &report, scope.account, &Ids::from([7, 8])).await;
+    cleanup(&db, &cfg, &report, scope.account, &listed([7, 8])).await;
     let left: Vec<(i32, i64)> = rows!(
         &db,
         fetch_all,
@@ -1304,4 +1313,51 @@ async fn pending_files_wait_for_an_unmounted_media_folder() {
     fs::create_dir(root.join("7")).unwrap();
     retry(&mut report).await;
     assert_eq!(report.downloads, 1);
+}
+
+// A title pattern stops downloads. Only an exact id deletes what is there.
+async fn title_skips(postgres: bool) {
+    use delete_fixture::{CHANNEL, check, config, fixture};
+    for id in [-7, CHANNEL, 7] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let db = fixture(postgres, "skip_title", root, id).await;
+        const NAMES: &str = "UPDATE chats SET title='My GIFs input' WHERE id<0;
+            UPDATE chats SET first_name='My GIFs',last_name='input' WHERE id>0;";
+        match &db {
+            Database::Sqlite(pool) => sqlx::raw_sql(NAMES).execute(pool).await.map(drop),
+            Database::Postgres(pool) => sqlx::raw_sql(NAMES).execute(pool).await.map(drop),
+        }
+        .unwrap();
+        let pattern = ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "*gifs input*");
+        let cfg = config(root, "SKIP_MEDIA_CHAT_IDS", id, "", pattern);
+        // Account 1 also names the exact id, account 2 only the title.
+        for (account, left) in [(2, 2), (1, 1)] {
+            let report = ta_capture::Report {
+                account_id: account,
+                completed: vec![id],
+                ..Default::default()
+            };
+            let input = cfg.for_account(account as usize).unwrap().account;
+            let skip = skipped(&db, account, input).await.unwrap();
+            assert_eq!(skip.all, Ids::from([id]));
+            assert_eq!(skip.listed.contains(&id), account == 1);
+            let log = ta_say::capture();
+            cleanup(&db, &cfg, &report, input, &skip).await;
+            let kept = "INFO - telegram_archive.telegram_backup - Keeping media of 1 chat(s) skipped only by title pattern. SKIP_MEDIA_DELETE_EXISTING needs the exact ID in SKIP_MEDIA_CHAT_IDS.";
+            let expected: &[&str] = if account == 2 { &[kept] } else { &[] };
+            assert_eq!(log.take(), expected);
+            check(&db, root, id, left, 2).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_title_skips_keep_the_media() {
+    title_skips(false).await;
+}
+#[tokio::test]
+#[ignore = "requires the private databases from ci/integration.sh"]
+async fn postgres_title_skips_keep_the_media() {
+    title_skips(true).await;
 }
