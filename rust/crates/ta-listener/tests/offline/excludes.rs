@@ -686,6 +686,48 @@ async fn an_exact_entry_wins_beside_an_archived_user_with_its_number_sqlite() {
     an_exact_entry_wins_beside_an_archived_user_with_its_number(db).await;
 }
 
+/// CHAT_IDS can name an archived supergroup by its bare number. The corrected
+/// entry wins over the same number in an exclude list, as in the backup.
+pub(super) async fn a_corrected_entry_wins_over_the_exclusions(db: Database) {
+    run(&db, FOLLOWED).await;
+    run(
+        &db,
+        "INSERT INTO chats(account_id,id,type,ref,last_synced_message_id)
+         VALUES(1,-1000000000008,'supergroup','b',0)",
+    )
+    .await;
+    let mut wrong = Vec::new();
+    for list in ["GLOBAL_EXCLUDE_CHAT_IDS", "GROUPS_EXCLUDE_CHAT_IDS"] {
+        let cfg = config(&[
+            ("CHAT_IDS", "8"),
+            ("FOLLOW_CHAT_MIGRATIONS", "true"),
+            (list, "8"),
+        ]);
+        run(&db, "DELETE FROM messages").await;
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap();
+        let updates = batch(vec![new(msg(-1_000_000_000_008, 1, "listed"))]);
+        l.apply(&mut Offline, &updates).await.unwrap();
+        let found = count(
+            &db,
+            "SELECT count(*) FROM messages WHERE chat_id=-1000000000008",
+        )
+        .await;
+        if found != 1 {
+            wrong.push((list, found));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test]
+async fn a_corrected_entry_wins_over_the_exclusions_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_corrected_entry_wins_over_the_exclusions(db).await;
+}
+
 /// An exact entry wins over every exclusion, the followed supergroup does not.
 #[tokio::test]
 async fn an_exact_whitelist_entry_wins_beside_an_excluded_followed_supergroup() {
