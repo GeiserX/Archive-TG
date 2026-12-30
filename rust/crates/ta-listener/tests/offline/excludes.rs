@@ -562,6 +562,176 @@ async fn a_followed_supergroup_obeys_the_title_exclusion_in_whitelist_mode() {
     assert_eq!(chats_of(&p).await, [-11]);
 }
 
+/// A followed supergroup is left out by every list that stops the backup from
+/// adopting it, also before it has a row and when nothing tells its type.
+#[tokio::test]
+async fn a_followed_supergroup_obeys_the_exclusions() {
+    const NEW: i64 = -1_000_000_000_008;
+    const ID: &str = "-1000000000008";
+    const ROW: &str = "INSERT INTO chats(account_id,id,type,ref,last_synced_message_id)
+        VALUES(1,-1000000000008,'unknown','b',0)";
+    let mut wrong = Vec::new();
+    // The last two write another form of the id, which only a row can correct.
+    for (list, value, row, stored) in [
+        ("GLOBAL_EXCLUDE_CHAT_IDS", ID, false, false),
+        ("GROUPS_EXCLUDE_CHAT_IDS", ID, false, false),
+        ("CHANNELS_EXCLUDE_CHAT_IDS", ID, false, false),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*", false, false),
+        ("PRIVATE_EXCLUDE_CHAT_IDS", ID, false, true),
+        ("GLOBAL_EXCLUDE_CHAT_IDS", ID, true, false),
+        ("GROUPS_EXCLUDE_CHAT_IDS", ID, true, false),
+        ("GLOBAL_EXCLUDE_CHAT_IDS", "8", true, false),
+        ("GROUPS_EXCLUDE_CHAT_IDS", "8", true, false),
+    ] {
+        // Type-based mode, the old group listed, and the supergroup listed.
+        for (listed, stored) in [("", stored), ("-11", stored), (ID, true)] {
+            let cfg = config(&[
+                ("CHAT_IDS", listed),
+                ("FOLLOW_CHAT_MIGRATIONS", "true"),
+                (list, value),
+            ]);
+            let (mut l, p) = setup(&cfg).await;
+            sqlx::query(
+                "INSERT INTO metadata(key,value) VALUES('followed_migrations','[-1000000000008]')",
+            )
+            .execute(&p)
+            .await
+            .unwrap();
+            if row {
+                sqlx::query(ROW).execute(&p).await.unwrap();
+            }
+            l.reload_scope().await.unwrap();
+            l.apply(&mut Offline, &renamed(NEW, "Updated"))
+                .await
+                .unwrap();
+            l.apply(&mut Offline, &batch(vec![new(msg(NEW, 89, "later"))]))
+                .await
+                .unwrap();
+            let found = scalar(&p, "SELECT count(*) FROM messages").await;
+            if found != if stored { 2 } else { 0 } {
+                wrong.push(format!(
+                    "CHAT_IDS={listed} {list}={value} row={row}: {found}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An exact entry wins over every exclusion, the followed supergroup does not.
+#[tokio::test]
+async fn an_exact_whitelist_entry_wins_beside_an_excluded_followed_supergroup() {
+    for (list, value) in [
+        ("GLOBAL_EXCLUDE_CHAT_IDS", "-11,-1000000000008"),
+        ("GROUPS_EXCLUDE_CHAT_IDS", "-11,-1000000000008"),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*"),
+    ] {
+        let cfg = config(&[
+            ("CHAT_IDS", "-11"),
+            ("FOLLOW_CHAT_MIGRATIONS", "true"),
+            (list, value),
+        ]);
+        let (mut l, p) = setup(&cfg).await;
+        sqlx::query(
+            "INSERT INTO metadata(key,value) VALUES('followed_migrations','[-1000000000008]')",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+        l.reload_scope().await.unwrap();
+        for chat in [-11, -1_000_000_000_008] {
+            l.apply(&mut Offline, &renamed(chat, "Updated"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(chats_of(&p).await, [-11], "{list}");
+    }
+}
+
+/// An old rename can come again after a newer one. The chat keeps the title
+/// that the envelope tells, and the message keeps the one it set. Without the
+/// chat's details, the rename itself is the newest title.
+pub(super) async fn a_replayed_rename_keeps_the_current_title(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = config(&[
+        ("BACKUP_PATH", temp.path().to_str().unwrap()),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "upd*"),
+        ("LISTEN_CHAT_ACTIONS", "true"),
+    ]);
+    let open = || async {
+        Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+    };
+    const DONE: &str = "SELECT count(*) FROM media WHERE chat_id=-11 AND downloaded=1";
+    let mut l = open().await;
+    let first = known(
+        vec![new(msg(-11, 1, "first"))],
+        vec![],
+        vec![room(11, "Updated")],
+    );
+    l.apply(&mut Offline, &first).await.unwrap();
+    let mut wrong = Vec::new();
+    let mut id = 100;
+    for (peers, title, downloads) in [
+        (
+            vec![room(11, "Updated")],
+            "SELECT count(*) FROM chats WHERE id=-11 AND title='Updated'",
+            0,
+        ),
+        (
+            vec![],
+            "SELECT count(*) FROM chats WHERE id=-11 AND title='Allowed'",
+            1,
+        ),
+    ] {
+        let case = if peers.is_empty() {
+            "alone"
+        } else {
+            "replayed"
+        };
+        let mut rename = renamed(-11, "Allowed");
+        rename.2 = peers;
+        l.apply(&mut Offline, &rename).await.unwrap();
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM messages WHERE id=88 AND CAST(raw_data AS TEXT) LIKE '%\"Allowed\"%'"
+            )
+            .await,
+            1,
+            "{case}: the message keeps its own title"
+        );
+        if count(&db, title).await != 1 {
+            wrong.push((case, "stored title"));
+        }
+        for step in ["same listener", "reload", "reopen"] {
+            match step {
+                "reload" => l.reload_scope().await.unwrap(),
+                "reopen" => l = open().await,
+                _ => {}
+            }
+            let before = count(&db, DONE).await;
+            let mut m = doc(12345);
+            m.id = id;
+            m.peer_id = msg(-11, id, "").peer_id;
+            id += 1;
+            l.apply(&mut Offline, &batch(vec![new(m)])).await.unwrap();
+            if count(&db, DONE).await - before != downloads {
+                wrong.push((case, step));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test]
+async fn a_replayed_rename_keeps_the_current_title_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_replayed_rename_keeps_the_current_title(db).await;
+}
+
 #[tokio::test]
 async fn a_title_media_skip_follows_renames_and_keeps_the_text() {
     let temp = tempfile::tempdir().unwrap();

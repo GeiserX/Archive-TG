@@ -69,6 +69,13 @@ async fn a_media_only_rename_is_stored_on_postgres() {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_replayed_rename_keeps_the_current_title_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_replayed_rename_keeps_the_current_title(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn title_excluded_chat_is_left_alone_on_postgres() {
     let (_cluster, db) = cluster().await;
     excludes::title_excluded_chat_is_left_alone(db.clone()).await;

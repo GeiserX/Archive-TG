@@ -336,8 +336,8 @@ impl Listener<'_> {
         // written include IDs, even if another form is already archived.
         let mut filters = self.config.account.filters.clone();
         let mut excluded = Ids::new();
+        filters.normalize_filter_ids(&tracked);
         if !filters.whitelist_mode() {
-            filters.normalize_filter_ids(&tracked);
             for (id, kind, ..) in &chats {
                 // Both private users and bots use the private exclusion list.
                 if filters.explicitly_excluded(*id, ChatKind::archived(kind, false)) {
@@ -345,6 +345,24 @@ impl Listener<'_> {
                 }
             }
         }
+        // As in the backup, any of these lists stops adoption, but an exact
+        // CHAT_IDS entry wins. The id is known to be a supergroup's, so its
+        // exclusion holds without a row and for an update that tells no type.
+        let group = ChatKind::archived("supergroup", false);
+        followed.retain(|&id| {
+            let listed = [&filters.global, &filters.groups, &filters.channels]
+                .iter()
+                .any(|scope| scope.exclude_ids.contains(&id));
+            if !listed || filters.chat_ids.contains(&id) {
+                return true;
+            }
+            // Without a whitelist, its type can still select a supergroup that
+            // only the channel list names.
+            if filters.whitelist_mode() || filters.explicitly_excluded(id, group) {
+                excluded.insert(id);
+            }
+            false
+        });
         // A chat that has no row, or no name in it, keeps what its last
         // update told.
         let mut title_excluded = self.title_excluded.clone();
@@ -366,7 +384,7 @@ impl Listener<'_> {
             excluded.contains(id)
                 || (title_excluded.contains(id)
                     && (!filters.whitelist_mode()
-                        || (followed.contains(id) && !filters.chat_ids.contains(id))))
+                        || (followed.contains(id) && !self.config.filters.chat_ids.contains(id))))
         };
         match tracked.iter().filter(|id| stopped(id)).count() {
             0 => {}
@@ -914,12 +932,14 @@ impl Listener<'_> {
                     "channel"
                 }
             });
-            let title = match incoming["action_type"].as_str() {
+            let action_title = match incoming["action_type"].as_str() {
                 Some("chat_edit_title" | "chat_create" | "channel_create") => {
                     incoming["new_title"].as_str()
                 }
-                _ => identity["title"].as_str(),
+                _ => None,
             };
+            // The envelope has the newest title. An old rename can be replayed.
+            let title = identity["title"].as_str().or(action_title);
             let title = title.map(|s| clean::text(pg, s, 255));
             tx.mark(alone).await?;
             let written = tx
