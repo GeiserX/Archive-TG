@@ -1100,10 +1100,8 @@ impl Listener<'_> {
             // An earlier update can have told the name that this one lacks. It is
             // stored first, and this one then fills only what is still empty.
             let nameless = !has_name(&identity) && identity["title"].is_null();
-            let earlier = unstored.filter(|told| {
-                action_title.is_none()
-                    && (nameless || (identity["min"] == true && told["min"] != true))
-            });
+            let earlier = unstored
+                .filter(|_| action_title.is_none() && (nameless || identity["min"] == true));
             let mut identity = identity;
             if earlier.is_some() {
                 identity["min"] = true.into();
@@ -1588,6 +1586,17 @@ fn name<'a>(user: &'a Value, field: &str) -> Option<&'a str> {
     user[field]
         .as_str()
         .filter(|s| user["deleted"] != true && !s.trim().is_empty())
+}
+
+/// Give a partial user the parts of the name that only an earlier one told.
+pub(super) fn complete(user: &mut Value, told: &Value) {
+    for field in ["username", "first_name", "last_name"] {
+        if name(user, field).is_none()
+            && let Some(part) = name(told, field)
+        {
+            user[field] = part.into();
+        }
+    }
 }
 
 /// Whether this user tells a part of the name.

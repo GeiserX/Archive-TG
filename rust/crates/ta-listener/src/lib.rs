@@ -396,8 +396,19 @@ impl<'a> Listener<'a> {
             self.observe_title(chat, Some(&title));
             return Ok(Some(title));
         }
+        // Without a row, it completes what an earlier partial user told. The
+        // name that results is the one [Self::save] stores, so it decides.
+        let mut completes = false;
+        if partial
+            && store::has_name(&identity)
+            && let Some(told) = self.unstored.get(&chat)
+            && told["min"] == true
+        {
+            store::complete(&mut identity, told);
+            completes = true;
+        }
         // Without a part of the name, it tells nothing about a known chat.
-        if partial && self.tracked.contains(&chat) {
+        if partial && !completes && self.tracked.contains(&chat) {
             return Ok(None);
         }
         let name = |identity: &Value| {
@@ -420,6 +431,7 @@ impl<'a> Listener<'a> {
         let matches = filters.exclude_title_patterns.matches(title.as_deref());
         // Nor does a partial name lift what another name decided.
         if partial
+            && !completes
             && ((self.title_excluded.contains(&chat) && !matches)
                 || (filters.title_changes_media_skip(chat, title.as_deref())
                     && !filters.skip_media_title_patterns.matches(title.as_deref())))
@@ -429,15 +441,16 @@ impl<'a> Listener<'a> {
         let changes = matches != self.title_excluded.contains(&chat)
             || filters.title_changes_media_skip(chat, title.as_deref());
         // A later partial user can lack the part that an include pattern needs.
-        let included =
-            !partial && !filters.include_title_patterns.is_empty() && !self.tracked.contains(&chat);
+        // It can also complete a partial name that decides nothing yet.
+        let waits = (partial || !filters.include_title_patterns.is_empty())
+            && !self.tracked.contains(&chat);
         // The rest of this update can be left out. Without its name, a
         // restart and the offline commands would judge the chat by the old one.
         // A partial user must not replace a row that came just now. It lacks
         // parts of the name, and [Self::save] fills that row under the lock.
         if !partial && (changes || unnamed) && self.rename(chat, &identity).await? {
             self.unstored.remove(&chat);
-        } else if changes || included || self.unstored.contains_key(&chat) {
+        } else if changes || waits || self.unstored.contains_key(&chat) {
             self.unstored.insert(chat, identity);
         }
         self.observe_title(chat, title.as_deref());
@@ -735,9 +748,13 @@ impl<'a> Listener<'a> {
                 result => break result?,
             }
         };
-        // The chat has a row now. Its next update can come without a title.
+        // The chat has a row now. Its next update can come without a title. An
+        // unchanged message can have undone the name with the rest, so the name
+        // still waits. If the row has one, [Self::reconcile_pending] forgets it.
         if !matches!(outcome, store::Outcome::Missing) {
-            self.unstored.remove(&chat);
+            if !matches!(outcome, store::Outcome::Unchanged) {
+                self.unstored.remove(&chat);
+            }
             if service {
                 self.tracked.insert(chat);
             }

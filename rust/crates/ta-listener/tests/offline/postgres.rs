@@ -154,6 +154,20 @@ async fn a_user_without_a_name_keeps_the_part_told_before_on_postgres() {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn partial_users_complete_a_name_before_the_first_row_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::partial_users_complete_a_name_before_the_first_row(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn an_unchanged_message_keeps_the_waiting_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::an_unchanged_message_keeps_the_waiting_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn a_partial_user_keeps_the_complete_name_on_postgres() {
     let (_cluster, db) = cluster().await;
     excludes::a_partial_user_keeps_the_complete_name(db).await;
