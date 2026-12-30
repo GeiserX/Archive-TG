@@ -503,7 +503,7 @@ impl Tx {
         let message = item.message.id;
         let current = self.current_media(a, chat, message).await?;
         let (file, missing, observed, kept) = match &item.download {
-            Download::Stored(file) => (Some(file), None, 1_i32, false),
+            Download::Stored(file) | Download::Reused(file) => (Some(file), None, 1_i32, false),
             // A kept file stays as its row names it only while that row
             // still names, as downloaded, the path this sweep inspected. A
             // message deleted meanwhile is written again with the kept
@@ -529,16 +529,19 @@ impl Tx {
         };
         let file_id = media.file_id.map(|id| id.to_string());
         let kind = media.kind;
+        // The file is the one a downloaded row already had, not a new one.
+        let reused = kept || matches!(item.download, Download::Reused(_));
         // A preview that changed names another file. What the row knows of the
         // old one goes, unless the row still holds that file. A video has the ID
-        // of its cover photo, so there only the lost MIME type tells.
+        // of its cover photo, so there only the lost MIME type tells, and only when
+        // the video's own file was not used again.
         let replaced = current.as_ref().is_some_and(|row| {
             kind == "webpage"
                 && row.kind.as_deref() == Some(kind)
                 && (file.is_some() || !row.downloaded)
                 && file_id.is_some()
                 && (row.file_id.is_some() && row.file_id != file_id
-                    || row.typed && media.mime.is_none())
+                    || row.typed && media.mime.is_none() && !(row.downloaded && reused))
         });
         let id = match current {
             Some(row)

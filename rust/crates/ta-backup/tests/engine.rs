@@ -2556,10 +2556,20 @@ async fn live_replacement_retains_video_type_and_dimensions() {
 // Telegram can replace the video of a link preview with a photo. The row then
 // describes the photo alone, also when the photo was the cover of the video and
 // has the same ID. While the archive holds the video's file, and for the same
-// photo read again, the row keeps what it knows.
+// photo read again, the row keeps what it knows. That includes a file from
+// before file IDs were recorded.
 #[tokio::test]
 async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
-    for (held, photo) in [(false, 91), (false, 90), (true, 91)] {
+    // Long enough to be read from a file name, as in a legacy row.
+    const OLD: i64 = 100_000_000_000_090;
+    const NEW: i64 = OLD + 1;
+    for (held, photo, legacy) in [
+        (false, NEW, false),
+        (false, OLD, false),
+        (true, NEW, false),
+        (true, OLD, false),
+        (true, OLD, true),
+    ] {
         let (_, pool, _dir, a) = setup().await;
         let fields = |id, mime: Option<&str>, width, duration, skip_reason| {
             Some(ta_backup::HistoryMetadata {
@@ -2588,9 +2598,9 @@ async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
             ..message(7)
         };
         let filtered = (!held).then_some("filtered");
-        let mut client = Transport::new(vec![if held { read(90) } else { message(7) }]);
+        let mut client = Transport::new(vec![if held { read(OLD) } else { message(7) }]);
         client.transfers = 1;
-        client.metadata = fields(90, Some("video/mp4"), Some(640), Some(9), filtered);
+        client.metadata = fields(OLD, Some("video/mp4"), Some(640), Some(9), filtered);
         a.sweep(&mut client, time(), 1.try_into().unwrap())
             .await
             .unwrap();
@@ -2612,9 +2622,15 @@ async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
         };
         let video = |width, kept| {
             let mime = Some("video/mp4".to_owned());
-            ("90".to_owned(), mime, width, width, Some(9), kept)
+            (OLD.to_string(), mime, width, width, Some(9), kept)
         };
         assert_eq!(row().await, video(Some(640), i32::from(held)));
+        if legacy {
+            sqlx::query("UPDATE media SET telegram_file_id=NULL,content_hash=NULL")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
         for width in [Some(4), None] {
             sqlx::query("DELETE FROM sync_status")
                 .execute(&pool)
@@ -2628,7 +2644,7 @@ async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
                 .unwrap();
             let found = row().await;
             if held {
-                assert_eq!(found, video(found.2, 1), "{width:?}");
+                assert_eq!(found, video(found.2, 1), "{photo} {legacy} {width:?}");
             } else {
                 let row = (photo.to_string(), None, Some(4), Some(4), None, 0);
                 assert_eq!(found, row, "{photo} {width:?}");
