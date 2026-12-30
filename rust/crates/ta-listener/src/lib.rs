@@ -339,18 +339,36 @@ impl<'a> Listener<'a> {
         {
             identity = json!({"title":title});
         }
+        let partial = identity["min"] == true;
         // A partial user can lack a part of the name. The archive has it.
-        if identity["min"] == true && self.tracked.contains(&chat) {
+        if partial && self.tracked.contains(&chat) {
             return Ok(None);
         }
-        let field = |name: &str| identity[name].as_str();
-        let title =
-            ta_config::chat_match_name(field("title"), field("first_name"), field("last_name"));
+        let name = |identity: &Value| {
+            let field = |name: &str| identity[name].as_str();
+            ta_config::chat_match_name(field("title"), field("first_name"), field("last_name"))
+        };
+        // Without a row, an earlier update can have told the complete name.
+        if partial
+            && let Some(told) = self.unstored.get(&chat)
+            && told["min"] != true
+        {
+            return Ok(name(told));
+        }
+        let title = name(&identity);
         if title.is_none() {
             return Ok(None);
         }
         let filters = &self.config.filters;
         let matches = filters.exclude_title_patterns.matches(title.as_deref());
+        // Nor does a partial name lift what another name decided.
+        if partial
+            && ((self.title_excluded.contains(&chat) && !matches)
+                || (filters.title_changes_media_skip(chat, title.as_deref())
+                    && !filters.skip_media_title_patterns.matches(title.as_deref())))
+        {
+            return Ok(title);
+        }
         if matches != self.title_excluded.contains(&chat)
             || filters.title_changes_media_skip(chat, title.as_deref())
             || self.unstored.contains_key(&chat)

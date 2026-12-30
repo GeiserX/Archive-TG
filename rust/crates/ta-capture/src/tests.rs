@@ -12,6 +12,7 @@ mod failure;
 mod forwards;
 mod log_lines;
 mod migration;
+mod names;
 mod parts;
 mod receipt;
 #[cfg(unix)]

@@ -1,14 +1,31 @@
 use crate::Database;
 use ta_config::{AccountFilters, stored_match_name};
 
+/// The stored columns that hold the name of a chat.
+#[derive(Clone, Debug, Default)]
+pub struct StoredName {
+    pub kind: String,
+    pub title: Option<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+}
+
+impl StoredName {
+    /// The name as title patterns see it. No pattern matches None.
+    pub fn match_name(&self) -> Option<String> {
+        stored_match_name(
+            &self.kind,
+            self.title.as_deref(),
+            self.first_name.as_deref(),
+            self.last_name.as_deref(),
+        )
+    }
+}
+
 type Row = (i64, String, Option<String>, Option<String>, Option<String>);
 
-/// Each stored chat of this account and its name, as title patterns see it.
-/// None is a chat without a name: no pattern matches it.
-pub async fn chat_match_names(
-    db: &Database,
-    account: i32,
-) -> sqlx::Result<Vec<(i64, Option<String>)>> {
+/// Each stored chat of this account with its name as it is stored.
+pub async fn chat_names(db: &Database, account: i32) -> sqlx::Result<Vec<(i64, StoredName)>> {
     const SQL: &str = "SELECT id,type,title,first_name,last_name FROM chats WHERE account_id=$1";
     let rows: Vec<Row> = match db {
         Database::Sqlite(p) => sqlx::query_as(SQL).bind(account).fetch_all(p).await?,
@@ -16,11 +33,28 @@ pub async fn chat_match_names(
     };
     Ok(rows
         .into_iter()
-        .map(|(id, kind, title, first, last)| {
-            let name =
-                stored_match_name(&kind, title.as_deref(), first.as_deref(), last.as_deref());
+        .map(|(id, kind, title, first_name, last_name)| {
+            let name = StoredName {
+                kind,
+                title,
+                first_name,
+                last_name,
+            };
             (id, name)
         })
+        .collect())
+}
+
+/// Each stored chat of this account and its name, as title patterns see it.
+/// None is a chat without a name: no pattern matches it.
+pub async fn chat_match_names(
+    db: &Database,
+    account: i32,
+) -> sqlx::Result<Vec<(i64, Option<String>)>> {
+    let names = chat_names(db, account).await?;
+    Ok(names
+        .into_iter()
+        .map(|(id, name)| (id, name.match_name()))
         .collect())
 }
 

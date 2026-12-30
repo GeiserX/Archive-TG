@@ -4,7 +4,7 @@ use crate::{dialogs::Dialog, migrations};
 use sqlx::Acquire;
 use ta_backup::Result;
 use ta_config::Ids;
-use ta_db::{Database, SenderProfile, Stamp, begin_write, clean, fill, update};
+use ta_db::{Database, SenderProfile, Stamp, StoredName, begin_write, clean, fill, update};
 
 pub(crate) struct Store {
     pub db: Database,
@@ -131,34 +131,47 @@ impl Store {
         ))
     }
 
-    /// Only the name of a stored chat. This never adds a chat.
-    pub async fn rename(&self, chat: i64, d: &Dialog) -> Result<()> {
+    /// Only the name of a stored chat. This never adds a chat. It replaces only
+    /// the name that `seen` holds: another one was stored since and is newer.
+    pub async fn rename(&self, chat: i64, d: &Dialog, seen: &mut StoredName) -> Result<()> {
         let pg = self.db.is_postgres();
         let name = |s: &str| clean::text(pg, s, 255).to_string();
-        let (sql, first, last) = if d.category() == "private" {
+        let mut new = seen.clone();
+        let (sql, [first, last], [old_first, old_last]) = if d.category() == "private" {
+            new.first_name = Some(name(&d.name));
+            new.last_name = d.last.as_deref().map(name);
             (
-                "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2",
-                name(&d.name),
-                d.last.as_deref().map(name),
+                "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2
+                 AND first_name IS NOT DISTINCT FROM $5 AND last_name IS NOT DISTINCT FROM $6",
+                [&new.first_name, &new.last_name],
+                [&seen.first_name, &seen.last_name],
             )
         } else {
+            new.title = Some(name(&d.name));
             (
-                "UPDATE chats SET title=COALESCE($3,$4) WHERE account_id=$1 AND id=$2",
-                name(&d.name),
-                None,
+                "UPDATE chats SET title=COALESCE($3,$4) WHERE account_id=$1 AND id=$2
+                 AND title IS NOT DISTINCT FROM COALESCE($5,$6)",
+                [&new.title, &None],
+                [&seen.title, &None],
             )
         };
-        with_pool!(self.db, p, {
+        let changed = with_pool!(self.db, p, {
             let mut tx = begin_write(p).await?;
-            sqlx::query(sql)
+            let done = sqlx::query(sql)
                 .bind(self.account)
                 .bind(chat)
                 .bind(first)
                 .bind(last)
+                .bind(old_first)
+                .bind(old_last)
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
+            done.rows_affected()
         });
+        if changed > 0 {
+            *seen = new;
+        }
         Ok(())
     }
 

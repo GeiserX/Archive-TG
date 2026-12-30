@@ -4,7 +4,7 @@ use ta_config::Ids;
 
 const OTHER: i64 = -1_000_000_000_008;
 
-fn group(id: i64, target: Option<i64>) -> Dialog {
+pub(super) fn group(id: i64, target: Option<i64>) -> Dialog {
     let chat = t::Chat {
         creator: false,
         left: false,
@@ -570,7 +570,7 @@ async fn a_backup_stores_the_new_names_of_chats_it_leaves_out() {
         .unwrap();
         let mut sweep = client(scripted(vec![]), &db, archive.account_id(), &cfg);
         sweep.catalog = Catalog::default();
-        sweep.catalog.names = ta_db::chat_match_names(&db, archive.account_id())
+        sweep.catalog.names = ta_db::chat_names(&db, archive.account_id())
             .await
             .unwrap()
             .into_iter()

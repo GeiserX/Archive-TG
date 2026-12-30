@@ -164,6 +164,31 @@ impl Tx {
             identity["forum"].as_bool().map(i32::from),Stamp(now),deleted.map(Stamp),i32::from(keep));
         Ok(())
     }
+    /// Name a chat that has a row without a name. The name that another writer
+    /// stores meanwhile stays.
+    async fn name_chat(
+        &mut self,
+        (a, c): (i32, i64),
+        told: &Value,
+        [title, first, last]: [Option<String>; 3],
+    ) -> Result<()> {
+        write!(
+            self,
+            "UPDATE chats SET title=COALESCE($3,title),first_name=COALESCE($4,first_name),
+                last_name=COALESCE($5,last_name)
+             WHERE account_id=$1 AND id=$2 AND title IS NOT DISTINCT FROM $6
+                AND first_name IS NOT DISTINCT FROM $7 AND last_name IS NOT DISTINCT FROM $8",
+            a,
+            c,
+            name(told, "title"),
+            name(told, "first_name"),
+            name(told, "last_name"),
+            title,
+            first,
+            last
+        );
+        Ok(())
+    }
     async fn prior(&mut self, account: i32, (chat, id): (i64, i64)) -> Result<Option<Prior>> {
         Ok(rows!(
             self,
@@ -926,16 +951,31 @@ impl Listener<'_> {
         let mut unstored = self.unstored.get(&c);
         let mut keeps_chat = false;
         if silent || unstored.is_some() {
-            let known: Option<(i64,)> = rows!(
+            type Known = (String, Option<String>, Option<String>, Option<String>);
+            let known: Option<Known> = rows!(
                 &mut tx,
                 fetch_optional,
-                "SELECT id FROM chats WHERE account_id=$1 AND id=$2",
+                "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
                 a,
                 c
             );
             keeps_chat = silent && known.is_some();
-            // Another writer added the row, with the name it saw.
-            unstored = unstored.filter(|_| known.is_none());
+            // Another writer added the row, with the name it saw. Only a row
+            // without one gets the name that an earlier update told.
+            if let Some((kind, title, first, last)) = known
+                && let Some(told) = unstored.take()
+                && ta_config::stored_match_name(
+                    &kind,
+                    title.as_deref(),
+                    first.as_deref(),
+                    last.as_deref(),
+                )
+                .is_none()
+            {
+                tx.mark(alone).await?;
+                let written = tx.name_chat((a, c), told, [title, first, last]).await;
+                lose("chat row", tx.settle(alone, written).await?);
+            }
         }
         if !keeps_chat && (!edit || prior.is_none()) {
             let kind = peers.kind(c).map(|k| {
@@ -955,7 +995,13 @@ impl Listener<'_> {
             };
             // An earlier update can have told the name that this one lacks.
             let identity = match unstored {
-                Some(told) if identity.is_null() && action_title.is_none() => told,
+                Some(told)
+                    if action_title.is_none()
+                        && (identity.is_null()
+                            || (identity["min"] == true && told["min"] != true)) =>
+                {
+                    told
+                }
                 _ => &identity,
             };
             // The envelope has the newest title. An old rename can be replayed.

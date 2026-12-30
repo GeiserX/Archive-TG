@@ -119,6 +119,13 @@ async fn a_rename_before_the_first_row_is_kept_on_postgres() {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_partial_user_keeps_the_complete_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_partial_user_keeps_the_complete_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn a_private_chat_is_matched_by_the_name_of_the_person_on_postgres() {
     let (_cluster, db) = cluster().await;
     excludes::a_private_chat_is_matched_by_the_name_of_the_person(db).await;

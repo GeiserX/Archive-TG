@@ -263,8 +263,9 @@ pub(crate) struct Catalog {
     /// The part of `excluded` that no exclude list names, only a title
     /// pattern. It never authorizes a deletion.
     title_excluded: Ids,
-    /// The archived chats and their names. None is a chat without one.
-    pub names: HashMap<i64, Option<String>>,
+    /// The archived chats and their names, as they were before discovery asked
+    /// Telegram, or as it stored them since.
+    pub names: HashMap<i64, ta_db::StoredName>,
     // Excludes do not override exact CHAT_IDS entries. They only prevent
     // an unrequested peer from entering as an alternative spelling.
     excluded_alternates: Ids,
@@ -325,7 +326,7 @@ impl Catalog {
 
     fn match_title(&self, id: i64, d: &Dialog) -> Option<String> {
         let live = d.match_title();
-        let stored = || self.names.get(&id).cloned().flatten();
+        let stored = || self.names.get(&id).and_then(|n| n.match_name());
         // A partial user can lack a part of the name.
         if d.partial {
             stored().or(live)
@@ -1194,7 +1195,7 @@ pub(crate) async fn discover(
 ) -> std::result::Result<Catalog, CaptureError> {
     let mut catalog = Catalog::with_folders(source.dialog_filters().await, owner, followed)?;
     if config.has_title_patterns() {
-        catalog.names = ta_db::chat_match_names(&store.db, store.account)
+        catalog.names = ta_db::chat_names(&store.db, store.account)
             .await
             .map_err(ta_backup::Error::from)?
             .into_iter()
@@ -1975,7 +1976,12 @@ mod tests {
             (d.deleted, d.partial) = (deleted, partial);
             let listed = |c: &Catalog| c.list(false, &scope).iter().any(|u| u.id == 3);
             assert!(listed(&catalog));
-            catalog.names.insert(3, Some("Ann News".into()));
+            let archived = ta_db::StoredName {
+                kind: "private".into(),
+                first_name: Some("Ann News".into()),
+                ..Default::default()
+            };
+            catalog.names.insert(3, archived);
             assert!(!listed(&catalog));
         }
     }
@@ -2037,7 +2043,7 @@ mod tests {
         let cfg = Config::from_map([("INCLUDE_CHAT_TITLE_PATTERNS", "news*")]).unwrap();
         let scope = cfg.for_account(1).unwrap();
         let mut catalog = Catalog {
-            names: ta_db::chat_match_names(&store.db, 1)
+            names: ta_db::chat_names(&store.db, 1)
                 .await
                 .unwrap()
                 .into_iter()
@@ -2115,7 +2121,7 @@ mod tests {
             &cfg,
         );
         sweep.catalog = Catalog {
-            names: ta_db::chat_match_names(&db, archive.account_id())
+            names: ta_db::chat_names(&db, archive.account_id())
                 .await
                 .unwrap()
                 .into_iter()

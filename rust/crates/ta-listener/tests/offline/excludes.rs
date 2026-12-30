@@ -439,7 +439,8 @@ fn file_in(chat: i64, id: i32) -> UpdateAndPeers {
 
 /// A rename that is not stored itself can come before the chat has a row. The
 /// message that creates the row stores the last title, so a restart keeps the
-/// media decision. A row that another writer created keeps its own title.
+/// media decision. A row that another writer created keeps its own title, and
+/// gets this one if it has none.
 pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
     let temp = tempfile::tempdir().unwrap();
     let cfg = config(&[
@@ -452,14 +453,20 @@ pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
             .await
             .unwrap()
     };
-    const ROW: &str = "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
-        VALUES(1,-11,'group','a','Backup',0)";
+    const NAMED: &str = "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+        VALUES(1,-11,'group','a','Other',0)";
+    const BARE: &str = "INSERT INTO chats(account_id,id,type,ref,last_synced_message_id)
+        VALUES(1,-11,'group','a',0)";
+    const BLANK: &str = "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+        VALUES(1,-11,'group','a',' ',0)";
     let mut wrong = Vec::new();
     for (titles, backup, stored, downloads) in [
-        (&["Updated"][..], false, "Updated", 0),
-        (&["Updated", "Updated again"], false, "Updated again", 0),
-        (&["Updated", "Room"], false, "Room", 2),
-        (&["Updated"], true, "Backup", 1),
+        (&["Updated"][..], None, "Updated", 0),
+        (&["Updated", "Updated again"], None, "Updated again", 0),
+        (&["Updated", "Room"], None, "Room", 2),
+        (&["Updated"], Some(NAMED), "Other", 1),
+        (&["Updated"], Some(BARE), "Updated", 0),
+        (&["Updated"], Some(BLANK), "Updated", 0),
     ] {
         for table in [
             "DELETE FROM media",
@@ -477,14 +484,14 @@ pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
             0,
             "a rename adds no chat"
         );
-        if backup {
-            run(&db, ROW).await;
+        if let Some(row) = backup {
+            run(&db, row).await;
         }
         l.apply(&mut Offline, &file_in(-11, 1)).await.unwrap();
         // Once stored, the title is not written again.
         let found = title_of(&db).await;
         if found.as_deref() != Some(stored) {
-            wrong.push(format!("{titles:?} backup={backup}: stored {found:?}"));
+            wrong.push(format!("{titles:?} backup={backup:?}: stored {found:?}"));
         }
         run(&db, "UPDATE chats SET title=title || '!'").await;
         l.apply(&mut Offline, &batch(vec![new(msg(-11, 2, "text"))]))
@@ -492,16 +499,99 @@ pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
             .unwrap();
         let found = title_of(&db).await;
         if found != Some(format!("{stored}!")) {
-            wrong.push(format!("{titles:?} backup={backup}: then {found:?}"));
+            wrong.push(format!("{titles:?} backup={backup:?}: then {found:?}"));
         }
         l = open().await;
         l.apply(&mut Offline, &file_in(-11, 3)).await.unwrap();
         let found = count(&db, DOWNLOADED).await;
         if found != downloads {
-            wrong.push(format!("{titles:?} backup={backup}: {found} downloads"));
+            wrong.push(format!("{titles:?} backup={backup:?}: {found} downloads"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A partial user can lack a part of the name. It does not replace the complete
+/// name of a user without a row, nor what that name decided.
+pub(super) async fn a_partial_user_keeps_the_complete_name(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    let ann = || vec![person(7, "Ann", "Lee")];
+    let partial = |first: &str| {
+        let mut u = names::user(7, first);
+        u.min = true;
+        vec![e::User::from(u)]
+    };
+    let text = |id| vec![new(msg(7, id, "text"))];
+    let mut wrong = Vec::new();
+
+    let cfg = config(&[("EXCLUDE_CHAT_TITLE_PATTERNS", "ann lee")]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    for (step, users, stored) in [
+        ("complete", ann(), 0),
+        ("partial", partial("Ann"), 0),
+        ("partial without a name", partial(""), 0),
+        ("no details", vec![], 0),
+        ("renamed", vec![person(7, "Bob", "Lee")], 1),
+    ] {
+        l.apply(&mut Offline, &known(text(1), users, vec![]))
+            .await
+            .unwrap();
+        let found = count(&db, "SELECT count(*) FROM messages").await;
+        if found != stored {
+            wrong.push(format!("exclude, {step}: {found} messages"));
+        }
+    }
+    for table in ["DELETE FROM messages", "DELETE FROM chats"] {
+        run(&db, table).await;
+    }
+
+    // An edit that is left out tells the name. A partial user then brings the
+    // first message, which stores the complete name, also over a restart.
+    let cfg = config(&[
+        ("BACKUP_PATH", temp.path().to_str().unwrap()),
+        ("INCLUDE_CHAT_TITLE_PATTERNS", "ann lee"),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "ann lee"),
+        ("LISTEN_EDITS", "false"),
+    ]);
+    let open = || async {
+        Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+    };
+    let mut l = open().await;
+    let told = known(vec![edit(msg(7, 1, "text"), 60)], ann(), vec![]);
+    l.apply(&mut Offline, &told).await.unwrap();
+    let rows = count(&db, "SELECT count(*) FROM chats").await;
+    assert_eq!(rows, 0, "an edit that is left out adds no chat");
+    let mut first = file_in(7, 2);
+    first.1 = partial("Ann");
+    l.apply(&mut Offline, &first).await.unwrap();
+    l = open().await;
+    l.apply(&mut Offline, &file_in(7, 3)).await.unwrap();
+    for (what, sql, expected) in [
+        ("messages", "SELECT count(*) FROM messages", 2),
+        ("downloads", DOWNLOADED, 0),
+        (
+            "complete names",
+            "SELECT count(*) FROM chats WHERE id=7 AND first_name='Ann' AND last_name='Lee'",
+            1,
+        ),
+    ] {
+        let found = count(&db, sql).await;
+        if found != expected {
+            wrong.push(format!("skip media: {found} {what}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_partial_user_keeps_the_complete_name_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_partial_user_keeps_the_complete_name(db).await;
 }
 
 async fn title_of(db: &Database) -> Option<String> {

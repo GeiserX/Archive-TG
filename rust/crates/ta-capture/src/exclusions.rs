@@ -38,19 +38,18 @@ impl Catalog {
 
     /// The listener and the offline commands judge a chat by its stored name.
     /// So store each new name that Telegram told, however the chat was found
-    /// and whether or not it is captured. A chat without a row gets none.
+    /// and whether or not it is captured. A chat without a row gets none, and a
+    /// name that another writer stored since discovery began stays.
     pub(crate) async fn store_names(&mut self, store: &Store) {
         let mut failed = 0;
         for (id, stored) in &mut self.names {
             if let Some(d) = self.peers.get(id)
                 && !d.partial
                 && let title @ Some(_) = d.match_title()
-                && *stored != title
+                && stored.match_name() != title
+                && store.rename(*id, d, stored).await.is_err()
             {
-                match store.rename(*id, d).await {
-                    Ok(()) => *stored = title,
-                    Err(_) => failed += 1,
-                }
+                failed += 1;
             }
         }
         if failed > 0 {
@@ -719,7 +718,7 @@ mod tests {
                     account,
                 };
                 let scope = cfg.for_account(account as usize).unwrap();
-                let names = ta_db::chat_match_names(&db, account).await.unwrap();
+                let names = ta_db::chat_names(&db, account).await.unwrap();
                 let mut catalog = Catalog {
                     names: names.into_iter().collect(),
                     ..Default::default()

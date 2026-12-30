@@ -19,7 +19,7 @@ fn listed(names: &[(&str, bool)]) -> Option<Vec<e::Username>> {
     Some(names.collect())
 }
 
-fn user(id: i64) -> t::User {
+pub(super) fn user(id: i64) -> t::User {
     let mut bytes = vec![0; 8];
     bytes.extend(id.to_bytes());
     t::User::from_bytes(&bytes).unwrap()
