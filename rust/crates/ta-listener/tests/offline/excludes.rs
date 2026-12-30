@@ -427,6 +427,152 @@ pub(super) async fn a_media_only_rename_is_stored(db: Database) {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+const DOWNLOADED: &str = "SELECT count(*) FROM media WHERE downloaded=1";
+
+/// A message with a file, without the details of any peer.
+fn file_in(chat: i64, id: i32) -> UpdateAndPeers {
+    let mut m = doc(12345);
+    m.id = id;
+    m.peer_id = msg(chat, id, "").peer_id;
+    batch(vec![new(m)])
+}
+
+/// A rename that is not stored itself can come before the chat has a row. The
+/// message that creates the row stores the last title, so a restart keeps the
+/// media decision. A row that another writer created keeps its own title.
+pub(super) async fn a_rename_before_the_first_row_is_kept(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = config(&[
+        ("BACKUP_PATH", temp.path().to_str().unwrap()),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "upd*"),
+        ("LISTEN_CHAT_ACTIONS", "false"),
+    ]);
+    let open = || async {
+        Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+    };
+    const ROW: &str = "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+        VALUES(1,-11,'group','a','Backup',0)";
+    let mut wrong = Vec::new();
+    for (titles, backup, stored, downloads) in [
+        (&["Updated"][..], false, "Updated", 0),
+        (&["Updated", "Updated again"], false, "Updated again", 0),
+        (&["Updated", "Room"], false, "Room", 2),
+        (&["Updated"], true, "Backup", 1),
+    ] {
+        for table in [
+            "DELETE FROM media",
+            "DELETE FROM messages",
+            "DELETE FROM chats",
+        ] {
+            run(&db, table).await;
+        }
+        let mut l = open().await;
+        for title in titles {
+            l.apply(&mut Offline, &renamed(-11, title)).await.unwrap();
+        }
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM chats").await,
+            0,
+            "a rename adds no chat"
+        );
+        if backup {
+            run(&db, ROW).await;
+        }
+        l.apply(&mut Offline, &file_in(-11, 1)).await.unwrap();
+        // Once stored, the title is not written again.
+        let found = title_of(&db).await;
+        if found.as_deref() != Some(stored) {
+            wrong.push(format!("{titles:?} backup={backup}: stored {found:?}"));
+        }
+        run(&db, "UPDATE chats SET title=title || '!'").await;
+        l.apply(&mut Offline, &batch(vec![new(msg(-11, 2, "text"))]))
+            .await
+            .unwrap();
+        let found = title_of(&db).await;
+        if found != Some(format!("{stored}!")) {
+            wrong.push(format!("{titles:?} backup={backup}: then {found:?}"));
+        }
+        l = open().await;
+        l.apply(&mut Offline, &file_in(-11, 3)).await.unwrap();
+        let found = count(&db, DOWNLOADED).await;
+        if found != downloads {
+            wrong.push(format!("{titles:?} backup={backup}: {found} downloads"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+async fn title_of(db: &Database) -> Option<String> {
+    const SQL: &str = "SELECT title FROM chats WHERE id=-11";
+    match db {
+        Database::Sqlite(p) => sqlx::query_scalar(SQL).fetch_one(p).await,
+        Database::Postgres(p) => sqlx::query_scalar(SQL).fetch_one(p).await,
+    }
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_rename_before_the_first_row_is_kept_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_rename_before_the_first_row_is_kept(db).await;
+}
+
+/// An imported Saved Messages chat has a title and is private. Its name is the
+/// person's, before and after a reload or a restart.
+pub(super) async fn a_private_chat_is_matched_by_the_name_of_the_person(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    run(
+        &db,
+        "INSERT INTO chats(account_id,id,type,ref,title,first_name,last_synced_message_id)
+         VALUES(1,7,'private','a','Saved Messages','Ann',0)",
+    )
+    .await;
+    let mut wrong = Vec::new();
+    let mut id = 1;
+    for (pattern, downloads) in [("ann*", 0), ("saved*", 1)] {
+        let cfg = config(&[
+            ("BACKUP_PATH", temp.path().to_str().unwrap()),
+            ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", pattern),
+        ]);
+        let open = || async {
+            Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+                .await
+                .unwrap()
+        };
+        let mut l = open().await;
+        for step in ["start", "live name", "reload", "reopen"] {
+            match step {
+                "live name" => {
+                    let user = names::user(7, "Ann").into();
+                    let named = known(vec![new(msg(7, id, "named"))], vec![user], vec![]);
+                    l.apply(&mut Offline, &named).await.unwrap();
+                    id += 1;
+                }
+                "reload" => l.reload_scope().await.unwrap(),
+                "reopen" => l = open().await,
+                _ => {}
+            }
+            let before = count(&db, DOWNLOADED).await;
+            l.apply(&mut Offline, &file_in(7, id)).await.unwrap();
+            id += 1;
+            if count(&db, DOWNLOADED).await - before != downloads {
+                wrong.push((pattern, step));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test]
+async fn a_private_chat_is_matched_by_the_name_of_the_person_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_private_chat_is_matched_by_the_name_of_the_person(db).await;
+}
+
 #[tokio::test]
 async fn a_media_only_rename_is_stored_sqlite() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -641,15 +787,16 @@ pub(super) async fn an_exact_entry_wins_beside_an_archived_user_with_its_number(
     const ID: &str = "-1000000000008";
     run(&db, FOLLOWED).await;
     let mut wrong = Vec::new();
-    for list in [
-        "GLOBAL_EXCLUDE_CHAT_IDS",
-        "GROUPS_EXCLUDE_CHAT_IDS",
-        "CHANNELS_EXCLUDE_CHAT_IDS",
+    for (list, value) in [
+        ("GLOBAL_EXCLUDE_CHAT_IDS", ID),
+        ("GROUPS_EXCLUDE_CHAT_IDS", ID),
+        ("CHANNELS_EXCLUDE_CHAT_IDS", ID),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*"),
     ] {
         let cfg = config(&[
             ("CHAT_IDS", ID),
             ("FOLLOW_CHAT_MIGRATIONS", "true"),
-            (list, ID),
+            (list, value),
         ]);
         run(&db, "DELETE FROM messages").await;
         run(&db, "DELETE FROM chats").await;
@@ -662,6 +809,9 @@ pub(super) async fn an_exact_entry_wins_beside_an_archived_user_with_its_number(
         let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
             .await
             .unwrap();
+        l.apply(&mut Offline, &renamed(NEW, "Updated"))
+            .await
+            .unwrap();
         let updates = batch(vec![new(msg(NEW, 1, "listed")), new(msg(8, 2, "user"))]);
         l.apply(&mut Offline, &updates).await.unwrap();
         let found = (
@@ -672,7 +822,7 @@ pub(super) async fn an_exact_entry_wins_beside_an_archived_user_with_its_number(
             .await,
             count(&db, "SELECT count(*) FROM messages WHERE chat_id=8").await,
         );
-        if found != (1, 0) {
+        if found != (2, 0) {
             wrong.push((list, found));
         }
     }
@@ -687,8 +837,10 @@ async fn an_exact_entry_wins_beside_an_archived_user_with_its_number_sqlite() {
 }
 
 /// CHAT_IDS can name an archived supergroup by its bare number. The corrected
-/// entry wins over the same number in an exclude list, as in the backup.
+/// entry wins over the same number in an exclude list and over a title
+/// pattern, as in the backup, also after a rename and a reload.
 pub(super) async fn a_corrected_entry_wins_over_the_exclusions(db: Database) {
+    const NEW: i64 = -1_000_000_000_008;
     run(&db, FOLLOWED).await;
     run(
         &db,
@@ -696,29 +848,53 @@ pub(super) async fn a_corrected_entry_wins_over_the_exclusions(db: Database) {
          VALUES(1,-1000000000008,'supergroup','b',0)",
     )
     .await;
+    const ROOM: &str = "UPDATE chats SET title='Room'";
+    const UPDATED: &str = "UPDATE chats SET title='Updated'";
     let mut wrong = Vec::new();
-    for list in ["GLOBAL_EXCLUDE_CHAT_IDS", "GROUPS_EXCLUDE_CHAT_IDS"] {
+    for (list, value, stored) in [
+        ("GLOBAL_EXCLUDE_CHAT_IDS", "8", ROOM),
+        ("GROUPS_EXCLUDE_CHAT_IDS", "8", ROOM),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*", ROOM),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*", UPDATED),
+    ] {
         let cfg = config(&[
             ("CHAT_IDS", "8"),
             ("FOLLOW_CHAT_MIGRATIONS", "true"),
-            (list, "8"),
+            (list, value),
         ]);
         run(&db, "DELETE FROM messages").await;
+        run(&db, stored).await;
+        let log = ta_say::capture();
         let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
             .await
             .unwrap();
-        let updates = batch(vec![new(msg(-1_000_000_000_008, 1, "listed"))]);
+        for (id, updates) in [
+            batch(vec![new(msg(NEW, 1, "stored title"))]),
+            renamed(NEW, "Updated"),
+            batch(vec![new(msg(NEW, 2, "after the rename"))]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            l.apply(&mut Offline, &updates).await.unwrap();
+            let found = count(&db, "SELECT count(*) FROM messages").await;
+            if found != id as i64 + 1 {
+                wrong.push(format!("{list} {stored}: {found} after update {id}"));
+            }
+        }
+        l.reload_scope().await.unwrap();
+        let updates = batch(vec![new(msg(NEW, 3, "after the reload"))]);
         l.apply(&mut Offline, &updates).await.unwrap();
-        let found = count(
-            &db,
-            "SELECT count(*) FROM messages WHERE chat_id=-1000000000008",
-        )
-        .await;
-        if found != 1 {
-            wrong.push((list, found));
+        let found = count(&db, "SELECT count(*) FROM messages").await;
+        if found != 4 {
+            wrong.push(format!("{list} {stored}: {found} after the reload"));
+        }
+        let said = log.take();
+        if said.iter().any(|line| line.contains("excluded")) {
+            wrong.push(format!("{list} {stored}: {said:?}"));
         }
     }
-    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ use indexmap::IndexMap;
 use reactions::{Pending, Snapshot};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use ta_backup::{Archive, Client, Update, User, set_aside};
@@ -126,6 +126,12 @@ pub struct Listener<'a> {
     /// Chats whose current title matches an exclude pattern. It follows
     /// renames, unlike `excluded`, which holds what the id lists name.
     title_excluded: Ids,
+    /// CHAT_IDS as written and as corrected. A correction can turn an entry
+    /// into an archived user with the same number, so both forms count.
+    listed: Ids,
+    /// The last name of each chat that had no row to store it. The message
+    /// that creates the row stores it.
+    unstored: HashMap<i64, Value>,
     followed: Ids,
     polls: IndexMap<i64, PollTargets>,
     stats: Stats,
@@ -246,6 +252,8 @@ impl<'a> Listener<'a> {
             tracked: Ids::new(),
             excluded: Ids::new(),
             title_excluded: Ids::new(),
+            listed: Ids::new(),
+            unstored: HashMap::new(),
             followed: Ids::new(),
             polls: IndexMap::new(),
             stats: Stats::default(),
@@ -310,8 +318,7 @@ impl<'a> Listener<'a> {
     /// exact CHAT_IDS entry wins over both.
     fn is_excluded(&self, chat: i64) -> bool {
         self.excluded.contains(&chat)
-            || (self.title_excluded.contains(&chat)
-                && !self.config.filters.chat_ids.contains(&chat))
+            || (self.title_excluded.contains(&chat) && !self.listed.contains(&chat))
     }
 
     /// Follow the chat's current title before the filters decide about it, so a
@@ -346,10 +353,15 @@ impl<'a> Listener<'a> {
         let matches = filters.exclude_title_patterns.matches(title.as_deref());
         if matches != self.title_excluded.contains(&chat)
             || filters.title_changes_media_skip(chat, title.as_deref())
+            || self.unstored.contains_key(&chat)
         {
             // The rest of this update can be left out. Without its name, a
             // restart and the offline commands would judge the chat by the old one.
-            self.rename(chat, &identity).await?;
+            if self.rename(chat, &identity).await? {
+                self.unstored.remove(&chat);
+            } else {
+                self.unstored.insert(chat, identity);
+            }
         }
         if matches {
             self.title_excluded.insert(chat);
@@ -636,8 +648,11 @@ impl<'a> Listener<'a> {
             }
         };
         // The chat has a row now. Its next update can come without a title.
-        if service && !matches!(outcome, store::Outcome::Missing) {
-            self.tracked.insert(chat);
+        if !matches!(outcome, store::Outcome::Missing) {
+            self.unstored.remove(&chat);
+            if service {
+                self.tracked.insert(chat);
+            }
         }
         for (what, code) in lost.into_iter().flatten() {
             set_aside("telegram_archive.listener", what, id, &code);

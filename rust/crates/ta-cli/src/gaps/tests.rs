@@ -479,7 +479,7 @@ async fn gap_exclusions_warn_only_when_the_exclusion_applies() {
 async fn gap_fill_reads_the_stored_titles() {
     let mut f = Fixture::new(&[1, 5]).await;
     f.seed(1, 20, &[1, 5]).await;
-    sqlx::raw_sql("UPDATE chats SET first_name='Ann' WHERE id=17; UPDATE chats SET first_name='Bob' WHERE id=20")
+    sqlx::raw_sql("UPDATE chats SET title='Saved Messages',first_name='Ann' WHERE id=17; UPDATE chats SET first_name='Bob' WHERE id=20")
         .execute(f.pool())
         .await
         .unwrap();

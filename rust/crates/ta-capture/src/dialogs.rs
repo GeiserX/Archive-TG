@@ -814,9 +814,23 @@ impl Catalog {
     }
 
     pub(crate) fn insert(&mut self, id: i64, d: Dialog) {
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.peers.entry(id) {
-            self.order.push(id);
-            slot.insert(d);
+        use std::collections::hash_map::Entry;
+        match self.peers.entry(id) {
+            Entry::Vacant(slot) => {
+                self.order.push(id);
+                slot.insert(d);
+            }
+            // The complete user replaces the partial one. The first entry still
+            // says in which list the chat is, and its place there.
+            Entry::Occupied(mut slot) if slot.get().partial && !d.partial => {
+                let Dialog { archived, date, .. } = *slot.get();
+                slot.insert(Dialog {
+                    archived,
+                    date,
+                    ..d
+                });
+            }
+            Entry::Occupied(_) => {}
         }
     }
 
@@ -837,7 +851,7 @@ impl Catalog {
             *budget -= 1;
             let id = marked(&d.peer)?;
             // A partial primary peer can have complete evidence in the archive.
-            // insert() still keeps the regular dialog for capture.
+            // insert() still keeps the place of the regular dialog.
             if pending.is_some_and(|ids| !ids.contains(&id)) || self.excluded.contains(&id) {
                 continue;
             }
@@ -2003,6 +2017,64 @@ mod tests {
             assert_eq!(catalog.title(-7).as_deref(), Some("Room 7"));
             assert_eq!(!catalog.list(false, &scope).is_empty(), admitted);
         }
+    }
+
+    // The regular list can hold a partial user, and the archived one the same
+    // user complete. The complete name decides, and the archive gets it.
+    #[tokio::test]
+    async fn a_complete_archived_duplicate_names_a_partial_regular_user() {
+        let store = store().await;
+        let ta_db::Database::Sqlite(pool) = &store.db else {
+            unreachable!()
+        };
+        sqlx::raw_sql(
+            "INSERT INTO chats(account_id,id,type,ref,first_name,last_synced_message_id)
+             VALUES(1,7,'private','a','Old',0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let cfg = Config::from_map([("INCLUDE_CHAT_TITLE_PATTERNS", "news*")]).unwrap();
+        let scope = cfg.for_account(1).unwrap();
+        let mut catalog = Catalog {
+            names: ta_db::chat_match_names(&store.db, 1)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        // A later partial entry does not replace the complete one.
+        for (tab, min, name) in [
+            (Tab::Main, true, "Part"),
+            (Tab::Archived, false, "News"),
+            (Tab::Archived, true, "Part"),
+        ] {
+            let mut row = dialog(7);
+            let (e::Dialog::Dialog(d), e::User::User(mut u)) = (&mut row, user(7)) else {
+                unreachable!()
+            };
+            d.peer = PeerId::user(7).unwrap().into();
+            (u.min, u.first_name) = (min, Some(name.into()));
+            let page = DialogPage {
+                dialogs: &[row],
+                messages: &[],
+                users: &[u.into()],
+                chats: &[],
+            };
+            catalog
+                .collect(page, Some((tab, &scope)), None, &mut 1)
+                .unwrap();
+        }
+        let listed = catalog.list(false, &scope);
+        assert_eq!(listed.iter().map(|u| u.id).collect::<Vec<_>>(), [7]);
+        assert_eq!(listed[0].first_name, "News");
+        assert!(catalog.list(true, &scope).is_empty());
+        assert!(!catalog.peers[&7].archived);
+        assert_eq!(catalog.in_both_lists, Ids::from([7]));
+        catalog.store_names(&store).await;
+        let stored = ta_db::chat_match_names(&store.db, 1).await.unwrap();
+        assert_eq!(stored, [(7, Some("News".to_owned()))]);
     }
 
     // Only a dialog list is evidence for an exclusion. The name of a chat that

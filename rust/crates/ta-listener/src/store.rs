@@ -337,6 +337,8 @@ impl Listener<'_> {
         let mut filters = self.config.account.filters.clone();
         let mut excluded = Ids::new();
         filters.normalize_filter_ids(&tracked);
+        let mut listed = filters.chat_ids.clone();
+        listed.extend(&self.config.filters.chat_ids);
         if !filters.whitelist_mode() {
             for (id, kind, ..) in &chats {
                 // Both private users and bots use the private exclusion list.
@@ -352,13 +354,10 @@ impl Listener<'_> {
         // a row and for an update that tells no type.
         let group = ChatKind::archived("supergroup", false);
         followed.retain(|&id| {
-            let listed = [&filters.global, &filters.groups, &filters.channels]
+            let stopped = [&filters.global, &filters.groups, &filters.channels]
                 .iter()
                 .any(|scope| scope.exclude_ids.contains(&id));
-            if !listed
-                || filters.chat_ids.contains(&id)
-                || self.config.filters.chat_ids.contains(&id)
-            {
+            if !stopped || listed.contains(&id) {
                 return true;
             }
             // Without a whitelist, its type can still select a supergroup that
@@ -371,9 +370,13 @@ impl Listener<'_> {
         // A chat that has no row, or no name in it, keeps what its last
         // update told.
         let mut title_excluded = self.title_excluded.clone();
-        for (id, _, title, first, last) in &chats {
-            let title =
-                ta_config::chat_match_name(title.as_deref(), first.as_deref(), last.as_deref());
+        for (id, kind, title, first, last) in &chats {
+            let title = ta_config::stored_match_name(
+                kind,
+                title.as_deref(),
+                first.as_deref(),
+                last.as_deref(),
+            );
             if title.is_none() {
                 continue;
             }
@@ -389,7 +392,7 @@ impl Listener<'_> {
             excluded.contains(id)
                 || (title_excluded.contains(id)
                     && (!filters.whitelist_mode()
-                        || (followed.contains(id) && !self.config.filters.chat_ids.contains(id))))
+                        || (followed.contains(id) && !listed.contains(id))))
         };
         match tracked.iter().filter(|id| stopped(id)).count() {
             0 => {}
@@ -408,34 +411,37 @@ impl Listener<'_> {
         self.tracked = tracked;
         self.excluded = excluded;
         self.title_excluded = title_excluded;
+        self.listed = listed;
         self.followed = followed;
         Ok(())
     }
 
     /// Store the current name of an archived chat, and nothing else of it.
-    pub(super) async fn rename(&self, chat: i64, identity: &Value) -> Result<()> {
+    /// False when the chat has no row. This never adds one.
+    pub(super) async fn rename(&self, chat: i64, identity: &Value) -> Result<bool> {
         let (a, pg) = (self.account_id(), self.db.is_postgres());
         let mut tx = self.writer().await?;
-        if chat > 0 {
-            write!(
+        let rows = if chat > 0 {
+            changed!(
                 &mut tx,
                 "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2",
                 a,
                 chat,
                 name(identity, "first_name"),
                 name(identity, "last_name")
-            );
+            )
         } else {
             let title = identity["title"].as_str().unwrap_or_default();
-            write!(
+            changed!(
                 &mut tx,
                 "UPDATE chats SET title=$3 WHERE account_id=$1 AND id=$2",
                 a,
                 chat,
                 clean::text(pg, title, 255)
-            );
-        }
-        Ok(tx.commit().await?)
+            )
+        };
+        tx.commit().await?;
+        Ok(rows > 0)
     }
 
     // The writer also repairs missing history baselines on unchanged reads.
@@ -916,8 +922,10 @@ impl Listener<'_> {
         }
         // As in 9.x, a service message changes its chat only with a new title. A
         // new photo is refreshed after the message (ta-assets, avatar.rs).
+        let silent = service && incoming["action_type"] != "chat_edit_title";
+        let mut unstored = self.unstored.get(&c);
         let mut keeps_chat = false;
-        if service && incoming["action_type"] != "chat_edit_title" {
+        if silent || unstored.is_some() {
             let known: Option<(i64,)> = rows!(
                 &mut tx,
                 fetch_optional,
@@ -925,7 +933,9 @@ impl Listener<'_> {
                 a,
                 c
             );
-            keeps_chat = known.is_some();
+            keeps_chat = silent && known.is_some();
+            // Another writer added the row, with the name it saw.
+            unstored = unstored.filter(|_| known.is_none());
         }
         if !keeps_chat && (!edit || prior.is_none()) {
             let kind = peers.kind(c).map(|k| {
@@ -943,13 +953,16 @@ impl Listener<'_> {
                 }
                 _ => None,
             };
+            // An earlier update can have told the name that this one lacks.
+            let identity = match unstored {
+                Some(told) if identity.is_null() && action_title.is_none() => told,
+                _ => &identity,
+            };
             // The envelope has the newest title. An old rename can be replayed.
             let title = identity["title"].as_str().or(action_title);
             let title = title.map(|s| clean::text(pg, s, 255));
             tx.mark(alone).await?;
-            let written = tx
-                .chat((a, c), kind, title.as_deref(), &identity, now)
-                .await;
+            let written = tx.chat((a, c), kind, title.as_deref(), identity, now).await;
             let code = tx.settle(alone, written).await?;
             if code.is_some() {
                 // The message needs the chat, but not the names in it.

@@ -55,7 +55,7 @@ pub use filters::{
 pub use listener::{DeletionMode, ListenerConfig};
 pub use media::MediaConfig;
 pub use services::{EventWebhook, Transcription};
-pub use titles::{TitlePatterns, chat_match_name};
+pub use titles::{TitlePatterns, chat_match_name, stored_match_name};
 pub use viewer::{
     PushMode, VIEWER_AUTH_UNCONFIGURED_WARNING, ViewerConfig, viewer_auth_configured,
 };

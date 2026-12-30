@@ -121,6 +121,18 @@ pub fn chat_match_name(
     })
 }
 
+/// [chat_match_name] of a chat as the archive stores it. A person is known by
+/// name, as on Telegram: an imported Saved Messages chat has a title too.
+pub fn stored_match_name(
+    kind: &str,
+    title: Option<&str>,
+    first_name: Option<&str>,
+    last_name: Option<&str>,
+) -> Option<String> {
+    let person = matches!(kind, "private" | "bot");
+    chat_match_name(title.filter(|_| !person), first_name, last_name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

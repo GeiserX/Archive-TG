@@ -2663,7 +2663,7 @@ async fn a_title_media_skip_marks_pending_rows_and_a_later_run_clears_them() {
     sql(
         &db,
         "UPDATE media SET downloaded=0;
-         UPDATE chats SET first_name='My GIFs',last_name='input' WHERE id=8;",
+         UPDATE chats SET title='Saved Messages',first_name='My GIFs',last_name='input' WHERE id=8;",
     )
     .await;
     let read = async |db: &Database| -> Vec<(i64, Option<String>)> {

@@ -110,6 +110,20 @@ async fn a_corrected_entry_wins_over_the_exclusions_on_postgres() {
     excludes::a_corrected_entry_wins_over_the_exclusions(db).await;
 }
 
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_rename_before_the_first_row_is_kept_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_rename_before_the_first_row_is_kept(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_private_chat_is_matched_by_the_name_of_the_person_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_private_chat_is_matched_by_the_name_of_the_person(db).await;
+}
+
 /// A chat purge locks the chat row before it deletes children. A hard
 /// delete of one message must queue behind that lock before it touches any
 /// child row or the message's observation key.
