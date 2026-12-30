@@ -75,6 +75,8 @@ struct CurrentMedia {
     downloaded: bool,
     kind: Option<String>,
     file_id: Option<String>,
+    /// The row has a MIME type, which a photo never has.
+    typed: bool,
 }
 impl CurrentMedia {
     fn conflicts(&self, kind: &str, file: &str) -> bool {
@@ -469,12 +471,13 @@ impl Tx {
             Option<String>,
             i32,
             Option<String>,
+            Option<String>,
         );
         let row:Option<Row> = rows!(self,fetch_optional,
-            "SELECT id,type,telegram_file_id,file_name,COALESCE(downloaded,0),file_path FROM media WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
+            "SELECT id,type,telegram_file_id,file_name,COALESCE(downloaded,0),file_path,mime_type FROM media WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
             ORDER BY downloaded DESC,id LIMIT 1",a,chat,message);
-        Ok(
-            row.map(|(id, kind, file, name, downloaded, path)| CurrentMedia {
+        Ok(row.map(
+            |(id, kind, file, name, downloaded, path, mime)| CurrentMedia {
                 id,
                 path,
                 kind,
@@ -482,8 +485,9 @@ impl Tx {
                 recorded: file.as_ref().is_some_and(|f| !f.is_empty()),
                 file_id: ta_messages::stored_media_file_id(file.as_deref(), name.as_deref())
                     .map(str::to_owned),
-            }),
-        )
+                typed: mime.is_some_and(|m| !m.is_empty()),
+            },
+        ))
     }
 
     pub(super) async fn save_media(
@@ -526,14 +530,15 @@ impl Tx {
         let file_id = media.file_id.map(|id| id.to_string());
         let kind = media.kind;
         // A preview that changed names another file. What the row knows of the
-        // old one goes, unless the row still holds that file.
+        // old one goes, unless the row still holds that file. A video has the ID
+        // of its cover photo, so there only the lost MIME type tells.
         let replaced = current.as_ref().is_some_and(|row| {
             kind == "webpage"
                 && row.kind.as_deref() == Some(kind)
                 && (file.is_some() || !row.downloaded)
-                && row.file_id.is_some()
                 && file_id.is_some()
-                && row.file_id != file_id
+                && (row.file_id.is_some() && row.file_id != file_id
+                    || row.typed && media.mime.is_none())
         });
         let id = match current {
             Some(row)

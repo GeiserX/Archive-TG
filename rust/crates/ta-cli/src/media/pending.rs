@@ -241,7 +241,9 @@ impl Pass<'_> {
                 let old = reason.as_deref();
                 let declined = chat.is_some_and(|c| self.skip.contains(&c))
                     || filtered(cfg, &kind, mime.as_deref(), name.as_deref(), measured != 0)
-                    || (old == Some("filtered") && cut_mime_excluded(cfg, mime.as_deref()));
+                    || (old == Some("filtered")
+                        && self.db.is_postgres()
+                        && cut_mime_excluded(cfg, mime.as_deref()));
                 let new = match old {
                     Some("oversize" | "filtered") | None if saved != 0 => None,
                     Some("filtered") if declined => old,

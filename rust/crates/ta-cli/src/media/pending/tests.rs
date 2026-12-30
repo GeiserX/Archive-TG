@@ -1730,7 +1730,8 @@ async fn pending_still_checks_a_hash_recorded_at_the_declared_size() {
 /// that file and keep the old version and its bytes.
 struct Replaced {
     transfer: Option<ta_backup::Result<Vec<u8>>>,
-    sent: bool,
+    message: Option<ta_backup::Message>,
+    metadata: Option<ta_backup::HistoryMetadata>,
 }
 
 fn sender() -> ta_backup::User {
@@ -1757,7 +1758,10 @@ impl ta_backup::Client for Replaced {
         Ok(())
     }
     async fn next_message(&mut self) -> ta_backup::Result<Option<ta_backup::Message>> {
-        Ok((!std::mem::replace(&mut self.sent, true)).then(|| attachment(60, None)))
+        Ok(self.message.take())
+    }
+    fn take_metadata(&mut self) -> Option<ta_backup::HistoryMetadata> {
+        self.metadata.take()
     }
     async fn download(
         &mut self,
@@ -1827,7 +1831,8 @@ async fn the_retry_pass_downloads_a_row_an_edit_replacement_left_pending() {
     let account = archive.account_id();
     let mut client = Replaced {
         transfer: Some(Ok(b"old".to_vec())),
-        sent: false,
+        message: Some(attachment(60, None)),
+        metadata: None,
     };
     archive
         .sweep(&mut client, start(), 1.try_into().unwrap())

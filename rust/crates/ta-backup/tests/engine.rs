@@ -2554,11 +2554,12 @@ async fn live_replacement_retains_video_type_and_dimensions() {
 }
 
 // Telegram can replace the video of a link preview with a photo. The row then
-// describes the photo alone. While the archive holds the video's file, and for
-// the same photo read again, the row keeps what it knows.
+// describes the photo alone, also when the photo was the cover of the video and
+// has the same ID. While the archive holds the video's file, and for the same
+// photo read again, the row keeps what it knows.
 #[tokio::test]
 async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
-    for held in [false, true] {
+    for (held, photo) in [(false, 91), (false, 90), (true, 91)] {
         let (_, pool, _dir, a) = setup().await;
         let fields = |id, mime: Option<&str>, width, duration, skip_reason| {
             Some(ta_backup::HistoryMetadata {
@@ -2619,9 +2620,9 @@ async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
                 .execute(&pool)
                 .await
                 .unwrap();
-            let mut client = Transport::new(vec![read(91)]);
+            let mut client = Transport::new(vec![read(photo)]);
             client.downloads = (0..9).map(|_| Err(Error::Client)).collect();
-            client.metadata = fields(91, None, width, None, None);
+            client.metadata = fields(photo, None, width, None, None);
             a.sweep(&mut client, time(), 1.try_into().unwrap())
                 .await
                 .unwrap();
@@ -2629,8 +2630,8 @@ async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
             if held {
                 assert_eq!(found, video(found.2, 1), "{width:?}");
             } else {
-                let photo = ("91".into(), None, Some(4), Some(4), None, 0);
-                assert_eq!(found, photo, "{width:?}");
+                let row = (photo.to_string(), None, Some(4), Some(4), None, 0);
+                assert_eq!(found, row, "{photo} {width:?}");
             }
         }
     }
