@@ -784,6 +784,265 @@ async fn a_partial_user_keeps_the_complete_name_sqlite() {
     a_partial_user_keeps_the_complete_name(db).await;
 }
 
+/// Another writer stores a chat and a message while the listener keeps another
+/// name for the chat. The stored name then decides about every update that tells
+/// no name, live as after a restart.
+pub(super) async fn every_update_follows_the_name_of_another_writer(db: Database) {
+    const CHANNEL: i64 = -1_000_000_000_011;
+    const PINNED: &str = "SELECT count(*) FROM messages WHERE is_pinned=1";
+    const REACTIONS: &str = "SELECT count(*) FROM reactions";
+    const DELETED: &str = "SELECT 1-count(*) FROM messages";
+    const WAITING: &str = "INSERT INTO metadata(key,value)
+        VALUES('listener:reaction:1:-11:5','[1900000000000000,[[\"fixture\",3]]]')";
+    let group = || e::Peer::Chat(t::PeerChat { chat_id: 11 });
+    let pin = t::UpdatePinnedMessages {
+        pinned: true,
+        peer: group(),
+        messages: vec![5],
+        pts: 2,
+        pts_count: 1,
+    };
+    let channel_pin = t::UpdatePinnedChannelMessages {
+        pinned: true,
+        channel_id: 11,
+        messages: vec![5],
+        pts: 2,
+        pts_count: 1,
+    };
+    let channel_deletion = t::UpdateDeleteChannelMessages {
+        channel_id: 11,
+        messages: vec![5],
+        pts: 4,
+        pts_count: 1,
+    };
+    let reaction = t::UpdateMessageReactions {
+        peer: group(),
+        msg_id: 5,
+        top_msg_id: None,
+        saved_peer_id: None,
+        reactions: aggregate(2, false),
+    };
+    let poll = t::UpdateMessagePoll {
+        peer: None,
+        msg_id: None,
+        top_msg_id: None,
+        poll_id: 101,
+        poll: None,
+        results: tally(3),
+    };
+    let both = ("GLOBAL_INCLUDE_CHAT_IDS", "-11,-1000000000011");
+    let cfg = config(&[
+        both,
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*"),
+        ("LISTEN_CHAT_ACTIONS", "false"),
+        ("LISTEN_DELETIONS", "true"),
+        ("DELETION_MODE", "hard"),
+    ]);
+    let all = config(&[both]);
+    let open = |cfg| Listener::open(db.clone(), cfg, 100);
+    let mut wrong = Vec::new();
+    for (what, chat, update, effect) in [
+        ("deletion", -11, Some(delete(&[5])), DELETED),
+        (
+            "channel deletion",
+            CHANNEL,
+            Some(channel_deletion.into()),
+            DELETED,
+        ),
+        ("pin", -11, Some(pin.into()), PINNED),
+        ("channel pin", CHANNEL, Some(channel_pin.into()), PINNED),
+        ("reaction", -11, Some(reaction.into()), REACTIONS),
+        ("waiting reaction", -11, None, REACTIONS),
+        (
+            "poll",
+            -11,
+            Some(e::Update::MessagePoll(poll)),
+            "SELECT count(*) FROM message_snapshots",
+        ),
+    ] {
+        // The other name shows that the update does something when it may.
+        for (stored, touched) in [
+            ("UPDATE chats SET title='Updated'", 0),
+            ("UPDATE chats SET title='Other'", 1),
+        ] {
+            for table in [
+                "DELETE FROM reactions",
+                "DELETE FROM messages",
+                "DELETE FROM chats",
+                "DELETE FROM metadata WHERE key LIKE 'listener:%'",
+            ] {
+                run(&db, table).await;
+            }
+            let mut l = open(cfg.for_account(1).unwrap()).await.unwrap();
+            for title in ["Updated", "Room"] {
+                l.apply(&mut Offline, &renamed(chat, title)).await.unwrap();
+            }
+            let mut other = open(all.for_account(1).unwrap()).await.unwrap();
+            let mut m = poll_message();
+            m.id = 5;
+            m.peer_id = msg(chat, 5, "").peer_id;
+            other
+                .apply(&mut Offline, &batch(vec![new(m)]))
+                .await
+                .unwrap();
+            run(&db, stored).await;
+            assert_eq!(count(&db, "SELECT count(*) FROM messages").await, 1);
+            for step in ["live", "reopen"] {
+                if step == "reopen" {
+                    l = open(cfg.for_account(1).unwrap()).await.unwrap();
+                }
+                if let Some(update) = &update {
+                    let update = batch(vec![update.clone()]);
+                    l.apply(&mut Offline, &update).await.unwrap();
+                } else {
+                    run(&db, "DELETE FROM metadata WHERE key LIKE 'listener:%'").await;
+                    run(&db, WAITING).await;
+                    let idle = tokio::sync::Notify::new();
+                    let mut live = super::reactions::Live::new(&idle, []);
+                    l.drive(&mut live, &mut Offline, std::future::ready(()))
+                        .await
+                        .unwrap();
+                }
+                let found = count(&db, effect).await;
+                if found != touched {
+                    wrong.push(format!("{what}, {stored}, {step}: {found}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn every_update_follows_the_name_of_another_writer_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    every_update_follows_the_name_of_another_writer(db).await;
+}
+
+/// A partial user fills the empty part of a stored name. The complete name then
+/// decides about that very message, the next one, and after a restart. A part
+/// that the archive has already changes nothing.
+pub(super) async fn a_partial_user_completes_a_stored_name(db: Database) {
+    const ANN: &str = "INSERT INTO chats(account_id,id,type,ref,first_name,last_synced_message_id)
+        VALUES(1,7,'private','a','Ann',0)";
+    const LEE: &str = "INSERT INTO chats(account_id,id,type,ref,last_name,last_synced_message_id)
+        VALUES(1,7,'private','a','Lee',0)";
+    const BOTH: &str =
+        "INSERT INTO chats(account_id,id,type,ref,first_name,last_name,last_synced_message_id)
+        VALUES(1,7,'private','a','Ann','Lee',0)";
+    const NONE: &str = "INSERT INTO chats(account_id,id,type,ref,last_synced_message_id)
+        VALUES(1,7,'private','a',0)";
+    const SKIP: &str = "SKIP_MEDIA_CHAT_TITLE_PATTERNS";
+    const EXCLUDE: &str = "EXCLUDE_CHAT_TITLE_PATTERNS";
+    let temp = tempfile::tempdir().unwrap();
+    let partial = |first: &str, last: &str| {
+        let mut u = names::user(7, first);
+        u.last_name = (!last.is_empty()).then(|| last.into());
+        u.min = true;
+        vec![e::User::from(u)]
+    };
+    let mut wrong = Vec::new();
+    for (list, pattern, row, (first, last), expected) in [
+        (SKIP, "ann lee", ANN, ("", "Lee"), (1, 0)),
+        (SKIP, "ann lee", LEE, ("Ann", ""), (1, 0)),
+        (EXCLUDE, "ann lee", ANN, ("", "Lee"), (0, 0)),
+        (EXCLUDE, "ann lee", LEE, ("Ann", ""), (0, 0)),
+        // The complete name can also lift what the part decided.
+        (SKIP, "ann", ANN, ("", "Lee"), (1, 1)),
+        (EXCLUDE, "ann", ANN, ("", "Lee"), (1, 1)),
+        // Nothing to fill.
+        (SKIP, "ann lee", BOTH, ("Ann", ""), (1, 0)),
+        (EXCLUDE, "ann lee", BOTH, ("Ann", ""), (0, 0)),
+        (EXCLUDE, "ann", BOTH, ("Ann", ""), (1, 1)),
+        (SKIP, "ann lee", BOTH, ("Bob", "Smith"), (1, 0)),
+        // The waiting name comes first.
+        (SKIP, "ann lee", NONE, ("Ann", ""), (1, 0)),
+        (EXCLUDE, "ann lee", NONE, ("Ann", ""), (0, 0)),
+    ] {
+        let cfg = config(&[
+            ("BACKUP_PATH", temp.path().to_str().unwrap()),
+            ("LISTEN_EDITS", "false"),
+            (list, pattern),
+        ]);
+        let open = || async {
+            Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+                .await
+                .unwrap()
+        };
+        // The row is known at the start, comes later, or comes while the
+        // complete name waits for it.
+        for when in ["before", "after", "waiting"] {
+            if row == NONE && when != "waiting" {
+                continue;
+            }
+            // An edit that is left out does not write the chat itself.
+            for left_out in [false, true] {
+                for table in [
+                    "DELETE FROM media",
+                    "DELETE FROM messages",
+                    "DELETE FROM chats",
+                ] {
+                    run(&db, table).await;
+                }
+                if when == "before" {
+                    run(&db, row).await;
+                }
+                let mut l = open().await;
+                if when == "waiting" {
+                    let ann = vec![person(7, "Ann", "Lee")];
+                    let told = known(vec![edit(msg(7, 9, "text"), 60)], ann, vec![]);
+                    l.apply(&mut Offline, &told).await.unwrap();
+                }
+                if when != "before" {
+                    run(&db, row).await;
+                }
+                if left_out {
+                    let edits = vec![edit(msg(7, 9, "text"), 60)];
+                    let update = known(edits, partial(first, last), vec![]);
+                    l.apply(&mut Offline, &update).await.unwrap();
+                }
+                let mut before = (0, 0);
+                for (id, step) in [(1, "first"), (2, "next"), (3, "reopen")] {
+                    if step == "reopen" {
+                        l = open().await;
+                    }
+                    let mut update = file_in(7, id);
+                    if step == "first" && !left_out {
+                        update.1 = partial(first, last);
+                    }
+                    l.apply(&mut Offline, &update).await.unwrap();
+                    let now = (
+                        count(&db, "SELECT count(*) FROM messages").await,
+                        count(&db, DOWNLOADED).await,
+                    );
+                    let found = (now.0 - before.0, now.1 - before.1);
+                    before = now;
+                    if found != expected {
+                        wrong.push(format!(
+                            "{list}={pattern} {row} {when} left_out={left_out} \
+                             + {first} {last}, {step}: {found:?}, not {expected:?}"
+                        ));
+                    }
+                }
+                let complete =
+                    "SELECT count(*) FROM chats WHERE first_name='Ann' AND last_name='Lee'";
+                if count(&db, complete).await != 1 {
+                    wrong.push(format!("{list}={pattern} {row} {when}: not complete"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_partial_user_completes_a_stored_name_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_partial_user_completes_a_stored_name(db).await;
+}
+
 async fn title_of(db: &Database) -> Option<String> {
     const SQL: &str = "SELECT title FROM chats WHERE id=-11";
     match db {

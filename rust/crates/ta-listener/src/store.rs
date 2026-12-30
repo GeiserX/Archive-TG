@@ -464,6 +464,73 @@ impl Listener<'_> {
         Ok(row.as_ref().map(match_name))
     }
 
+    /// The row of a chat after a partial user has filled the empty parts of its
+    /// name, as [Tx::chat] does. A row without a name first takes the waiting one.
+    fn filled(&self, chat: i64, known: Known, user: &Value) -> Known {
+        let told = self.unstored.get(&chat);
+        let told = told.filter(|_| match_name(&known).is_none());
+        let fill = |stored: Option<String>, field| {
+            if stored.as_ref().is_some_and(|s| !s.trim().is_empty()) {
+                return stored;
+            }
+            let new = told.and_then(|told| name(told, field));
+            new.or_else(|| name(user, field))
+                .map(str::to_owned)
+                .or(stored)
+        };
+        let (kind, title, first, last) = known;
+        let (first, last) = (fill(first, "first_name"), fill(last, "last_name"));
+        (kind, title, first, last)
+    }
+
+    /// The name that a stored chat gets from a partial user. None without a row.
+    /// The message can be left out, or not touch the chat. So the name is stored
+    /// here if the row would decide otherwise after a restart, or has none yet.
+    pub(super) async fn fill_name(&self, chat: i64, user: &Value) -> Result<Option<String>> {
+        let a = self.account_id();
+        let row: Option<Known> = read!(
+            self.db,
+            fetch_optional,
+            "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
+            a,
+            chat
+        );
+        let Some(row) = row else { return Ok(None) };
+        let filters = &self.config.filters;
+        let decides = |name: Option<&str>| {
+            (
+                filters.exclude_title_patterns.matches(name),
+                filters.skip_media_title_patterns.matches(name),
+            )
+        };
+        let stored = decides(match_name(&row).as_deref());
+        let title = match_name(&self.filled(chat, row, user));
+        if decides(title.as_deref()) == stored && !self.unstored.contains_key(&chat) {
+            return Ok(title);
+        }
+        // Another writer can have changed the row, so read it under the lock.
+        let mut tx = self.writer().await?;
+        let row: Option<Known> = rows!(
+            &mut tx,
+            fetch_optional,
+            "SELECT type,title,first_name,last_name FROM chats WHERE account_id=$1 AND id=$2",
+            a,
+            chat
+        );
+        let Some(row) = row else { return Ok(None) };
+        let row = self.filled(chat, row, user);
+        write!(
+            &mut tx,
+            "UPDATE chats SET first_name=$3,last_name=$4 WHERE account_id=$1 AND id=$2",
+            a,
+            chat,
+            row.2.as_deref(),
+            row.3.as_deref()
+        );
+        tx.commit().await?;
+        Ok(match_name(&row))
+    }
+
     /// Store the current name of an archived chat, and nothing else of it.
     /// False when the chat has no row. This never adds one.
     pub(super) async fn rename(&self, chat: i64, identity: &Value) -> Result<bool> {
@@ -1494,6 +1561,13 @@ fn name<'a>(user: &'a Value, field: &str) -> Option<&'a str> {
     user[field]
         .as_str()
         .filter(|s| user["deleted"] != true && !s.trim().is_empty())
+}
+
+/// Whether this user tells a part of the name.
+pub(super) fn has_name(user: &Value) -> bool {
+    ["first_name", "last_name"]
+        .iter()
+        .any(|field| name(user, field).is_some())
 }
 
 impl Listener<'_> {

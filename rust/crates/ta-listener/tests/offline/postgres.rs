@@ -140,6 +140,20 @@ async fn a_partial_user_keeps_the_complete_name_on_postgres() {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn every_update_follows_the_name_of_another_writer_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::every_update_follows_the_name_of_another_writer(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_partial_user_completes_a_stored_name_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_partial_user_completes_a_stored_name(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn a_private_chat_is_matched_by_the_name_of_the_person_on_postgres() {
     let (_cluster, db) = cluster().await;
     excludes::a_private_chat_is_matched_by_the_name_of_the_person(db).await;

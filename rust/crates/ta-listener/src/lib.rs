@@ -321,6 +321,30 @@ impl<'a> Listener<'a> {
             || (self.title_excluded.contains(&chat) && !self.listed.contains(&chat))
     }
 
+    /// Another writer can have added the row of a chat since an update told its
+    /// name. A name in that row then decides, as after a restart. Call this
+    /// before the filters decide about a chat. It reads nothing unless a name
+    /// waits. True for a row without a name, which still needs the waiting one.
+    async fn reconcile_pending(&mut self, chat: i64) -> Result<bool> {
+        if !self.unstored.contains_key(&chat) {
+            return Ok(false);
+        }
+        let row = self.stored_name(chat).await?;
+        if let Some(Some(_)) = row {
+            self.reload_scope().await?;
+        }
+        Ok(row == Some(None))
+    }
+
+    fn observe_title(&mut self, chat: i64, title: Option<&str>) {
+        if self.config.filters.exclude_title_patterns.matches(title) {
+            self.title_excluded.insert(chat);
+        } else {
+            self.title_excluded.remove(&chat);
+        }
+        self.config.filters.observe_title(chat, title);
+    }
+
     /// Follow the chat's current title before the filters decide about it, so a
     /// rename takes effect at once. Returns the title, if this update tells it.
     async fn note_title(
@@ -332,15 +356,7 @@ impl<'a> Listener<'a> {
         if !self.config.filters.has_title_patterns() {
             return Ok(None);
         }
-        // Another writer can have added the row since. The name in it then
-        // decides, as after a restart. A row without one still needs a name.
-        let mut unnamed = false;
-        if self.unstored.contains_key(&chat) {
-            match self.stored_name(chat).await? {
-                Some(Some(_)) => self.reload_scope().await?,
-                row => unnamed = row.is_some(),
-            }
-        }
+        let unnamed = self.reconcile_pending(chat).await?;
         let mut identity = store::identity(self.db.is_postgres(), peers, chat);
         // The envelope has the newest title. An old rename can be replayed.
         if identity.is_null()
@@ -349,7 +365,17 @@ impl<'a> Listener<'a> {
             identity = json!({"title":title});
         }
         let partial = identity["min"] == true;
-        // A partial user can lack a part of the name. The archive has it.
+        // A partial user fills only the empty parts of a stored name. The name
+        // that results decides, as after a restart.
+        if partial
+            && store::has_name(&identity)
+            && let Some(title) = self.fill_name(chat, &identity).await?
+        {
+            self.unstored.remove(&chat);
+            self.observe_title(chat, Some(&title));
+            return Ok(Some(title));
+        }
+        // Without a part of the name, it tells nothing about a known chat.
         if partial && self.tracked.contains(&chat) {
             return Ok(None);
         }
@@ -390,12 +416,7 @@ impl<'a> Listener<'a> {
         } else if changes || included || self.unstored.contains_key(&chat) {
             self.unstored.insert(chat, identity);
         }
-        if matches {
-            self.title_excluded.insert(chat);
-        } else {
-            self.title_excluded.remove(&chat);
-        }
-        self.config.filters.observe_title(chat, title.as_deref());
+        self.observe_title(chat, title.as_deref());
         Ok(title)
     }
 
@@ -486,6 +507,7 @@ impl<'a> Listener<'a> {
             &json!({"poll":ta_messages::extract_media_poll(&state)}),
         );
         for (chat, id, topic) in targets {
+            self.reconcile_pending(chat).await?;
             if self.allows(chat, None) && !self.skip(chat, topic) {
                 self.stats.snapshots_kept += self.snapshots(chat, id, &observed).await?;
             }
@@ -507,8 +529,11 @@ impl<'a> Listener<'a> {
             self.stats.deletions_skipped += ids.len() as u64;
             return Ok(removed);
         }
-        if known.is_some_and(|c| !self.allows(c, None)) {
-            return Ok(removed);
+        if let Some(chat) = known {
+            self.reconcile_pending(chat).await?;
+            if !self.allows(chat, None) {
+                return Ok(removed);
+            }
         }
         for &id in ids {
             self.stats.deletions_received += 1;
@@ -520,6 +545,7 @@ impl<'a> Listener<'a> {
                     None => continue,
                 },
             };
+            self.reconcile_pending(chat).await?;
             if !self.allows(chat, None) {
                 continue;
             }
@@ -939,6 +965,7 @@ impl<'a> Listener<'a> {
             self.outlet().completed(message, Some(&name), None);
             return Ok(());
         };
+        self.reconcile_pending(message.0).await?;
         let kept = !self.is_excluded(message.0);
         let full = full.as_ref().filter(|_| kept);
         let msg = full.map(|m| Message::Regular(m));
@@ -1184,6 +1211,7 @@ impl<'a> Listener<'a> {
                     }
                     Event::Pins { peer, pinned, ids } => {
                         let chat = peer.bot_api_dialog_id().ok_or(Error::Invalid)?;
+                        self.reconcile_pending(chat).await?;
                         if self.allows(chat, None) {
                             self.stats.pins += ids.len() as u64;
                             for &id in ids {
@@ -1198,6 +1226,7 @@ impl<'a> Listener<'a> {
                     }
                     Event::Reactions(r) if cfg.listen_reactions => {
                         let chat = marked(&r.peer);
+                        self.reconcile_pending(chat).await?;
                         if self.allows(chat, None)
                             && !self.skip(chat, r.top_msg_id.map(i64::from))
                             && let Some(counts) = wire::counts(&r.reactions)
@@ -1273,6 +1302,10 @@ impl<'a> Listener<'a> {
         client: &mut impl Client,
         pending: impl Iterator<Item = (&'s (i64, i64), &'s Snapshot)>,
     ) -> Result<()> {
+        let pending: Vec<_> = pending.collect();
+        for (key, _) in &pending {
+            self.reconcile_pending(key.0).await?;
+        }
         let mut writer = self.archive.listener();
         let mut snapshots = IndexMap::new();
         let pg = self.db.is_postgres();
