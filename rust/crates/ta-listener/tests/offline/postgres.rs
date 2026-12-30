@@ -133,6 +133,13 @@ async fn a_partial_user_fills_the_row_of_another_writer_on_postgres() {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_partial_user_erases_no_name_of_another_writer_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_partial_user_erases_no_name_of_another_writer(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn an_include_pattern_keeps_the_complete_name_on_postgres() {
     let (_cluster, db) = cluster().await;
     excludes::an_include_pattern_keeps_the_complete_name(db).await;

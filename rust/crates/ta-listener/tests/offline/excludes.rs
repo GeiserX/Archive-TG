@@ -518,6 +518,15 @@ enum Held {
     Pg(sqlx::Transaction<'static, sqlx::Postgres>),
 }
 
+impl Held {
+    async fn commit(self) {
+        match self {
+            Held::Lite(tx) => tx.commit().await.unwrap(),
+            Held::Pg(tx) => tx.commit().await.unwrap(),
+        }
+    }
+}
+
 /// Another writer that has added a row and not committed it yet.
 async fn hold(db: &Database, sql: &'static str) -> Held {
     match db {
@@ -553,10 +562,7 @@ async fn apply_during(
         tokio::time::timeout(limit, probe.saving.notified())
             .await
             .expect("the message never asked for the write lock");
-        match held {
-            Held::Lite(tx) => tx.commit().await.unwrap(),
-            Held::Pg(tx) => tx.commit().await.unwrap(),
-        }
+        held.commit().await;
     };
     let mut client = Offline;
     tokio::join!(l.apply(&mut client, new), commit).0.unwrap();
@@ -762,6 +768,92 @@ async fn a_partial_user_fills_the_row_of_another_writer_sqlite() {
     let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
     db.migrate().await.unwrap();
     a_partial_user_fills_the_row_of_another_writer(db).await;
+}
+
+/// Another writer commits the row of a chat just after a partial user found
+/// none. The part that the user lacks stays in that row, also when the update
+/// is left out, and the name that results decides.
+pub(super) async fn a_partial_user_erases_no_name_of_another_writer(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    const ANN: &str = "INSERT INTO chats(account_id,id,type,ref,first_name,last_synced_message_id)
+        VALUES(1,7,'private','a','Ann',0)";
+    const KEPT: &str = "SELECT count(*) FROM chats WHERE first_name='Ann'";
+    const COMPLETE: &str = "SELECT count(*) FROM chats WHERE first_name='Ann' AND last_name='Lee'";
+    let cfg = config(&[
+        ("BACKUP_PATH", temp.path().to_str().unwrap()),
+        ("LISTEN_EDITS", "false"),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "lee"),
+    ]);
+    let lee = || {
+        let mut lee = names::user(7, "");
+        (lee.min, lee.first_name, lee.last_name) = (true, None, Some("Lee".into()));
+        vec![e::User::from(lee)]
+    };
+    let mut wrong = Vec::new();
+    for left_out in [false, true] {
+        for table in [
+            "DELETE FROM media",
+            "DELETE FROM messages",
+            "DELETE FROM chats",
+        ] {
+            run(&db, table).await;
+        }
+        let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap();
+        let mut message = file_in(7, 1);
+        message.1 = lee();
+        let edited = known(vec![edit(msg(7, 9, "text"), 60)], lee(), vec![]);
+        let update = if left_out { &edited } else { &message };
+
+        // The row is not visible yet, so the user finds none. A rename would
+        // wait for the lock here, and then write over the committed row.
+        let held = hold(&db, ANN).await;
+        let probe = l.probe();
+        let mut client = Offline;
+        {
+            let mut apply = std::pin::pin!(l.apply(&mut client, update));
+            let done = tokio::select! {
+                result = &mut apply => Some(result),
+                () = probe.saving.notified() => None,
+                () = tokio::time::sleep(std::time::Duration::from_secs(2)) => None,
+            };
+            held.commit().await;
+            match done {
+                Some(result) => result,
+                None => apply.await,
+            }
+            .unwrap();
+        }
+        if count(&db, KEPT).await != 1 {
+            wrong.push(format!("left_out={left_out}: the first name is gone"));
+        }
+        if left_out {
+            l.apply(&mut Offline, &message).await.unwrap();
+        }
+        let found = (
+            count(&db, COMPLETE).await,
+            count(&db, "SELECT count(*) FROM messages").await,
+            count(&db, DOWNLOADED).await,
+        );
+        // "lee" matches the part alone, and not the complete name.
+        if found != (1, 1, 1) {
+            wrong.push(format!(
+                "left_out={left_out}: {found:?} complete names, messages, downloads"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_partial_user_erases_no_name_of_another_writer_sqlite() {
+    // A file, so that two connections can write.
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:///{}", dir.path().join("archive.db").display());
+    let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
+    db.migrate().await.unwrap();
+    a_partial_user_erases_no_name_of_another_writer(db).await;
 }
 
 /// With only an include pattern, no name changes a decision that is stored. A

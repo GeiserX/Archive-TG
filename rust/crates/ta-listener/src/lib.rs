@@ -433,7 +433,9 @@ impl<'a> Listener<'a> {
             !partial && !filters.include_title_patterns.is_empty() && !self.tracked.contains(&chat);
         // The rest of this update can be left out. Without its name, a
         // restart and the offline commands would judge the chat by the old one.
-        if (changes || unnamed) && self.rename(chat, &identity).await? {
+        // A partial user must not replace a row that came just now. It lacks
+        // parts of the name, and [Self::save] fills that row under the lock.
+        if !partial && (changes || unnamed) && self.rename(chat, &identity).await? {
             self.unstored.remove(&chat);
         } else if changes || included || self.unstored.contains_key(&chat) {
             self.unstored.insert(chat, identity);
