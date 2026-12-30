@@ -122,7 +122,9 @@ pub(super) fn filtered(
     // Stored rows do not keep the document attributes. Only the video one gives
     // all three measures: audio has no size in pixels, an image no duration.
     // On old rows without them, a round video or a video animation, video
-    // sticker or link preview stands in for it.
+    // sticker or link preview stands in for it. The photo of a link preview has
+    // no MIME type, and its row can keep the length of an earlier video.
+    let measured = measured && (kind != "webpage" || mime.is_some_and(|m| !m.trim().is_empty()));
     let video_attribute = kind == "video_note"
         || measured && matches!(kind, "document" | "animation" | "sticker" | "webpage")
         || matches!(kind, "animation" | "sticker" | "webpage")
@@ -139,8 +141,8 @@ pub(super) fn filtered(
 }
 
 /// [filtered] for a live attachment. The document filter reads `original`, the
-/// name that the sender gave. The exclusions read `name`, which is the generated
-/// one for a file without a name.
+/// name that the sender gave. The exclusions read `name`, the one that the
+/// archive stores, without the file ID.
 pub(super) fn declined(
     cfg: &MediaConfig,
     kind: &str,
@@ -152,6 +154,18 @@ pub(super) fn declined(
     !cfg.should_download_media_type(Some(kind))
         || (kind == "document" && !document_kept(cfg, mime, original))
         || cfg.media_excluded(Some(kind), mime, name, video_attribute)
+}
+
+/// PostgreSQL keeps the first 100 characters of a MIME type, which a longer
+/// exclusion no longer matches. For a row that is filtered already, those
+/// characters are enough. Any other row is judged by its live message.
+fn cut_mime_excluded(cfg: &MediaConfig, mime: Option<&str>) -> bool {
+    mime.filter(|m| m.chars().count() == 100).is_some_and(|m| {
+        let cut = m.trim_start().to_lowercase();
+        cfg.exclude_media_mime_types
+            .iter()
+            .any(|e| e.len() > cut.len() && e.starts_with(&cut))
+    })
 }
 
 /// 9.x's SQL mirror of the document filter (`_document_mime_condition`). It is
@@ -224,9 +238,10 @@ impl Pass<'_> {
                     continue;
                 }
                 let over = size.is_some_and(|n| n > cfg.get_max_media_size_bytes());
-                let declined = chat.is_some_and(|c| self.skip.contains(&c))
-                    || filtered(cfg, &kind, mime.as_deref(), name.as_deref(), measured != 0);
                 let old = reason.as_deref();
+                let declined = chat.is_some_and(|c| self.skip.contains(&c))
+                    || filtered(cfg, &kind, mime.as_deref(), name.as_deref(), measured != 0)
+                    || (old == Some("filtered") && cut_mime_excluded(cfg, mime.as_deref()));
                 let new = match old {
                     Some("oversize" | "filtered") | None if saved != 0 => None,
                     Some("filtered") if declined => old,

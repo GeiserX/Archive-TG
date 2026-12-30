@@ -88,7 +88,7 @@ impl Progress {
             "title": dialog.name,
         });
         let title = ta_messages::chat_title_for_log(&entity, &json!({ "log_chat_titles": titles }));
-        if self.archived.contains(&chat) {
+        if !both && self.archived.contains(&chat) {
             let total = self.archived.len();
             if self.archived_started == 0 {
                 info!("Backing up {total} additional archived dialogs...");

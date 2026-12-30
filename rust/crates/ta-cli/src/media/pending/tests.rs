@@ -2,8 +2,8 @@
 use super::super::{
     Replies,
     tests::{
-        Scripted, archive, as_video, chunk, covered, document, fixture, found, message, photo, sql,
-        strict, wait, wired, youtube_page,
+        Scripted, archive, as_video, chunk, covered, document, fixture, found, message, named,
+        photo, sql, strict, wait, wired, youtube_page,
     },
 };
 use super::*;
@@ -462,17 +462,6 @@ async fn live_mime_and_size_are_saved_without_spending_attempts_and_relaxation_r
 // knows it from the row, without another lookup.
 #[tokio::test]
 async fn an_exclusion_that_only_the_live_message_shows_spends_no_attempt() {
-    let named = |name: &str| {
-        let mut m = document(41, 3);
-        if let Some(e::MessageMedia::Document(media)) = &mut m.media
-            && let Some(e::Document::Document(d)) = &mut media.document
-        {
-            let file_name = name.into();
-            d.mime_type = "application/octet-stream".into();
-            d.attributes = vec![t::DocumentAttributeFilename { file_name }.into()];
-        }
-        m
-    };
     let (types, mimes, names) = (
         "EXCLUDE_MEDIA_TYPES",
         "EXCLUDE_MEDIA_MIME_TYPES",
@@ -575,6 +564,37 @@ async fn a_stored_video_attribute_keeps_a_row_filtered_without_a_lookup() {
         let work = pass(&db, &cfg).queue(&mut report).await.unwrap();
         let case = format!("{kind} {pixels:?} {duration:?}");
         assert_eq!((work.len(), report.cleared), (queued, queued), "{case}");
+    }
+}
+
+// A link preview that changed from a video to a photo could keep the video's
+// length. A photo has no MIME type, so the row does not count as a video.
+#[tokio::test]
+async fn a_preview_photo_with_the_length_of_an_old_video_is_not_filtered() {
+    let (dir, db) = fixture().await;
+    let root = dir.path().to_str().unwrap();
+    let cfg = Config::from_map([("BACKUP_PATH", root), ("EXCLUDE_MEDIA_TYPES", "video")]).unwrap();
+    for (reason, mime) in [
+        (None, None),
+        (None, Some("")),
+        (Some("filtered"), None),
+        (Some("filtered"), Some("")),
+    ] {
+        let _: (String,) = rows!(
+            &db,
+            fetch_one,
+            "UPDATE media SET downloaded=0,file_path=NULL,file_name='91.jpg',telegram_file_id='91',
+             type='webpage',width=4,height=2,duration=9,skip_reason=$1,mime_type=$2
+             WHERE account_id=1 AND id='v' RETURNING id",
+            reason,
+            mime
+        )
+        .unwrap();
+        let mut report = Report::default();
+        let work = pass(&db, &cfg).queue(&mut report).await.unwrap();
+        let state = (work.len(), report.filtered, report.cleared);
+        let cleared = usize::from(reason.is_some());
+        assert_eq!(state, (1, 0, cleared), "{reason:?} {mime:?}");
     }
 }
 

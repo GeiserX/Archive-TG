@@ -164,16 +164,16 @@ impl Attachment {
     // 9.x reports the kind even if live downloads are off, but respects
     // type, MIME and preview filters when choosing the indicator.
     pub fn allowed(&self, cfg: &ta_config::MediaConfig) -> bool {
-        // As the file came, not as the archive stores it.
+        // The document filter reads the file as it came.
         let (mime, name) = self.document.as_ref().map_or((None, &self.name), |d| {
             (Some(d.mime_type.as_str()), &d.name)
         });
-        // A file without a name counts under the generated one, as in a backup.
-        let shown = if name.is_empty() { &self.name } else { name };
+        // The exclusions read the name it is stored under, as in a backup.
+        let stored = ta_messages::media_display_filename(&self.name);
         cfg.should_download_media_type(Some(self.kind))
             && (!self.youtube || cfg.download_youtube_videos)
             && (self.kind != "document" || cfg.document_mime_allowed(mime, Some(name)))
-            && !cfg.media_excluded(Some(self.kind), mime, Some(shown), self.video_attribute)
+            && !cfg.media_excluded(Some(self.kind), mime, Some(stored), self.video_attribute)
     }
 
     /// Whether the settings let the listener download this file.

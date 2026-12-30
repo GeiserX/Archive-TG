@@ -2553,6 +2553,89 @@ async fn live_replacement_retains_video_type_and_dimensions() {
     );
 }
 
+// Telegram can replace the video of a link preview with a photo. The row then
+// describes the photo alone. While the archive holds the video's file, and for
+// the same photo read again, the row keeps what it knows.
+#[tokio::test]
+async fn a_preview_that_changes_drops_the_measures_of_its_old_file() {
+    for held in [false, true] {
+        let (_, pool, _dir, a) = setup().await;
+        let fields = |id, mime: Option<&str>, width, duration, skip_reason| {
+            Some(ta_backup::HistoryMetadata {
+                raw: serde_json::json!({"entities": []}),
+                media: Some(ta_backup::MediaMetadata {
+                    kind: "webpage",
+                    file_id: Some(id),
+                    size: Some(3),
+                    mime: mime.map(Into::into),
+                    width,
+                    height: width,
+                    duration,
+                    skip_reason,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        let read = |id| Message {
+            document: Some(Document {
+                id,
+                name: String::new(),
+                size: 3,
+                mime_type: String::new(),
+            }),
+            ..message(7)
+        };
+        let filtered = (!held).then_some("filtered");
+        let mut client = Transport::new(vec![if held { read(90) } else { message(7) }]);
+        client.transfers = 1;
+        client.metadata = fields(90, Some("video/mp4"), Some(640), Some(9), filtered);
+        a.sweep(&mut client, time(), 1.try_into().unwrap())
+            .await
+            .unwrap();
+        type Row = (
+            String,
+            Option<String>,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            i32,
+        );
+        let row = async || -> Row {
+            sqlx::query_as(
+                "SELECT telegram_file_id,mime_type,width,height,duration,downloaded FROM media",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let video = |width, kept| {
+            let mime = Some("video/mp4".to_owned());
+            ("90".to_owned(), mime, width, width, Some(9), kept)
+        };
+        assert_eq!(row().await, video(Some(640), i32::from(held)));
+        for width in [Some(4), None] {
+            sqlx::query("DELETE FROM sync_status")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut client = Transport::new(vec![read(91)]);
+            client.downloads = (0..9).map(|_| Err(Error::Client)).collect();
+            client.metadata = fields(91, None, width, None, None);
+            a.sweep(&mut client, time(), 1.try_into().unwrap())
+                .await
+                .unwrap();
+            let found = row().await;
+            if held {
+                assert_eq!(found, video(found.2, 1), "{width:?}");
+            } else {
+                let photo = ("91".into(), None, Some(4), Some(4), None, 0);
+                assert_eq!(found, photo, "{width:?}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn unavailable_folders_keep_membership_while_history_advances() {
     let (_db, pool, _dir, archive) = setup().await;

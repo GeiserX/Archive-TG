@@ -1391,6 +1391,33 @@ async fn an_excluded_extension_declines_a_live_file_without_a_name() {
     assert_eq!(scalar(&pool, "SELECT count(*) FROM media").await, 0);
 }
 
+// The archive stores `clip.mp4.` as `<id>_clip.mp4`, and an exclusion reads that
+// name, as in the scheduled backup. `.mp4` is a name without an extension.
+#[tokio::test]
+async fn an_excluded_extension_reads_the_name_that_a_live_file_is_stored_under() {
+    for (name, kept) in [("clip.mp4.", 0), ("clip.mp4. .", 0), (".mp4", 1)] {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().to_str().unwrap();
+        let cfg = config(&[("BACKUP_PATH", base), ("EXCLUDE_MEDIA_EXTENSIONS", "mp4")]);
+        let (mut listener, pool) = setup(&cfg).await;
+        let mut m = doc(12345);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(document)) = &mut media.document
+        {
+            let file_name = name.into();
+            document.attributes = vec![t::DocumentAttributeFilename { file_name }.into()];
+        }
+        listener
+            .apply(&mut Offline, &batch(vec![new(m)]))
+            .await
+            .unwrap();
+        let stored = "SELECT count(*) FROM messages WHERE account_id=1 AND chat_id=7 AND id=2";
+        assert_eq!(scalar(&pool, stored).await, 1, "{name}");
+        let files = "SELECT count(*) FROM media";
+        assert_eq!(scalar(&pool, files).await, kept, "{name}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn live_copy_of_a_shared_document_has_a_media_row_at_acknowledgement() {

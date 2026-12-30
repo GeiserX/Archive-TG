@@ -62,8 +62,9 @@ fn cover_photo(name: Option<&str>, document: &e::Document) -> bool {
 }
 
 /// The download settings exclude this attachment now. The archived row and its
-/// file stay as they are.
-fn excluded(cfg: &MediaConfig, row: &MediaRow, media: &e::MessageMedia) -> bool {
+/// file stay as they are. A row without a file name counts under the one that a
+/// backup would give the file `id`.
+fn excluded(cfg: &MediaConfig, row: &MediaRow, id: i64, media: &e::MessageMedia) -> bool {
     let document = match rendition(media, row.file_name.as_deref()) {
         Some((_, Some(e::Document::Document(d)), _)) => Some(d),
         _ => None,
@@ -80,10 +81,22 @@ fn excluded(cfg: &MediaConfig, row: &MediaRow, media: &e::MessageMedia) -> bool 
         }
     }
     let mime = document.map(|d| d.mime_type.as_str());
-    let stored = row.file_name.as_deref();
-    let name = original
-        .filter(|name| !name.is_empty())
-        .or_else(|| stored.map(ta_messages::media_display_filename));
+    let built;
+    let stored = match row.file_name.as_deref().filter(|name| !name.is_empty()) {
+        Some(name) => name,
+        None => {
+            let id = id.to_string();
+            built = match original.filter(|name| !name.is_empty()) {
+                Some(name) => {
+                    let limit = cfg.max_filename_bytes.max(0) as usize;
+                    ta_messages::build_media_filename(&id, name, limit)
+                }
+                None => ta_messages::fallback_media_filename(Some(&id), &row.kind, mime, None),
+            };
+            &built
+        }
+    };
+    let name = Some(ta_messages::media_display_filename(stored));
     (!cfg.download_youtube_videos && youtube(media))
         || declined(cfg, &row.kind, mime, original, name, video_attribute)
 }
@@ -223,7 +236,7 @@ async fn transfer(
                     return Ok(Err(failed(Fetch::Unavailable)));
                 };
                 // The download settings leave this file as it is.
-                if excluded(policy, row, &media) {
+                if excluded(policy, row, file_id, &media) {
                     return Ok(Err(failed(Fetch::Unavailable)));
                 }
                 // A database error leaves this file as it is, for the next run.
@@ -956,7 +969,7 @@ mod tests {
     // was stored under.
     #[tokio::test]
     async fn verification_applies_an_exclusion_to_the_file_the_row_holds() {
-        use super::super::tests::{as_video, covered, photo};
+        use super::super::tests::{as_video, covered, named, photo};
         let refresh = refresh_policy("MEDIA_REFRESH_MAX_ATTEMPTS", None);
         let preview = || as_video(covered(41, 90), "video/mp4");
         let (types, mimes, names) = (
@@ -975,6 +988,20 @@ mod tests {
             (names, "png", "photo", "41.jpg", photo(41, 3), true),
             (names, "txt", "document", "41.txt", document(41, 3), false),
             (names, "pdf", "document", "41.txt", document(41, 3), true),
+            // The archive stores a name without its last dots. A row without a
+            // name counts under the one it would get.
+            (
+                names,
+                "mp4",
+                "document",
+                "41_clip.mp4",
+                named("clip.mp4."),
+                false,
+            ),
+            (names, "mp4", "document", "", named("clip.mp4."), false),
+            (names, "bin", "document", "", named(""), false),
+            (names, "mp4", "document", "41_.mp4", named(".mp4"), true),
+            (names, "mp4", "document", "", named(".mp4"), true),
         ] {
             let (dir, db) = super::super::tests::fixture().await;
             let root = dir.path().to_str().unwrap();
@@ -983,7 +1010,7 @@ mod tests {
             let source = Asked(message, Default::default());
             let row = MediaRow {
                 kind: kind.into(),
-                file_name: Some(name.into()),
+                file_name: (!name.is_empty()).then(|| name.into()),
                 ..video()
             };
             let result = transfer(&db, &source, &cfg, &refresh, &row, 1)

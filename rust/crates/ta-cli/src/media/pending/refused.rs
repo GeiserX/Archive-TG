@@ -74,6 +74,101 @@ async fn postgres_takes_each_value_as_9x_does() {
     each_value(cluster.database("pending").await).await;
 }
 
+/// PostgreSQL keeps 100 characters of a MIME type. A row that a longer
+/// exclusion declined stays filtered, without a lookup in each run.
+async fn a_cut_mime_type_keeps_its_exclusion(db: Database) {
+    run(
+        &db,
+        "UPDATE accounts SET telegram_user_id=22 WHERE id=1;
+        INSERT INTO chats(id,ref,type,last_synced_message_id) VALUES(7,'a','private',0);
+        INSERT INTO messages(chat_id,id,date,is_outgoing,is_pinned)
+          VALUES(7,1,CURRENT_TIMESTAMP,0,0);
+        INSERT INTO media(chat_id,message_id,id,type,downloaded,telegram_file_id)
+          VALUES(7,1,'v','document',0,'41')",
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let long = format!("application/x-{}", "a".repeat(100));
+    let excluded =
+        |mime: &str| Config::from_map([("BACKUP_PATH", root), ("EXCLUDE_MEDIA_MIME_TYPES", mime)]);
+    let cfg = excluded(&long).unwrap();
+    let typed = |mime: &str| {
+        let mut m = document(41, 3);
+        if let Some(e::MessageMedia::Document(media)) = &mut m.media
+            && let Some(e::Document::Document(d)) = &mut media.document
+        {
+            d.mime_type = mime.into();
+        }
+        m
+    };
+    let set = async |reason: Option<&str>, mime: &str| {
+        let _: (String,) = rows!(
+            &db,
+            fetch_one,
+            "UPDATE media SET downloaded=0,file_path=NULL,file_name=NULL,type='document',
+             download_attempts=0,skip_reason=$1,mime_type=$2 WHERE account_id=1 AND id='v' RETURNING id",
+            reason,
+            mime
+        )
+        .unwrap();
+    };
+    let state = async || -> (Option<String>, i32) {
+        let row = "SELECT skip_reason,downloaded FROM media WHERE account_id=1 AND id='v'";
+        rows!(&db, fetch_one, row).unwrap()
+    };
+    let filtered = (Some("filtered".to_owned()), 0);
+    set(Some("filtered"), &long[..100]).await;
+    for _ in 0..2 {
+        let source = Counted(Fake(typed(&long), Action::Unexpected), AtomicUsize::new(0));
+        let report = pass(&db, &cfg).drain(&source, 1).await.unwrap();
+        assert_eq!((source.1.into_inner(), report.cleared), (0, 0));
+        assert_eq!(state().await, filtered);
+    }
+    // Only the exclusion that holds the whole stored text counts, and a MIME
+    // type with fewer characters was not cut.
+    let other = excluded(&format!("application/x-b{}", "a".repeat(100))).unwrap();
+    for (cfg, mime) in [
+        (&config(&dir), &long[..100]),
+        (&other, &long[..100]),
+        (&cfg, &long[..99]),
+    ] {
+        set(Some("filtered"), mime).await;
+        let mut report = Report::default();
+        let work = pass(&db, cfg).queue(&mut report).await.unwrap();
+        assert_eq!((work.len(), report.cleared), (1, 1), "{mime}");
+    }
+    // A row that nothing declined yet is judged by the live MIME type, once.
+    set(None, &long[..100]).await;
+    for lookups in [1, 0] {
+        let source = Counted(Fake(typed(&long), Action::Unexpected), AtomicUsize::new(0));
+        pass(&db, &cfg).drain(&source, 1).await.unwrap();
+        assert_eq!(
+            (source.1.into_inner(), state().await),
+            (lookups, filtered.clone())
+        );
+    }
+    set(None, &long[..100]).await;
+    let live = typed(&format!("{}b", &long[..100]));
+    let report = pass(&db, &cfg)
+        .drain(&Fake(live, Action::Save), 1)
+        .await
+        .unwrap();
+    assert_eq!((report.downloaded, state().await), (1, (None, 1)));
+}
+
+#[tokio::test]
+async fn a_cut_mime_type_keeps_its_exclusion_on_sqlite() {
+    a_cut_mime_type_keeps_its_exclusion(sqlite().await).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_cut_mime_type_keeps_its_exclusion_on_postgres() {
+    let cluster = Cluster::new();
+    a_cut_mime_type_keeps_its_exclusion(cluster.database("cut").await).await;
+}
+
 /// Message 1 of chat 7 has a new file since its row was stored.
 struct Chats;
 impl Source for Chats {

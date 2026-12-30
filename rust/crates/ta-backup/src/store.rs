@@ -525,6 +525,16 @@ impl Tx {
         };
         let file_id = media.file_id.map(|id| id.to_string());
         let kind = media.kind;
+        // A preview that changed names another file. What the row knows of the
+        // old one goes, unless the row still holds that file.
+        let replaced = current.as_ref().is_some_and(|row| {
+            kind == "webpage"
+                && row.kind.as_deref() == Some(kind)
+                && (file.is_some() || !row.downloaded)
+                && row.file_id.is_some()
+                && file_id.is_some()
+                && row.file_id != file_id
+        });
         let id = match current {
             Some(row)
                 if row.recorded && file_id.as_ref().is_none_or(|id| row.conflicts(kind, id)) =>
@@ -597,9 +607,10 @@ impl Tx {
                 ELSE COALESCE(excluded.file_name,media.file_name) END,
             file_size=CASE WHEN media.downloaded=1 AND excluded.downloaded=0 THEN media.file_size
                 ELSE COALESCE(excluded.file_size,media.file_size) END,
-            mime_type=COALESCE(excluded.mime_type,media.mime_type),
-            width=COALESCE(excluded.width,media.width),height=COALESCE(excluded.height,media.height),
-            duration=COALESCE(excluded.duration,media.duration),
+            mime_type=CASE WHEN $21=1 THEN excluded.mime_type ELSE COALESCE(excluded.mime_type,media.mime_type) END,
+            width=CASE WHEN $21=1 THEN excluded.width ELSE COALESCE(excluded.width,media.width) END,
+            height=CASE WHEN $21=1 THEN excluded.height ELSE COALESCE(excluded.height,media.height) END,
+            duration=CASE WHEN $21=1 THEN excluded.duration ELSE COALESCE(excluded.duration,media.duration) END,
             content_hash=COALESCE(excluded.content_hash,media.content_hash),
             downloaded=CASE WHEN excluded.downloaded=1 THEN 1 WHEN media.file_path=$19 THEN 0 ELSE media.downloaded END,
             download_date=CASE WHEN media.downloaded=1 AND media.content_hash=excluded.content_hash
@@ -615,7 +626,8 @@ impl Tx {
                  OR (media.type='webpage' AND excluded.type='webpage'))",
             a,id,chat,message,kind,path,written.map(|f|f.name.as_str()).or(media.name.as_deref().filter(|_|!kept)),
             file.map(|f|f.size).or(media.size),&media.mime,file.map(|f|&f.hash),i32::from(file.is_some()),
-            written.map(|_|Stamp(now)),Stamp(now),file_id,media.width,media.height,media.duration,media.skip_reason,missing,observed);
+            written.map(|_|Stamp(now)),Stamp(now),file_id,media.width,media.height,media.duration,media.skip_reason,missing,observed,
+            i32::from(replaced));
         if affected != 1 {
             return Err(Error::Database);
         }

@@ -298,6 +298,20 @@ fn a_chat_in_both_dialog_lists_is_named_as_not_archived() {
             "INFO - telegram_archive.telegram_backup - [1/0] Backing up",
         ]
     );
+    // It counts as a regular chat, also when the archived list names it.
+    let users = [CHAT, 8].map(|id| User {
+        id,
+        first_name: String::new(),
+    });
+    let mut progress = progress::Progress::default();
+    progress.list(false, &users[..1], &NOBODY, &NOBODY);
+    progress.list(true, &users, &NOBODY, &NOBODY);
+    let log = ta_say::capture();
+    progress.start(CHAT, &forum_dialog(), false, true);
+    assert_eq!(
+        log.take()[1..],
+        ["INFO - telegram_archive.telegram_backup - [1/1] Backing up"]
+    );
 }
 
 #[tokio::test]

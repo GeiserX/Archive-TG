@@ -500,6 +500,19 @@ pub(super) fn as_video(mut m: t::Message, mime: &str) -> t::Message {
     m
 }
 
+/// Document 41 with 3 bytes, no useful MIME type and the name `name`.
+pub(super) fn named(name: &str) -> t::Message {
+    let mut m = document(41, 3);
+    if let Some(e::MessageMedia::Document(media)) = &mut m.media
+        && let Some(e::Document::Document(d)) = &mut media.document
+    {
+        let file_name = name.into();
+        d.mime_type = "application/octet-stream".into();
+        d.attributes = vec![t::DocumentAttributeFilename { file_name }.into()];
+    }
+    m
+}
+
 /// A message with a photo of `size` bytes.
 pub(super) fn photo(id: i64, size: i32) -> t::Message {
     let mut m = message(1);
