@@ -804,26 +804,20 @@ pub(super) async fn a_partial_user_erases_no_name_of_another_writer(db: Database
         let mut message = file_in(7, 1);
         message.1 = lee();
         let edited = known(vec![edit(msg(7, 9, "text"), 60)], lee(), vec![]);
-        let update = if left_out { &edited } else { &message };
 
         // The row is not visible yet, so the user finds none. A rename would
         // wait for the lock here, and then write over the committed row.
-        let held = hold(&db, ANN).await;
-        let probe = l.probe();
-        let mut client = Offline;
-        {
-            let mut apply = std::pin::pin!(l.apply(&mut client, update));
-            let done = tokio::select! {
-                result = &mut apply => Some(result),
-                () = probe.saving.notified() => None,
-                () = tokio::time::sleep(std::time::Duration::from_secs(2)) => None,
-            };
+        if left_out {
+            // An edit that is left out writes nothing, so it needs no lock.
+            let held = hold(&db, ANN).await;
+            let limit = std::time::Duration::from_secs(30);
+            tokio::time::timeout(limit, l.apply(&mut Offline, &edited))
+                .await
+                .expect("the edit that is left out waits for the write lock")
+                .unwrap();
             held.commit().await;
-            match done {
-                Some(result) => result,
-                None => apply.await,
-            }
-            .unwrap();
+        } else {
+            apply_during(&db, ANN, &mut l, &message).await;
         }
         if count(&db, KEPT).await != 1 {
             wrong.push(format!("left_out={left_out}: the first name is gone"));
@@ -854,6 +848,92 @@ async fn a_partial_user_erases_no_name_of_another_writer_sqlite() {
     let db = Database::connect(&format!("{url}?mode=rwc")).await.unwrap();
     db.migrate().await.unwrap();
     a_partial_user_erases_no_name_of_another_writer(db).await;
+}
+
+/// An edit that is left out tells a part of the name before the chat has a row.
+/// The first message then comes from a user without a name. It stores that part
+/// and what this user tells, so a restart keeps the media decision.
+pub(super) async fn a_user_without_a_name_keeps_the_part_told_before(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = config(&[
+        ("BACKUP_PATH", temp.path().to_str().unwrap()),
+        ("LISTEN_EDITS", "false"),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "lee"),
+    ]);
+    let open = || async {
+        Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+    };
+    let user = || {
+        let mut user = names::user(7, "");
+        (user.min, user.first_name) = (true, None);
+        user
+    };
+    let mut lee = user();
+    lee.last_name = Some("Lee".into());
+    let mut handle = user();
+    handle.username = Some("synthetic".into());
+    let mut deleted = user();
+    (deleted.min, deleted.deleted) = (false, true);
+    let mut wrong = Vec::new();
+    for (case, nameless, row) in [
+        (
+            "partial",
+            user(),
+            "SELECT count(*) FROM chats WHERE last_name='Lee' AND first_name IS NULL",
+        ),
+        (
+            "partial with a username",
+            handle,
+            "SELECT count(*) FROM chats WHERE last_name='Lee' AND username='synthetic'",
+        ),
+        (
+            "deleted",
+            deleted,
+            "SELECT count(*) FROM chats WHERE last_name='Lee' AND account_deleted_at IS NOT NULL",
+        ),
+    ] {
+        for table in [
+            "DELETE FROM media",
+            "DELETE FROM messages",
+            "DELETE FROM chats",
+        ] {
+            run(&db, table).await;
+        }
+        let mut l = open().await;
+        let users = vec![lee.clone().into()];
+        let told = known(vec![edit(msg(7, 9, "text"), 60)], users, vec![]);
+        l.apply(&mut Offline, &told).await.unwrap();
+        let rows = count(&db, "SELECT count(*) FROM chats").await;
+        assert_eq!(rows, 0, "an edit that is left out adds no chat");
+        for (id, step) in [(1, "first"), (2, "same listener"), (3, "reopen")] {
+            if step == "reopen" {
+                l = open().await;
+            }
+            let mut update = file_in(7, id);
+            update.1 = vec![nameless.clone().into()];
+            l.apply(&mut Offline, &update).await.unwrap();
+            let found = (
+                count(&db, row).await,
+                count(&db, "SELECT count(*) FROM messages").await,
+                count(&db, DOWNLOADED).await,
+            );
+            if found != (1, i64::from(id), 0) {
+                wrong.push(format!(
+                    "{case}, {step}: {found:?} complete rows, messages, downloads"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_user_without_a_name_keeps_the_part_told_before_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_user_without_a_name_keeps_the_part_told_before(db).await;
 }
 
 /// With only an include pattern, no name changes a decision that is stored. A

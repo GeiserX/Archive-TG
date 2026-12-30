@@ -147,6 +147,13 @@ async fn an_include_pattern_keeps_the_complete_name_on_postgres() {
 
 #[tokio::test]
 #[ignore = "needs initdb, pg_ctl and pg_trgm"]
+async fn a_user_without_a_name_keeps_the_part_told_before_on_postgres() {
+    let (_cluster, db) = cluster().await;
+    excludes::a_user_without_a_name_keeps_the_part_told_before(db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs initdb, pg_ctl and pg_trgm"]
 async fn a_partial_user_keeps_the_complete_name_on_postgres() {
     let (_cluster, db) = cluster().await;
     excludes::a_partial_user_keeps_the_complete_name(db).await;

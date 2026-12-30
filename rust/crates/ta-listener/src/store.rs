@@ -1097,22 +1097,31 @@ impl Listener<'_> {
                 }
                 _ => None,
             };
-            // An earlier update can have told the name that this one lacks.
-            let identity = match unstored {
-                Some(told)
-                    if action_title.is_none()
-                        && (identity.is_null()
-                            || (identity["min"] == true && told["min"] != true)) =>
-                {
-                    told
-                }
-                _ => &identity,
-            };
+            // An earlier update can have told the name that this one lacks. It is
+            // stored first, and this one then fills only what is still empty.
+            let nameless = !has_name(&identity) && identity["title"].is_null();
+            let earlier = unstored.filter(|told| {
+                action_title.is_none()
+                    && (nameless || (identity["min"] == true && told["min"] != true))
+            });
+            let mut identity = identity;
+            if earlier.is_some() {
+                identity["min"] = true.into();
+            }
             // The envelope has the newest title. An old rename can be replayed.
             let title = identity["title"].as_str().or(action_title);
-            let title = title.map(|s| clean::text(pg, s, 255));
+            let clean = |s| clean::text(pg, s, 255);
+            let title = title.map(clean);
             tx.mark(alone).await?;
-            let written = tx.chat((a, c), kind, title.as_deref(), identity, now).await;
+            let written = async {
+                if let Some(told) = earlier {
+                    let title = told["title"].as_str().map(clean);
+                    tx.chat((a, c), kind, title.as_deref(), told, now).await?;
+                }
+                tx.chat((a, c), kind, title.as_deref(), &identity, now)
+                    .await
+            }
+            .await;
             let code = tx.settle(alone, written).await?;
             if code.is_some() {
                 // The message needs the chat, but not the names in it.
