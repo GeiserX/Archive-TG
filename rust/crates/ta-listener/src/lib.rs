@@ -342,17 +342,19 @@ impl<'a> Listener<'a> {
         if title.is_none() {
             return Ok(None);
         }
-        let patterns = &self.config.filters.exclude_title_patterns;
-        let matches = patterns.matches(title.as_deref());
-        if matches != self.title_excluded.contains(&chat) {
-            // An excluded chat stores nothing else, so without this a restart
-            // would judge it by its old name.
+        let filters = &self.config.filters;
+        let matches = filters.exclude_title_patterns.matches(title.as_deref());
+        if matches != self.title_excluded.contains(&chat)
+            || filters.title_changes_media_skip(chat, title.as_deref())
+        {
+            // The rest of this update can be left out. Without its name, a
+            // restart and the offline commands would judge the chat by the old one.
             self.rename(chat, &identity).await?;
-            if matches {
-                self.title_excluded.insert(chat);
-            } else {
-                self.title_excluded.remove(&chat);
-            }
+        }
+        if matches {
+            self.title_excluded.insert(chat);
+        } else {
+            self.title_excluded.remove(&chat);
         }
         self.config.filters.observe_title(chat, title.as_deref());
         Ok(title)
@@ -378,20 +380,28 @@ impl<'a> Listener<'a> {
         if let Some(kind) = kind {
             return filters.should_backup_chat_titled(chat, kind, title);
         }
+        // Without a type, only the per-type exclude lists cannot be checked.
+        if filters.global.exclude_ids.contains(&chat)
+            || filters.exclude_title_patterns.matches(title)
+        {
+            return false;
+        }
         let folders = filters.folder_snapshot();
+        if filters.has_global_include() {
+            return filters.global.include_ids.contains(&chat)
+                || folders.global_ids.contains(&chat)
+                || filters.include_title_patterns.matches(title);
+        }
         [
-            &filters.global.include_ids,
             &filters.private.include_ids,
             &filters.groups.include_ids,
             &filters.channels.include_ids,
-            &folders.global_ids,
             &folders.private_ids,
             &folders.group_ids,
             &folders.channel_ids,
         ]
         .iter()
         .any(|s| s.contains(&chat))
-            || filters.include_title_patterns.matches(title)
     }
     fn skip(&self, chat: i64, topic: Option<i64>) -> bool {
         self.config.base.should_skip_topic(chat, topic)
@@ -625,6 +635,10 @@ impl<'a> Listener<'a> {
                 result => break result?,
             }
         };
+        // The chat has a row now. Its next update can come without a title.
+        if service && !matches!(outcome, store::Outcome::Missing) {
+            self.tracked.insert(chat);
+        }
         for (what, code) in lost.into_iter().flatten() {
             set_aside("telegram_archive.listener", what, id, &code);
             self.stats.errors += 1;

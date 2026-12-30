@@ -80,13 +80,23 @@ For the rate-limit settings, see [Mass-operation protection](#mass-operation-pro
 
 The listener keeps a set of tracked chats. It loads the set when it connects and reloads it after every scheduled backup. If a reload fails, the previous set stays in use.
 
-In type-based mode, only a global or matching per-type exclusion stops live updates to a stored chat after restart, including edits and deletions, and the listener keeps its existing messages. A reaction that arrived just before that restart and was not written yet is dropped too.
+In type-based mode, only an exclusion stops live updates to a stored chat, including edits and deletions. An exclusion is a global or matching per-type exclude list, or a title that matches `EXCLUDE_CHAT_TITLE_PATTERNS`. The listener keeps the messages it already stored. A changed setting applies after a restart. A reaction that arrived just before that restart and was not written yet is dropped too.
 
-When a new message or an edit identifies the chat type, the listener accepts a first event from an unseen chat if the backup's chat filter would accept it. That filter covers the exclude lists, the include lists and `CHAT_TYPES`. See [Choosing chats](choosing-chats.md). A first message from a bot is judged as a private chat until the next backup run classifies it.
+When a new message or an edit identifies the chat type, the listener accepts a first event from an unseen chat if the backup's chat filter would accept it. That filter covers the exclude lists, the include lists, the [title patterns](choosing-chats.md#match-chats-by-title) and `CHAT_TYPES`. See [Choosing chats](choosing-chats.md). A first message from a bot is judged as a private chat until the next backup run classifies it.
 
-Deletions, pins, reactions and chat actions carry no chat type, and Telegram sometimes sends a message or an edit without enough details to tell it. For an unseen chat, the listener then processes the event only when the chat is in an explicit include list or include folder. It cannot check the exclude lists at that point, so a chat that is in both an include list and an exclude list can be stored.
+Other first events from an unseen chat need an explicit include, because `CHAT_TYPES` alone does not admit them. These are chat actions, deletions, pins and reactions, and a message or an edit that Telegram sends without enough details to tell the chat type. The chat must be in an include list or an include folder, or the event must tell a title that matches `INCLUDE_CHAT_TITLE_PATTERNS`. A rename tells the new title. Deletions, pins and reactions never tell one. If you set any global include (`GLOBAL_INCLUDE_CHAT_IDS`, `GLOBAL_INCLUDE_FOLDER_IDS` or `INCLUDE_CHAT_TITLE_PATTERNS`), the per-type include lists and folders do not count.
 
-When `CHAT_IDS` is set, the listener processes only those chats, plus supergroups adopted through `FOLLOW_CHAT_MIGRATIONS`.
+`GLOBAL_EXCLUDE_CHAT_IDS` and `EXCLUDE_CHAT_TITLE_PATTERNS` apply to these events too. When the event does not tell the type, the listener cannot check the per-type exclude lists, so a chat that is in both an include list and a per-type exclude list can be stored.
+
+The listener follows renames at once, also with `LISTEN_CHAT_ACTIONS=false`. The new title comes from the rename itself or from the chat details that Telegram sends with a message:
+
+- When the new title matches `EXCLUDE_CHAT_TITLE_PATTERNS`, live updates stop. When a later title no longer matches, they start again.
+- When the new title matches `SKIP_MEDIA_CHAT_TITLE_PATTERNS`, new media is no longer downloaded. When a later title no longer matches, downloads start again.
+- When the new title no longer matches `INCLUDE_CHAT_TITLE_PATTERNS`, live updates of a stored chat go on, but scheduled backups leave the chat out.
+
+A new title that changes one of the first two answers is stored in the archive, so the answer stays the same after a restart.
+
+When `CHAT_IDS` is set, the listener processes only those chats, plus supergroups adopted through `FOLLOW_CHAT_MIGRATIONS`. `EXCLUDE_CHAT_TITLE_PATTERNS` then leaves out only adopted supergroups, never a chat in `CHAT_IDS`.
 
 The listener skips forum topics listed in `SKIP_TOPIC_IDS`. That covers their new messages, edits, chat actions and reactions.
 
@@ -98,7 +108,7 @@ In a group, Telegram often sends only the sender's id. The listener then takes t
 
 One request serves all messages of a person that wait at that time. When Telegram asks for a flood wait, all lookups of that account pause until it ends. After `MAX_FLOOD_RETRIES` waits, or one above `MAX_FLOOD_WAIT_SECONDS`, the listener gives up on that person. At most 4096 messages per account wait at once. Messages beyond that are stored without a lookup, and the log says how many. A sender name that stays missing is filled in when a later backup reads the message again. A line that says "Someone" stays as it is.
 
-The listener downloads the media at once by default. With `LISTEN_NEW_MESSAGES_MEDIA=false` it waits for the next scheduled backup. Each account's listener downloads at most 3 files at the same time. The message itself is saved at once and only its file waits, so a catch-up that replays many messages with media does not start every download together and run into Telegram's rate limits. It applies the same rules as the backup: the `DOWNLOAD_MEDIA` switch, the size cap, media types, document MIME types, YouTube previews, `SKIP_MEDIA_CHAT_IDS` and deduplication. See [Media downloads](media.md). A wait that Telegram asks for pauses files only, and the [retry limits](schedule.md) of the backup apply. A file that still fails stays pending, and a later backup tries it again within its [retry limits](media.md#across-runs) and filters.
+The listener downloads the media at once by default. With `LISTEN_NEW_MESSAGES_MEDIA=false` it waits for the next scheduled backup. Each account's listener downloads at most 3 files at the same time. The message itself is saved at once and only its file waits, so a catch-up that replays many messages with media does not start every download together and run into Telegram's rate limits. It applies the same rules as the backup: the `DOWNLOAD_MEDIA` switch, the size cap, media types, document MIME types, YouTube previews, `SKIP_MEDIA_CHAT_IDS`, `SKIP_MEDIA_CHAT_TITLE_PATTERNS` and deduplication. See [Media downloads](media.md). A wait that Telegram asks for pauses files only, and the [retry limits](schedule.md) of the backup apply. A file that still fails stays pending, and a later backup tries it again within its [retry limits](media.md#across-runs) and filters.
 
 Telegram sends only the start of a very long formatted message. The listener saves that text at once and replaces it when the rest arrives. If it stops before that, or Telegram asks for a flood wait, it asks again at the next start, for at most 512 texts at each start. The webhook of that message or edit waits for the rest. If Telegram does not send it, the webhook carries the text that arrived. When the message is edited again before the rest arrives, the saved earlier version and the old text in the webhook of the new edit keep only the start.
 

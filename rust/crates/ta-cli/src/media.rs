@@ -165,7 +165,7 @@ async fn skipped(
         all.extend(
             names
                 .into_iter()
-                .filter(|(_, name)| patterns.matches(Some(name)))
+                .filter(|(_, name)| patterns.matches(name.as_deref()))
                 .map(|(id, _)| id),
         );
     }

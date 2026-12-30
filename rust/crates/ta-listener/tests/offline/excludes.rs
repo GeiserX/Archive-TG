@@ -271,17 +271,156 @@ async fn new_chats_pass_the_title_patterns() {
 }
 
 /// A service message can be the first of a chat that only a pattern includes.
+/// The chat is known from then on: a pin or a message without a title follows.
 #[tokio::test]
 async fn an_include_pattern_admits_a_first_service_message() {
     for (pattern, stored) in [("upd*", 1), ("other*", 0)] {
         let cfg = config(&[("INCLUDE_CHAT_TITLE_PATTERNS", pattern)]);
         let (mut l, p) = setup(&cfg).await;
         l.apply(&mut Offline, &rename_and_pin()).await.unwrap();
-        assert_eq!(
-            scalar(&p, "SELECT count(*) FROM messages WHERE id=88").await,
-            stored
-        );
+        l.apply(&mut Offline, &batch(vec![new(msg(-11, 89, "later"))]))
+            .await
+            .unwrap();
+        let mut found = Vec::new();
+        for sql in [
+            "SELECT count(*) FROM messages WHERE id=88",
+            "SELECT count(*) FROM messages WHERE id=88 AND is_pinned=1",
+            "SELECT count(*) FROM messages WHERE id=89",
+        ] {
+            found.push(scalar(&p, sql).await);
+        }
+        assert_eq!(found, [stored; 3], "{pattern}: service, pin, later message");
     }
+}
+
+/// Only the rename, without the details of any peer.
+fn renamed(chat: i64, title: &str) -> UpdateAndPeers {
+    let mut updates = rename_and_pin();
+    updates.0.truncate(1);
+    let e::Update::NewMessage(update) = &mut updates.0[0].0 else {
+        unreachable!()
+    };
+    let e::Message::Service(message) = &mut update.message else {
+        unreachable!()
+    };
+    message.peer_id = msg(chat, 1, "").peer_id;
+    message.action = t::MessageActionChatEditTitle {
+        title: title.into(),
+    }
+    .into();
+    updates
+}
+
+/// A supergroup's id does not tell its type, a basic group's does. In both,
+/// the per-type lists admit nothing beside a global include, and a global
+/// exclusion holds.
+#[tokio::test]
+async fn a_first_service_message_obeys_the_global_filters() {
+    const GROUP: (&str, &str) = ("GROUPS_INCLUDE_CHAT_IDS", "-11,-1000000000011");
+    let mut wrong = Vec::new();
+    for (other, stored) in [
+        (("INCLUDE_CHAT_TITLE_PATTERNS", "News*"), 0),
+        (("GLOBAL_INCLUDE_CHAT_IDS", "-12"), 0),
+        (("GLOBAL_INCLUDE_FOLDER_IDS", "1"), 0),
+        (("GLOBAL_EXCLUDE_CHAT_IDS", "-11,-1000000000011"), 0),
+        (("EXCLUDE_CHAT_TITLE_PATTERNS", "upd*"), 0),
+        (("INCLUDE_CHAT_TITLE_PATTERNS", "upd*"), 1),
+        (("GLOBAL_INCLUDE_CHAT_IDS", "-11,-1000000000011"), 1),
+        (("CHAT_TYPES", "channels"), 1),
+    ] {
+        for chat in [-11, -1_000_000_000_011] {
+            let cfg = config(&[GROUP, other]);
+            let (mut l, p) = setup(&cfg).await;
+            let updates = renamed(chat, "Updated");
+            l.apply(&mut Offline, &updates).await.unwrap();
+            let found = (
+                scalar(&p, "SELECT count(*) FROM chats").await,
+                scalar(&p, "SELECT count(*) FROM messages").await,
+            );
+            if found != (stored, stored) {
+                wrong.push((other, chat, found));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Only the title says whether media is skipped, so a rename is stored in both
+/// directions, also when nothing else of the event is. It never adds a chat.
+pub(super) async fn a_media_only_rename_is_stored(db: Database) {
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = config(&[
+        ("BACKUP_PATH", temp.path().to_str().unwrap()),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "upd*"),
+        ("LISTEN_CHAT_ACTIONS", "false"),
+    ]);
+    let open = || async {
+        Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+            .await
+            .unwrap()
+    };
+    const DONE: &str = "SELECT count(*) FROM media WHERE chat_id=-11 AND downloaded=1";
+    let mut l = open().await;
+    l.apply(&mut Offline, &renamed(-11, "Updated"))
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM chats WHERE id=-11").await,
+        0,
+        "a rename adds no chat"
+    );
+    let mut wrong = Vec::new();
+    let mut id = 10;
+    for (old, title, stored, downloads) in [
+        (
+            "Room",
+            "Updated",
+            "SELECT count(*) FROM chats WHERE id=-11 AND title='Updated'",
+            0,
+        ),
+        (
+            "Updated",
+            "Room",
+            "SELECT count(*) FROM chats WHERE id=-11 AND title='Room'",
+            1,
+        ),
+    ] {
+        let named = known(
+            vec![new(msg(-11, id, "named"))],
+            vec![],
+            vec![room(11, old)],
+        );
+        l.apply(&mut Offline, &named).await.unwrap();
+        id += 1;
+        l.apply(&mut Offline, &renamed(-11, title)).await.unwrap();
+        if count(&db, stored).await != 1 {
+            wrong.push((title, "stored title"));
+        }
+        for step in ["same listener", "reload", "reopen"] {
+            match step {
+                "reload" => l.reload_scope().await.unwrap(),
+                "reopen" => l = open().await,
+                _ => {}
+            }
+            let before = count(&db, DONE).await;
+            let mut m = doc(12345);
+            m.id = id;
+            m.peer_id = msg(-11, id, "").peer_id;
+            id += 1;
+            l.apply(&mut Offline, &batch(vec![new(m)])).await.unwrap();
+            if count(&db, DONE).await - before != downloads {
+                wrong.push((title, step));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test]
+async fn a_media_only_rename_is_stored_sqlite() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    a_media_only_rename_is_stored(db).await;
 }
 
 pub(super) async fn title_excluded_chat_is_left_alone(db: Database) {

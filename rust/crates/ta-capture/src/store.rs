@@ -131,7 +131,7 @@ impl Store {
         ))
     }
 
-    /// Only the name of a stored chat, for one that is not captured.
+    /// Only the name of a stored chat. This never adds a chat.
     pub async fn rename(&self, chat: i64, d: &Dialog) -> Result<()> {
         let pg = self.db.is_postgres();
         let name = |s: &str| clean::text(pg, s, 255).to_string();

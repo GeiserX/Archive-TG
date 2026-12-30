@@ -58,7 +58,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `EVENT_WEBHOOK_RETRY_HOURS` | `24` | backup |  | <span id="event_webhook_retry_hours"></span>Hours to keep sending an event that did not arrive. 0 gives up after the first attempts. |
 | `EVENT_WEBHOOK_RETRY_MAX_SECONDS` | `900` | backup |  | <span id="event_webhook_retry_max_seconds"></span>Longest wait in seconds between two of these retries. At least 30. |
 | `EVENT_WEBHOOK_URL` | empty | backup | secret, `_FILE` | <span id="event_webhook_url"></span>Address the events go to. |
-| `EXCLUDE_CHAT_TITLE_PATTERNS` | empty | backup | list, `_FILE` | <span id="exclude_chat_title_patterns"></span>Never archive a chat whose title matches one of these globs. See [Match chats by title](../configuration/choosing-chats.md#match-chats-by-title). |
+| `EXCLUDE_CHAT_TITLE_PATTERNS` | empty | backup | list, `_FILE` | <span id="exclude_chat_title_patterns"></span>Do not archive a chat whose title matches one of these globs. A chat in CHAT_IDS is archived all the same. See [Match chats by title](../configuration/choosing-chats.md#match-chats-by-title). |
 | `EXCLUDE_DELETE_EXISTING` | `false` | backup |  | <span id="exclude_delete_existing"></span>Delete what the archive holds for a chat whose exact id is in an exclude list that applies to it. |
 | `EXCLUDE_MEDIA_EXTENSIONS` | empty | backup |  | <span id="exclude_media_extensions"></span>Filename extensions, such as mp4,mov, whose media files are not downloaded. Messages and media metadata stay archived. |
 | `EXCLUDE_MEDIA_MIME_TYPES` | empty | backup |  | <span id="exclude_media_mime_types"></span>MIME types, such as video/*, whose media files are not downloaded. Messages and media metadata stay archived. |

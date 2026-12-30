@@ -42,13 +42,36 @@ impl TitlePatterns {
 
 /// One character in, one out, so `?` always stands for one title character.
 fn fold(text: &str) -> Vec<char> {
-    text.chars()
-        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
-            // The Greek capital sigma has two lowercase forms.
-            '\u{3c2}' => '\u{3c3}',
-            lower => lower,
-        })
-        .collect()
+    text.chars().map(fold_char).collect()
+}
+
+/// Two characters get the same answer exactly when Unicode's simple case
+/// folding (the C and S lines of `CaseFolding.txt`) makes them equal. The way
+/// through the upper case joins the letters with several small forms, such as
+/// `s` and `ſ`, or `σ` and `ς`. A mapping to more than one character is no
+/// simple folding, so `ß` is not `ss`.
+fn fold_char(c: char) -> char {
+    fn simple(c: char, mut mapped: impl ExactSizeIterator<Item = char>) -> char {
+        match (mapped.len(), mapped.next()) {
+            (1, Some(one)) => one,
+            _ => c,
+        }
+    }
+    match c {
+        // `I` and `i` are the same letter. The dotless small one, and the
+        // dotted capital `İ`, each match only themselves: which `i` they
+        // belong to depends on the language.
+        '\u{131}' => c,
+        // Pairs whose upper case forms have more than one character.
+        '\u{1fd3}' => '\u{390}',
+        '\u{1fe3}' => '\u{3b0}',
+        '\u{fb05}' => '\u{fb06}',
+        '\u{1df95}' => 'ß',
+        _ => {
+            let upper = simple(c, c.to_uppercase());
+            simple(upper, upper.to_lowercase())
+        }
+    }
 }
 
 /// Only the latest `*` can need to grow, so one saved position is enough.
@@ -139,6 +162,9 @@ mod tests {
             ("room ??", "Room 12", true),
             ("?", "\u{1f600}", true),
             ("?", "\u{130}", true),
+            ("?", "\u{1e9e}", true),
+            ("?", "\u{fb03}", true),
+            ("??", "\u{1f600}", false),
             ("*?", "x", true),
             ("?*?", "x", false),
         ] {
@@ -153,7 +179,6 @@ mod tests {
             ("новости*", "НОВОСТИ дня"),
             ("ΟΔΟΣ", "οδος"),
             ("οδός*", "ΟΔΌΣ ένα"),
-            ("istanbul", "\u{130}stanbul"),
             ("STRAẞE", "straße"),
         ] {
             assert!(hit(pattern, title), "{pattern} / {title}");
@@ -161,6 +186,70 @@ mod tests {
         assert!(!hit("espana", "España"), "accents are significant");
         assert!(!hit("a.c", "abc"), "a dot is a dot");
         assert!(hit("[x]*", "[X] files"), "brackets are literal");
+    }
+
+    #[test]
+    fn every_simple_case_variant_is_the_same_character() {
+        let mut wrong = Vec::new();
+        for (a, b) in [
+            // One letter with more than two forms.
+            ('\u{17f}', 'S'),
+            ('\u{212a}', 'k'),
+            ('\u{212b}', 'å'),
+            ('\u{b5}', 'Μ'),
+            ('ς', 'Σ'),
+            ('\u{3d0}', 'β'),
+            ('\u{3d1}', 'θ'),
+            ('\u{3f4}', 'ϑ'),
+            ('\u{3d5}', 'φ'),
+            ('\u{3d6}', 'π'),
+            ('\u{3f0}', 'κ'),
+            ('\u{3f1}', 'ρ'),
+            ('\u{3f5}', 'ε'),
+            ('\u{345}', 'ι'),
+            ('\u{1fbe}', 'Ι'),
+            ('\u{2126}', 'ω'),
+            ('\u{1e9b}', 'Ṡ'),
+            ('\u{1c5}', 'Ǆ'),
+            ('\u{1c80}', 'В'),
+            // Pairs with no one-character upper case form in common.
+            ('ẞ', 'ß'),
+            ('\u{1df95}', 'ẞ'),
+            ('\u{1fbc}', '\u{1fb3}'),
+            ('\u{1fd3}', '\u{390}'),
+            ('\u{1fe3}', '\u{3b0}'),
+            ('\u{fb05}', '\u{fb06}'),
+            // Georgian and Cherokee.
+            ('\u{1c90}', '\u{10d0}'),
+            ('\u{13a0}', '\u{ab70}'),
+            ('\u{13f0}', '\u{13f8}'),
+        ] {
+            let (a, b) = (a.to_string(), b.to_string());
+            if !hit(&a, &b) || !hit(&b, &a) {
+                wrong.push((a, b));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Unicode gives the dotted capital and the dotless small I no simple
+    /// folding, because their other form depends on the language.
+    #[test]
+    fn dotted_and_dotless_i_are_letters_of_their_own() {
+        for (pattern, title, expected) in [
+            ("i", "I", true),
+            ("\u{130}", "\u{130}", true),
+            ("\u{131}", "\u{131}", true),
+            ("i", "\u{130}", false),
+            ("i", "\u{131}", false),
+            ("\u{130}", "\u{131}", false),
+            ("?stanbul", "\u{130}stanbul", true),
+        ] {
+            assert_eq!(hit(pattern, title), expected, "{pattern} / {title}");
+            if pattern.chars().count() == 1 {
+                assert_eq!(hit(title, pattern), expected, "{title} / {pattern}");
+            }
+        }
     }
 
     #[test]

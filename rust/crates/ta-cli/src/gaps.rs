@@ -270,7 +270,7 @@ impl<S: Source> Scan<'_, S> {
         if self.config.filters.has_title_patterns() {
             names.extend(ta_db::chat_match_names(self.db, self.archive.account_id()).await?);
         }
-        let title = |id: &i64| names.get(id).map(String::as_str);
+        let title = |id: &i64| names.get(id).and_then(Option::as_deref);
         let mut filters = self.config.filters.clone();
         if !filters.whitelist_mode() {
             filters.normalize_filter_ids(&facts.iter().map(|row| row.0).collect());

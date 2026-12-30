@@ -150,6 +150,7 @@ impl<S: Source> TelegramClient<'_, S> {
             .catalog
             .admit_followed(&self.config, &self.source, &new)
             .await?;
+        self.catalog.store_names(&self.store).await;
         let adopted = new.len() - found.title_excluded;
         self.report.unresolved += adopted - found.admitted.len();
         self.catalog.only(&found.admitted);

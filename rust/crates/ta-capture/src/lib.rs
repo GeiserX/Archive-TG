@@ -440,6 +440,7 @@ impl<'a, S: Source> TelegramClient<'a, S> {
             .admit_followed(&self.config, &self.source, &wanted)
             .await?;
         self.report.unresolved += wanted.len() - found.title_excluded - found.admitted.len();
+        self.catalog.store_names(&self.store).await;
         // Both lists and all required lookups succeeded. Run once, even if
         // every primary dialog was excluded, before the migration replay.
         self.catalog

@@ -115,6 +115,8 @@ A pattern must match the whole title:
 - `*` stands for any text, also none. `Gallery-DL*` matches titles that start with `Gallery-DL`, and `*gifs input*` matches titles that contain `gifs input`.
 - `?` stands for exactly one character.
 - Upper and lower case are the same, in every alphabet. Accents count.
+- `I` and `i` are the same letter. The Turkish `İ` and `ı` match only themselves, because their other case depends on the language. To match any of the four, write `?`.
+- One character never matches two, so `ß` does not match `ss`.
 - Commas or line breaks separate patterns. Spaces inside a pattern count. For a title with a comma, write `?` in its place.
 
 The title of a private chat or a bot is its first and last name with one space between them. A chat without a name, such as one with a deleted account that was never archived, matches no pattern.

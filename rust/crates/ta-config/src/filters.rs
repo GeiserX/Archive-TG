@@ -296,6 +296,12 @@ impl AccountFilters {
         }
     }
 
+    /// Whether [Self::observe_title] would change the answer for this title.
+    pub fn title_changes_media_skip(&self, id: i64, title: Option<&str>) -> bool {
+        title.is_some()
+            && self.skip_media_title_patterns.matches(title) != self.title_media_skips.contains(&id)
+    }
+
     /// Whether media is skipped for this chat, by id or by its observed title.
     pub fn skips_media(&self, id: i64) -> bool {
         self.skip_media_chat_ids.contains(&id) || self.title_media_skips.contains(&id)

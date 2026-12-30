@@ -1781,3 +1781,27 @@ fn title_patterns_come_from_a_file_and_a_whitelist_reports_them() {
         );
     }
 }
+
+#[test]
+fn an_empty_list_file_says_what_to_put_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    let name = path.to_str().unwrap();
+    fs::write(&path, " ,\r\n").unwrap();
+    let mut wrong = Vec::new();
+    for (key, entry) in [
+        ("INCLUDE_CHAT_TITLE_PATTERNS", "title pattern"),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "title pattern"),
+        ("SKIP_MEDIA_CHAT_TITLE_PATTERNS", "title pattern"),
+        ("TG_ACCOUNT_1_EXCLUDE_CHAT_TITLE_PATTERNS", "title pattern"),
+        ("CHAT_IDS", "ID"),
+    ] {
+        let file = format!("{key}_FILE");
+        let errors = read(Role::Backup, &[(&file, name)]).report.errors;
+        let said = format!("{file} ({name}): empty list file, supply at least one {entry}");
+        if !errors.contains(&said) {
+            wrong.push((key, errors));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

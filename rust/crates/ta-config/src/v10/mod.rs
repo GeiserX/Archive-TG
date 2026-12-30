@@ -643,7 +643,8 @@ fn legacy_dotenv(
     checkout_dotenv(dirs.clone(), chosen).or_else(|| venv_dotenv(dirs, chosen))
 }
 
-fn file_input(path: &Path, list: bool) -> Result<String, String> {
+/// `entry` is what a list file holds, or None for a file with one value.
+fn file_input(path: &Path, entry: Option<&str>) -> Result<String, String> {
     const MAX: u64 = 1024 * 1024;
     if !path.is_absolute() {
         return Err("use an absolute path".into());
@@ -671,8 +672,10 @@ fn file_input(path: &Path, list: bool) -> Result<String, String> {
     if value.contains('\0') {
         return Err("file contains a NUL character".into());
     }
-    if list && value.split([',', '\r', '\n']).all(|s| s.trim().is_empty()) {
-        return Err("empty list file, supply at least one ID".into());
+    if let Some(entry) = entry
+        && value.split([',', '\r', '\n']).all(|s| s.trim().is_empty())
+    {
+        return Err(format!("empty list file, supply at least one {entry}"));
     }
     Ok(value)
 }
@@ -731,7 +734,12 @@ impl Report {
                     "9.x cannot load {key}. Supply {name} before rollback."
                 ));
                 let path = Path::new(value);
-                match file_input(path, setting.list) {
+                let entry = if name.ends_with("_TITLE_PATTERNS") {
+                    "title pattern"
+                } else {
+                    "ID"
+                };
+                match file_input(path, setting.list.then_some(entry)) {
                     Ok(contents) => {
                         self.values.insert(name.into(), contents);
                         self.sources.insert(name.into(), key.clone());

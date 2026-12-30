@@ -263,8 +263,8 @@ pub(crate) struct Catalog {
     /// The part of `excluded` that no exclude list names, only a title
     /// pattern. It never authorizes a deletion.
     title_excluded: Ids,
-    /// The archived names, for a user whose dialog carries none.
-    names: HashMap<i64, String>,
+    /// The archived chats and their names. None is a chat without one.
+    pub names: HashMap<i64, Option<String>>,
     // Excludes do not override exact CHAT_IDS entries. They only prevent
     // an unrequested peer from entering as an alternative spelling.
     excluded_alternates: Ids,
@@ -325,7 +325,7 @@ impl Catalog {
 
     fn match_title(&self, id: i64, d: &Dialog) -> Option<String> {
         let live = d.match_title();
-        let stored = || self.names.get(&id).cloned();
+        let stored = || self.names.get(&id).cloned().flatten();
         // A partial user can lack a part of the name.
         if d.partial {
             stored().or(live)
@@ -1961,7 +1961,7 @@ mod tests {
             (d.deleted, d.partial) = (deleted, partial);
             let listed = |c: &Catalog| c.list(false, &scope).iter().any(|u| u.id == 3);
             assert!(listed(&catalog));
-            catalog.names.insert(3, "Ann News".into());
+            catalog.names.insert(3, Some("Ann News".into()));
             assert!(!listed(&catalog));
         }
     }
@@ -2003,6 +2003,62 @@ mod tests {
             assert_eq!(catalog.title(-7).as_deref(), Some("Room 7"));
             assert_eq!(!catalog.list(false, &scope).is_empty(), admitted);
         }
+    }
+
+    // Only a dialog list is evidence for an exclusion. The name of a chat that
+    // was fetched directly is stored all the same.
+    #[tokio::test]
+    async fn a_directly_fetched_chat_with_an_excluded_title_gets_its_new_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = store().await.db;
+        let archive = ta_backup::Archive::open(
+            db.clone(),
+            temp.path().join("a"),
+            crate::tests::OWNER,
+            1,
+            "A",
+        )
+        .await
+        .unwrap();
+        let ta_db::Database::Sqlite(pool) = &db else {
+            unreachable!()
+        };
+        sqlx::raw_sql(
+            "INSERT INTO chats(account_id,id,type,ref,title,last_synced_message_id)
+             VALUES(1,-7,'group','a','Old',0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let cfg = Config::from_map([
+            ("GLOBAL_INCLUDE_CHAT_IDS", "-7,-8"),
+            ("EXCLUDE_CHAT_TITLE_PATTERNS", "room*"),
+            ("EXCLUDE_DELETE_EXISTING", "true"),
+        ])
+        .unwrap();
+        let mut sweep = crate::tests::client(
+            crate::tests::scripted(vec![]),
+            &db,
+            archive.account_id(),
+            &cfg,
+        );
+        sweep.catalog = Catalog {
+            names: ta_db::chat_match_names(&db, archive.account_id())
+                .await
+                .unwrap()
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        admit_includes(&Direct::default(), &mut sweep.catalog, &sweep.config)
+            .await
+            .unwrap();
+        assert_eq!(sweep.run(&archive).await.unwrap().dialogs, 0);
+        let stored: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT id,title FROM chats")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, [(-7, Some("Room 7".into()))]);
     }
 
     #[tokio::test]

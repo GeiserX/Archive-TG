@@ -277,7 +277,7 @@ pub(super) static SETTINGS: &[Setting] = &[
     row(
         "EXCLUDE_CHAT_TITLE_PATTERNS",
         Some(""),
-        "Never archive a chat whose title matches one of these globs. See [Match chats by title](../configuration/choosing-chats.md#match-chats-by-title).",
+        "Do not archive a chat whose title matches one of these globs. A chat in CHAT_IDS is archived all the same. See [Match chats by title](../configuration/choosing-chats.md#match-chats-by-title).",
     )
     .ids()
     .backup(),

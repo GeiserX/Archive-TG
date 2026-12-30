@@ -36,23 +36,28 @@ impl Catalog {
         }
     }
 
-    /// The listener and the offline commands read the stored name. Without
-    /// this, a chat renamed into a pattern would look included to them.
-    async fn store_excluded_names(&self, store: &Store) {
+    /// The listener and the offline commands judge a chat by its stored name.
+    /// So store each new name that Telegram told, however the chat was found
+    /// and whether or not it is captured. A chat without a row gets none.
+    pub(crate) async fn store_names(&mut self, store: &Store) {
         let mut failed = 0;
-        for &id in &self.title_excluded {
-            if let Some(d) = self.peers.get(&id)
-                && let Some(title) = d.match_title().filter(|_| !d.partial)
-                && self.names.get(&id).is_some_and(|stored| *stored != title)
+        for (id, stored) in &mut self.names {
+            if let Some(d) = self.peers.get(id)
+                && !d.partial
+                && let title @ Some(_) = d.match_title()
+                && *stored != title
             {
-                failed += usize::from(store.rename(id, d).await.is_err());
+                match store.rename(*id, d).await {
+                    Ok(()) => *stored = title,
+                    Err(_) => failed += 1,
+                }
             }
         }
         if failed > 0 {
             ta_say::say!(
                 Warn,
                 "telegram_backup",
-                "Could not update the stored name of {failed} excluded chat(s)."
+                "Could not update the stored name of {failed} chat(s)."
             );
         }
     }
@@ -61,7 +66,6 @@ impl Catalog {
         if self.excluded.is_empty() || config.whitelist_mode() || store.account <= 0 {
             return;
         }
-        self.store_excluded_names(store).await;
         let titled = self.title_excluded.len();
         let listed = self.excluded.len() - titled;
         if titled > 0 {
@@ -726,6 +730,7 @@ mod tests {
                 let mut listed = crate::dialogs::tests::test_peer(id);
                 (listed.name, listed.last) = (peer.name.clone(), peer.last.clone());
                 catalog.insert(id, listed);
+                catalog.store_names(&store).await;
                 catalog.apply_exclusions(&store, &scope).await;
                 check(&db, root, id, left, left).await;
                 let said = log.take();
@@ -737,7 +742,7 @@ mod tests {
             }
             // The archive follows the rename that excluded the chat.
             let names = ta_db::chat_match_names(&db, 2).await.unwrap();
-            assert_eq!(names, [(id, "Gallery-DL cats".to_owned())]);
+            assert_eq!(names, [(id, Some("Gallery-DL cats".to_owned()))]);
         }
     }
 

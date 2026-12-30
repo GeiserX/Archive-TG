@@ -20,7 +20,7 @@ mod staging;
 mod usernames;
 
 const CHAT: i64 = -1_000_000_000_007;
-const OWNER: i64 = 71;
+pub(crate) const OWNER: i64 = 71;
 
 #[test]
 fn a_batch_size_of_zero_or_less_is_one_message() {
@@ -141,7 +141,7 @@ fn topic(id: i32) -> e::ForumTopic {
 type Failure = fn() -> RpcError;
 
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     starts: Mutex<Vec<i32>>,
     lookups: Mutex<Vec<(PeerId, Option<PeerRef>)>>,
     migration_row: Option<e::Message>,
@@ -554,7 +554,7 @@ fn forum_dialog() -> Dialog {
     }
 }
 
-fn client<'a>(
+pub(crate) fn client<'a>(
     source: Fake,
     db: &Database,
     account: i32,
@@ -1665,7 +1665,7 @@ fn rich(text: &str, part: bool) -> e::RichMessage {
     .into()
 }
 
-fn scripted(rows: Vec<e::Message>) -> Fake {
+pub(crate) fn scripted(rows: Vec<e::Message>) -> Fake {
     Fake {
         script: Some(rows),
         ..Default::default()
