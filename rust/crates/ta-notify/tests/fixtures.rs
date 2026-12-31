@@ -352,6 +352,47 @@ fn a_new_message_with_long_texts_fits_a_postgres_notification() {
     new_message(json!({"id":5,"text":text,"other":vec![7;9000]}));
 }
 
+/// A part of a date or of an identifier is wrong, so these stay whole even in
+/// an event that cannot fit. Only the texts that people read are cut.
+#[test]
+fn a_new_message_that_cannot_fit_keeps_its_dates_and_identifiers() {
+    let long = "🎉".repeat(500);
+    let named = ["text", "sender_name", "reply_to_text"];
+    let unnamed = [
+        "text",
+        "reply_to_text",
+        "first_name",
+        "last_name",
+        "username",
+    ];
+    for texts in [&named[..], &unnamed[..]] {
+        let mut message = json!({"id":5,"chat_id":-9,"date":"2024-01-03T12:00:00",
+            "edit_date":"2024-01-03T12:30:00","version_source":"listener",
+            "document_id":"5000000000000000001","sender_name":null,"other":vec![7;9000]});
+        let mut expected = message.clone();
+        for key in texts {
+            message[key] = json!(long);
+            expected[key] = json!("…");
+        }
+        let (len, sent) = new_message(message);
+        assert!(len >= 8000, "{len} bytes");
+        assert_eq!(sent, expected);
+    }
+}
+
+/// The text is cut even when an identifier is longer.
+#[test]
+fn a_new_message_is_cut_in_its_text_and_not_in_a_longer_identifier() {
+    let (text, id) = ("x".repeat(400), "7".repeat(7700));
+    let message = json!({"id":5,"date":"2024-01-03T12:00:00","document_id":id,"text":text});
+    let (len, sent) = new_message(message);
+    assert!((7988..8000).contains(&len), "{len} bytes");
+    assert_eq!(sent["document_id"], id);
+    assert_eq!(sent["date"], "2024-01-03T12:00:00");
+    let kept = sent["text"].as_str().unwrap().strip_suffix('…').unwrap();
+    assert!(!kept.is_empty() && text.starts_with(kept), "{kept}");
+}
+
 #[cfg(unix)]
 #[test]
 fn sqlite_token_uses_the_decoded_database_directory() {

@@ -28,6 +28,17 @@ pub struct Notification {
 /// PostgreSQL refuses a notification of this many bytes or more.
 pub(crate) const POSTGRES_LIMIT: usize = 8000;
 
+/// The texts of a new message that people read. Only these can be cut: a part
+/// of a date or of an identifier is wrong.
+const TEXTS: [&str; 6] = [
+    "text",
+    "sender_name",
+    "first_name",
+    "last_name",
+    "username",
+    "reply_to_text",
+];
+
 impl Notification {
     /// Take ownership so truncation never modifies the caller's copy.
     pub fn new(
@@ -107,9 +118,9 @@ impl Notification {
             if excess > 0
                 && let Some(message) = self.message()
                 && let Some((len, Value::String(text))) = message
-                    .values_mut()
-                    .filter(|value| value.is_string())
-                    .map(|value| (wire_json(value).len(), value))
+                    .iter_mut()
+                    .filter(|(key, value)| TEXTS.contains(&key.as_str()) && value.is_string())
+                    .map(|(_, value)| (wire_json(value).len(), value))
                     .max_by_key(|(len, _)| *len)
                 && len > wire_json(&'…').len()
             {
