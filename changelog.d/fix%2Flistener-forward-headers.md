@@ -1,0 +1,3 @@
+- Forwarded messages that the listener saves now show "Forwarded from" and the source as soon as they arrive, and after you reload the page. Before, the listener did not store the source's ID or name, so these messages looked like ordinary ones. If Telegram leaves out the name, the listener uses the name in the same account's own chat with the source. It never uses a name that only another account has stored.
+- Editing a forwarded message keeps its source. If the archive has no ID or name for the source, an edit adds what it brings.
+- Backups and the listener now treat a hidden sender's name that contains only spaces as missing.

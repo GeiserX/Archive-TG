@@ -702,6 +702,12 @@ impl<'a> Listener<'a> {
         let id = msg.id();
         let pg = self.db.is_postgres();
         let mut row = msg.snapshot(peers, self.owner);
+        if let Some(origin) = row["forward_from_id"].as_i64()
+            && row["raw_data"]["forward_from_name"].is_null()
+            && let Some(name) = self.origin_name(origin).await?
+        {
+            row["raw_data"]["forward_from_name"] = name.into();
+        }
         clean::json(pg, &mut row);
         self.fit(&mut row).await?;
         if !service

@@ -59,11 +59,13 @@ pub(super) async fn scenario(db: &Database, root: &Path) {
             forward(7, user(24), None),
             forward(8, channel(25), None),
             forward(9, channel(26), None),
+            // A blank hidden name is no name.
+            forward(10, user(8), Some("   ")),
         ])
     };
     let config = Config::from_map([("TELEGRAM_API_ID", "42")]).unwrap();
     let mut client = client(source, db, account, &config);
-    assert_eq!(client.run(&own).await.unwrap().messages, 9);
+    assert_eq!(client.run(&own).await.unwrap().messages, 10);
     let rows: Vec<(i64, Option<i64>, String)> = with_pool!(
         db,
         p,
@@ -93,6 +95,7 @@ pub(super) async fn scenario(db: &Database, root: &Path) {
         (7, Some(24), Some("only_username")),
         (8, Some(-1_000_000_000_025), Some("Own Channel")),
         (9, Some(-1_000_000_000_026), None),
+        (10, Some(8), Some("Test Author")),
     ];
     assert_eq!(
         stored,

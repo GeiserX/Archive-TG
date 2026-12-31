@@ -464,6 +464,32 @@ impl Listener<'_> {
         Ok(row.as_ref().map(match_name))
     }
 
+    /// What this account's own chat with a forward's origin calls it. As in a
+    /// backup, a name that only another account stored is not used, so the
+    /// shared `users` table is never read.
+    pub(super) async fn origin_name(&self, id: i64) -> Result<Option<String>> {
+        type Names = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<Names> = read!(
+            self.db,
+            fetch_optional,
+            "SELECT title,first_name,last_name,username FROM chats WHERE account_id=$1 AND id=$2",
+            self.account_id(),
+            id
+        );
+        Ok(row.and_then(|(title, first, last, username)| {
+            ta_messages::sender_display_name(&if id > 0 {
+                json!({"first_name":first,"last_name":last,"username":username})
+            } else {
+                json!({"title":title})
+            })
+        }))
+    }
+
     /// The row of a chat after a partial user has filled the empty parts of its
     /// name, as [Tx::chat] does. A row without a name first takes the waiting one.
     fn filled(&self, chat: i64, known: Known, user: &Value) -> Known {
@@ -963,6 +989,7 @@ impl Listener<'_> {
             && hidden == 0
             && msg.topic().is_none()
             && incoming == &json!({"entities":[]})
+            && row["forward_from_id"].is_null()
             && identity["deleted"] != true
             && user["deleted"] != true
             && identity["min"] != true
@@ -1199,9 +1226,9 @@ impl Listener<'_> {
                 });
             }
             write!(&mut tx,"INSERT INTO messages(account_id,chat_id,id,sender_id,sender_name,date,text,reply_to_msg_id,
-                    reply_to_top_id,edit_date,edit_hide,raw_data,created_at,is_outgoing,is_pinned)
-                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0)",a,c,id,sender,sender_name.as_deref(),
-                    Stamp(msg.date()),text,reply,msg.topic(),msg.edit_date().map(Stamp),(!service).then_some(hidden),archive_json(incoming),Stamp(now),outgoing);
+                    reply_to_top_id,edit_date,edit_hide,raw_data,created_at,is_outgoing,is_pinned,forward_from_id)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15)",a,c,id,sender,sender_name.as_deref(),
+                    Stamp(msg.date()),text,reply,msg.topic(),msg.edit_date().map(Stamp),(!service).then_some(hidden),archive_json(incoming),Stamp(now),outgoing,row["forward_from_id"].as_i64());
             if let Some(stored) = &mut stored {
                 stored.sender_name = sender_name;
             }
@@ -1507,10 +1534,20 @@ impl Listener<'_> {
                     }
                 }
             }
+            // An edit says again where a forward came from, but not always its
+            // name. It fills what the row lacks. The name stored first stays.
+            for key in ["forward_from_name", "forward_origin"] {
+                let empty = raw
+                    .get(key)
+                    .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
+                if let Some(value) = incoming.get(key).filter(|_| empty) {
+                    raw[key] = value.clone();
+                }
+            }
             if !edit {
                 for (k, v) in incoming.as_object().unwrap() {
                     match k.as_str() {
-                        "poll" | "webpage" | "entities" | "rich_message" => {}
+                        "poll" | "webpage" | "entities" | "rich_message" | "forward_from_name" => {}
                         "geo_live" => raw[k] = ta_messages::merge_geo_live(&raw[k], v),
                         _ => raw[k] = v.clone(),
                     }
@@ -1526,6 +1563,14 @@ impl Listener<'_> {
                     archive_json(raw)
                 );
             }
+        }
+        if let Some(origin) = row["forward_from_id"].as_i64() {
+            write!(
+                tx,
+                "UPDATE messages SET forward_from_id=$4
+                 WHERE account_id=$1 AND chat_id=$2 AND id=$3 AND forward_from_id IS NULL",
+                a, c, id, origin
+            );
         }
         if !apply {
             return Ok(Some(if held {
