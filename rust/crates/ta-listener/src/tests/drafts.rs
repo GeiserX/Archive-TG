@@ -50,6 +50,8 @@ scenarios! {
     a_sent_message_takes_no_second_draft_after_a_restart
     a_message_takes_no_draft_that_was_just_discarded
     a_sent_message_is_forgotten_after_the_retention
+    a_forgotten_message_takes_no_other_draft
+    a_message_is_too_old_before_it_is_forgotten
     a_message_older_than_the_draft_is_another_one
     a_draft_emptied_a_second_after_its_message_leaves_nothing
     an_answer_on_its_way_brings_no_sent_draft_back
@@ -740,6 +742,98 @@ async fn a_sent_message_is_forgotten_after_the_retention(db: Database) {
         let now = Utc::now().naive_utc() + TimeDelta::days(days);
         l.draft_sweeper().sweep(now).await;
         assert_eq!(consumed(&db).await, left, "{days}");
+    }
+}
+
+/// The main field and thread 5 have the same text, and the comment took the
+/// draft of the thread. Then the sweep forgets that.
+async fn a_forgotten_message_takes_no_other_draft(db: Database) {
+    let cfg = on();
+    let mut found = vec![];
+    for path in ["live", "list", "empty"] {
+        let mut l = open(&db, &cfg, SAVED).await;
+        type_same(&mut l, &BOTH[1..]).await;
+        // The other draft is as old, but the listener got it a day later. So
+        // its version is still there after the sweep.
+        let now = Utc::now();
+        let main = update(SAVED, text(DRAFT, now.timestamp() - 60));
+        let at = now.naive_utc() + TimeDelta::days(1);
+        l.draft(&main, &Peers::new(&[], &[]), at).await.unwrap();
+        assert_eq!(list(&db, FIELDS).await, "100/0/0:active,100/5/0:active");
+        let m = comment(10);
+        live(&mut l, vec![new(m.clone())]).await;
+        assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+        assert_eq!(consumed(&db).await, "100:10");
+        let later = now + TimeDelta::days(7) + TimeDelta::hours(1);
+        let _clock = ta_clock::fix(later);
+        l.draft_sweeper().sweep(later.naive_utc()).await;
+        assert_eq!(consumed(&db).await, "", "{path}");
+        // These came before the sweep and had to wait.
+        let at = now.naive_utc() + TimeDelta::days(6);
+        l.drafts = crate::drafts::Lists::default();
+        if path == "live" {
+            live(&mut l, vec![new(m)]).await;
+        } else if path == "list" {
+            l.apply_drafts(&all(vec![]), at).await.unwrap();
+        } else {
+            let gone = t::DraftMessageEmpty {
+                date: Some(m.date + 1),
+            };
+            let gone = update(SAVED, gone.into());
+            l.draft(&gone, &Peers::new(&[], &[]), at).await.unwrap();
+        }
+        let (fields, kept) = (list(&db, FIELDS).await, versions(&db).await);
+        found.push(format!("{path}: {fields} {kept}"));
+        run(&db, NOTHING).await;
+    }
+    let expected = [
+        format!("live: 100/0/0:active initial:{DRAFT}"),
+        format!("list: 100/0/0:cleared initial:{DRAFT}"),
+        format!("empty: 100/0/0:cleared initial:{DRAFT}"),
+    ];
+    assert_eq!(found, expected);
+}
+
+/// Seconds from the moment at which the message is exactly as old as the
+/// retention. No sweep before that moment opens a gap.
+async fn a_message_is_too_old_before_it_is_forgotten(db: Database) {
+    let cfg = on();
+    let clock = |m: &t::Message, second| {
+        let date = chrono::DateTime::from_timestamp(m.date.into(), 0).unwrap();
+        date + TimeDelta::days(7) + TimeDelta::seconds(second)
+    };
+    for (ahead, sweep, again) in [
+        (0, 0, 0),
+        (0, 1, 1),
+        (0, 70, 70),
+        // The clock was set back after the sweep.
+        (0, 30, -30),
+        // Telegram's clock is ahead of ours.
+        (90, -20, -20),
+    ] {
+        let mut l = open(&db, &cfg, SAVED).await;
+        type_same(&mut l, &BOTH).await;
+        let mut m = comment(10);
+        m.date += ahead;
+        live(&mut l, vec![new(m.clone())]).await;
+        assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+        let now = clock(&m, sweep).naive_utc();
+        l.draft_sweeper().sweep(now).await;
+        let _clock = ta_clock::fix(clock(&m, again));
+        live(&mut l, vec![new(m)]).await;
+        let left = list(&db, FIELDS).await;
+        assert_eq!(left, "100/0/0:active", "{ahead} {sweep} {again}");
+        run(&db, NOTHING).await;
+    }
+    // One that took nothing yet counts for exactly the retention.
+    for (second, left) in [(-1, ""), (0, ""), (1, "100/0/0:active")] {
+        let mut l = open(&db, &cfg, SAVED).await;
+        type_same(&mut l, &BOTH[..1]).await;
+        let m = sent(SAVED, 10, DRAFT);
+        let _clock = ta_clock::fix(clock(&m, second));
+        live(&mut l, vec![new(m)]).await;
+        assert_eq!(list(&db, FIELDS).await, left, "{second}");
+        run(&db, NOTHING).await;
     }
 }
 

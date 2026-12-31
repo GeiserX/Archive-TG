@@ -9,6 +9,9 @@ use chrono::TimeDelta;
 const SENT_AFTER: TimeDelta = TimeDelta::seconds(60);
 /// Telegram's clock and ours can differ.
 const SKEW: TimeDelta = TimeDelta::seconds(60);
+/// What a message took is remembered for this much longer than the message can
+/// take a draft, so a clock that is set back a little opens no gap.
+const REMEMBERED: TimeDelta = TimeDelta::seconds(60);
 
 /// The earliest date of a message that this draft can have become. Telegram
 /// dates both, so a message with an earlier date is another one. Two cases need
@@ -141,9 +144,16 @@ impl Tx {
 
     /// Delete the draft that the message `id` became, with its versions, and
     /// remember that this message took one. It never takes another: its row stays
-    /// in the archive, and Telegram can send it again. False if there was no
-    /// draft any more. Then the message took nothing.
-    async fn consume_draft(&mut self, a: i32, s: Slot, id: i64, at: Time) -> Result<bool> {
+    /// in the archive, and Telegram can send it again. That memory is never dated
+    /// before the message, so it outlives the time in which the message counts.
+    /// False if there was no draft any more. Then the message took nothing.
+    async fn consume_draft(
+        &mut self,
+        a: i32,
+        s: Slot,
+        (id, date): (i64, Time),
+        at: Time,
+    ) -> Result<bool> {
         write!(
             self,
             "DELETE FROM draft_versions WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
@@ -167,7 +177,7 @@ impl Tx {
             a,
             s.chat,
             id,
-            Stamp(at)
+            Stamp(at.max(date))
         );
         Ok(true)
     }
@@ -181,7 +191,7 @@ impl Tx {
         s: Slot,
         text: &str,
         since: Time,
-    ) -> Result<Option<i64>> {
+    ) -> Result<Option<(i64, Time)>> {
         type Row = (i64, Time, String, Option<i64>, Option<i64>, Option<String>);
         let rows: Vec<Row> = rows!(
             self,
@@ -207,7 +217,7 @@ impl Tx {
             let from = Sent { topic, reply, peer };
             for field in from.fields(s.chat, owner) {
                 if field == s {
-                    return Ok(Some(id));
+                    return Ok(Some((id, date)));
                 }
                 // One message is one draft. A likelier field has this text too.
                 let other = self.draft(a, field).await?;
@@ -225,6 +235,13 @@ impl Tx {
 impl Listener<'_> {
     fn draft_expiry(&self, from: Time) -> Time {
         from + self.draft_retention()
+    }
+
+    /// An older message takes no draft: the sweep can have forgotten that it
+    /// already took one. Read this under the lock. An update can wait long for
+    /// its turn, and `at` is then older than the last sweep.
+    fn sent_cutoff(&self, at: Time) -> Time {
+        at.max(ta_clock::now().naive_utc()) - self.draft_retention()
     }
 
     /// Store the state of a draft that Telegram holds. False if nothing changed.
@@ -312,10 +329,13 @@ impl Listener<'_> {
             return Ok(false);
         }
         let text = &held.latest_text;
-        let since = held.sent_from().max(date.unwrap_or(at) - within);
+        let since = held
+            .sent_from()
+            .max(date.unwrap_or(at) - within)
+            .max(self.sent_cutoff(at));
         let place = (a, self.owner);
-        if let Some(id) = tx.sent_draft(place, s, text, since).await? {
-            let deleted = tx.consume_draft(a, s, id, at).await?;
+        if let Some(message) = tx.sent_draft(place, s, text, since).await? {
+            let deleted = tx.consume_draft(a, s, message, at).await?;
             tx.commit().await?;
             return Ok(deleted);
         }
@@ -359,7 +379,8 @@ impl Listener<'_> {
 
     /// Delete the draft of a chat that became the message `id` with the text
     /// `sent`: the one in the first of these fields that has this text. Returns
-    /// that field. A message that already took a draft deletes nothing.
+    /// that field. A message that already took a draft deletes nothing, and
+    /// neither does one that is older than the retention.
     pub(crate) async fn drop_sent_draft(
         &self,
         chat: i64,
@@ -373,6 +394,9 @@ impl Listener<'_> {
         // The lock comes first: the owner can discard this draft in the viewer
         // at the same moment.
         let mut tx = self.writer().await?;
+        if date < self.sent_cutoff(at) {
+            return Ok(None);
+        }
         let held: Vec<Row> = rows!(
             &mut tx,
             fetch_all,
@@ -397,7 +421,7 @@ impl Listener<'_> {
         let Some(&slot) = fields.iter().find(has_text) else {
             return Ok(None);
         };
-        let deleted = tx.consume_draft(a, slot, id, at).await?;
+        let deleted = tx.consume_draft(a, slot, (id, date), at).await?;
         tx.commit().await?;
         Ok(deleted.then_some(slot))
     }
@@ -419,23 +443,24 @@ impl Listener<'_> {
 
 /// Delete the expired versions, and the expired drafts that Telegram no
 /// longer holds. Returns the chats of these drafts. What a message took is
-/// forgotten after `retention`: no comparison with Telegram looks further back.
+/// forgotten only when the message is too old to take another draft.
 pub(crate) async fn expire(
     db: &Database,
     a: i32,
     now: Time,
     retention: TimeDelta,
 ) -> Result<Vec<i64>> {
+    let forgotten = now - retention - REMEMBERED;
     // Mostly there is nothing to delete, and then no lock is needed.
     let expired: Vec<(i32,)> = read!(
         *db,
         fetch_all,
         "SELECT 1 WHERE EXISTS(SELECT 1 FROM draft_versions WHERE account_id=$1 AND expires_at<=$2)
             OR EXISTS(SELECT 1 FROM drafts WHERE account_id=$1 AND status='cleared' AND expires_at<=$2)
-            OR EXISTS(SELECT 1 FROM draft_consumptions WHERE account_id=$1 AND consumed_at<=$3)",
+            OR EXISTS(SELECT 1 FROM draft_consumptions WHERE account_id=$1 AND consumed_at<$3)",
         a,
         Stamp(now),
-        Stamp(now - retention)
+        Stamp(forgotten)
     );
     if expired.is_empty() {
         return Ok(vec![]);
@@ -449,9 +474,9 @@ pub(crate) async fn expire(
     );
     write!(
         &mut tx,
-        "DELETE FROM draft_consumptions WHERE account_id=$1 AND consumed_at<=$2",
+        "DELETE FROM draft_consumptions WHERE account_id=$1 AND consumed_at<$2",
         a,
-        Stamp(now - retention)
+        Stamp(forgotten)
     );
     let chats: Vec<(i64,)> = rows!(
         &mut tx,
