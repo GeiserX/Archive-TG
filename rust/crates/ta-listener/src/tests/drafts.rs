@@ -51,6 +51,8 @@ scenarios! {
     a_message_takes_no_draft_that_was_just_discarded
     a_sent_message_is_forgotten_after_the_retention
     a_forgotten_message_takes_no_other_draft
+    a_longer_retention_brings_no_forgotten_message_back
+    a_damaged_date_lets_no_message_take_a_draft
     a_message_is_too_old_before_it_is_forgotten
     a_message_older_than_the_draft_is_another_one
     a_draft_emptied_a_second_after_its_message_leaves_nothing
@@ -229,7 +231,14 @@ async fn consumed(db: &Database) -> String {
     list(db, sql).await
 }
 
-const NOTHING: &str = "DELETE FROM drafts; DELETE FROM messages; DELETE FROM draft_consumptions";
+/// The date before which no message takes a draft any more.
+async fn floor(db: &Database) -> String {
+    let sql = "SELECT value FROM metadata WHERE key='listener_drafts_forgotten_before'";
+    list(db, sql).await
+}
+
+const NOTHING: &str = "DELETE FROM drafts; DELETE FROM messages; DELETE FROM draft_consumptions;
+    DELETE FROM metadata WHERE key='listener_drafts_forgotten_before'";
 
 async fn off_by_default(db: Database) {
     let cfg = config(&[]);
@@ -794,6 +803,89 @@ async fn a_forgotten_message_takes_no_other_draft(db: Database) {
     assert_eq!(found, expected);
 }
 
+/// The sweep forgot the message with a retention of 7 days. Then the listener
+/// starts with a longer one, for which the message is not too old.
+async fn a_longer_retention_brings_no_forgotten_message_back(db: Database) {
+    let cfg = on();
+    let mut found = vec![];
+    let mut expected = vec![];
+    for days in ["14", "36500"] {
+        let longer = config(&[("LISTEN_DRAFTS", "true"), ("DRAFT_RETENTION_DAYS", days)]);
+        for (path, status) in [
+            ("live", "active"),
+            ("list", "cleared"),
+            ("empty", "cleared"),
+        ] {
+            let mut l = open(&db, &cfg, SAVED).await;
+            type_same(&mut l, &BOTH[1..]).await;
+            // As old as the other draft, but its version outlives the sweep.
+            let now = Utc::now();
+            let main = update(SAVED, text(DRAFT, now.timestamp() - 60));
+            let at = now.naive_utc() + TimeDelta::days(2);
+            l.draft(&main, &Peers::new(&[], &[]), at).await.unwrap();
+            let m = comment(10);
+            live(&mut l, vec![new(m.clone())]).await;
+            assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+            assert_eq!(consumed(&db).await, "100:10");
+            let later = now + TimeDelta::days(8);
+            let _clock = ta_clock::fix(later);
+            l.draft_sweeper().sweep(later.naive_utc()).await;
+            assert_eq!(consumed(&db).await, "");
+            let before = floor(&db).await;
+            drop(l);
+            let mut l = open(&db, &longer, SAVED).await;
+            // This sweep forgets less than the last one.
+            let took = "INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
+                VALUES(1,7,1,'1900-01-01 00:00:00.000000')";
+            run(&db, took).await;
+            l.draft_sweeper().sweep(later.naive_utc()).await;
+            assert_eq!(consumed(&db).await, "", "{days}");
+            assert_eq!(floor(&db).await, before, "{days}");
+            let at = later.naive_utc();
+            if path == "live" {
+                live(&mut l, vec![new(m)]).await;
+            } else if path == "list" {
+                l.apply_drafts(&all(vec![]), at).await.unwrap();
+            } else {
+                let gone = t::DraftMessageEmpty {
+                    date: Some(m.date + 1),
+                };
+                let gone = update(SAVED, gone.into());
+                l.draft(&gone, &Peers::new(&[], &[]), at).await.unwrap();
+            }
+            let (fields, kept) = (list(&db, FIELDS).await, versions(&db).await);
+            found.push(format!("{days} {path}: {fields} {kept}"));
+            expected.push(format!("{days} {path}: 100/0/0:{status} initial:{DRAFT}"));
+            if path == "live" {
+                // A message that the sweep cannot have forgotten still counts.
+                let mut m = sent(SAVED, 11, DRAFT);
+                m.date += 2 * 86_400;
+                live(&mut l, vec![new(m)]).await;
+                assert_eq!(list(&db, FIELDS).await, "", "{days}");
+            }
+            run(&db, NOTHING).await;
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+async fn a_damaged_date_lets_no_message_take_a_draft(db: Database) {
+    let cfg = on();
+    for value in ["'x'", "NULL"] {
+        let damaged = format!(
+            "INSERT INTO metadata(key,value) VALUES('listener_drafts_forgotten_before',{value})"
+        );
+        run(&db, &damaged).await;
+        let mut l = open(&db, &cfg, SAVED).await;
+        type_same(&mut l, &BOTH[..1]).await;
+        live(&mut l, vec![new(sent(SAVED, 10, DRAFT))]).await;
+        assert_eq!(list(&db, FIELDS).await, "100/0/0:active", "{value}");
+        empty_field(&mut l, None).await;
+        main_field_is_lost(&db).await;
+        run(&db, NOTHING).await;
+    }
+}
+
 /// Seconds from the moment at which the message is exactly as old as the
 /// retention. No sweep before that moment opens a gap.
 async fn a_message_is_too_old_before_it_is_forgotten(db: Database) {
@@ -1010,10 +1102,12 @@ async fn nothing_touches_drafts_while_they_are_off(db: Database) {
     let off = config(&[]);
     assert_eq!(work(&db, &off, "").await, (kept, 0));
     assert_eq!(consumed(&db).await, "7:1");
+    assert_eq!(floor(&db).await, "");
     // The same rows and the same work, with the setting on.
     let (left, calls) = work(&db, &cfg, "").await;
     assert_eq!((left.as_str(), calls), ("|", 1));
     assert_eq!(consumed(&db).await, "");
+    assert_ne!(floor(&db).await, "");
 }
 
 async fn a_version_never_outlives_its_draft(db: Database) {

@@ -174,6 +174,8 @@ const SUFFIXED: &[(&str, bool)] = &[
     // Followed by `:{chat}:{message}:{edit}`: a text that arrived cut. The next
     // listener fetches the rest.
     ("listener_rich", true),
+    // Without it, a message that already took a draft could take another one.
+    ("listener_drafts_forgotten_before", true),
     // The state of the source's own listener. A copy would show a listener as
     // running that never ran in the target.
     ("listener_active_since", false),

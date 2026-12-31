@@ -1015,6 +1015,7 @@ fn per_account_keys() -> Vec<(String, Option<String>)> {
         moved(|a| format!("{}-1009:7", ta_backup::listener_reaction_prefix(a))),
         moved(ta_backup::listener_away_key),
         moved(|a| format!("listener_rich_account_{a}:-1009:7:1700000000")),
+        moved(|a| format!("listener_drafts_forgotten_before_account_{a}")),
         moved(|a| format!("followed_migrations_account_{a}")),
         moved(|a| format!("whitelist_unresolved_ids_account_{a}")),
         moved(|a| format!("reaction_resweep_cycle_done_account_{a}")),

@@ -13,6 +13,15 @@ const SKEW: TimeDelta = TimeDelta::seconds(60);
 /// take a draft, so a clock that is set back a little opens no gap.
 const REMEMBERED: TimeDelta = TimeDelta::seconds(60);
 
+/// The metadata key of a date in UTC. The sweep forgot which messages before it
+/// took a draft, so none of them takes one, however long the retention is now.
+const FORGOTTEN: &str = "listener_drafts_forgotten_before";
+const FORGOTTEN_AS: &str = "%F %T%.f";
+/// Later than every message. SQLite compares dates as text, so four digits.
+const NEVER: Time = chrono::NaiveDate::from_ymd_opt(9999, 12, 31)
+    .unwrap()
+    .and_time(chrono::NaiveTime::MIN);
+
 /// The earliest date of a message that this draft can have become. Telegram
 /// dates both, so a message with an earlier date is another one. Two cases need
 /// a tolerance: a draft that Telegram emptied has the date of that, which can
@@ -82,6 +91,19 @@ impl Tx {
             draft_date: row.4,
             updated_at: row.5,
         }))
+    }
+
+    /// The date under `FORGOTTEN`. One that cannot be read lets no message take a
+    /// draft, because a lost draft is better than a deleted one.
+    async fn forgotten_before(&mut self, a: i32) -> Result<Option<Time>> {
+        let row: Option<(Option<String>,)> = rows!(
+            self,
+            fetch_optional,
+            "SELECT value FROM metadata WHERE key=$1",
+            key(FORGOTTEN, a)
+        );
+        let read = |at: String| Time::parse_from_str(&at, FORGOTTEN_AS).ok();
+        Ok(row.map(|(at,)| at.and_then(read).unwrap_or(NEVER)))
     }
 
     async fn newest_draft_version(&mut self, a: i32, s: Slot) -> Result<Option<Newest>> {
@@ -239,9 +261,12 @@ impl Listener<'_> {
 
     /// An older message takes no draft: the sweep can have forgotten that it
     /// already took one. Read this under the lock. An update can wait long for
-    /// its turn, and `at` is then older than the last sweep.
-    fn sent_cutoff(&self, at: Time) -> Time {
-        at.max(ta_clock::now().naive_utc()) - self.draft_retention()
+    /// its turn, and `at` is then older than the last sweep. That sweep can also
+    /// have had a shorter retention than this listener.
+    async fn sent_cutoff(&self, tx: &mut Tx, at: Time) -> Result<Time> {
+        let oldest = at.max(ta_clock::now().naive_utc()) - self.draft_retention();
+        let forgotten = tx.forgotten_before(self.account_id()).await?;
+        Ok(forgotten.map_or(oldest, |forgotten| forgotten.max(oldest)))
     }
 
     /// Store the state of a draft that Telegram holds. False if nothing changed.
@@ -332,7 +357,7 @@ impl Listener<'_> {
         let since = held
             .sent_from()
             .max(date.unwrap_or(at) - within)
-            .max(self.sent_cutoff(at));
+            .max(self.sent_cutoff(&mut tx, at).await?);
         let place = (a, self.owner);
         if let Some(message) = tx.sent_draft(place, s, text, since).await? {
             let deleted = tx.consume_draft(a, s, message, at).await?;
@@ -380,7 +405,8 @@ impl Listener<'_> {
     /// Delete the draft of a chat that became the message `id` with the text
     /// `sent`: the one in the first of these fields that has this text. Returns
     /// that field. A message that already took a draft deletes nothing, and
-    /// neither does one that is older than the retention.
+    /// neither does one that is older than the retention or than what the sweep
+    /// forgot.
     pub(crate) async fn drop_sent_draft(
         &self,
         chat: i64,
@@ -394,7 +420,7 @@ impl Listener<'_> {
         // The lock comes first: the owner can discard this draft in the viewer
         // at the same moment.
         let mut tx = self.writer().await?;
-        if date < self.sent_cutoff(at) {
+        if date < self.sent_cutoff(&mut tx, at).await? {
             return Ok(None);
         }
         let held: Vec<Row> = rows!(
@@ -443,7 +469,8 @@ impl Listener<'_> {
 
 /// Delete the expired versions, and the expired drafts that Telegram no
 /// longer holds. Returns the chats of these drafts. What a message took is
-/// forgotten only when the message is too old to take another draft.
+/// forgotten only when the message is too old to take another draft, and the
+/// date before which it was forgotten is kept for a later, longer retention.
 pub(crate) async fn expire(
     db: &Database,
     a: i32,
@@ -472,12 +499,27 @@ pub(crate) async fn expire(
         a,
         Stamp(now)
     );
-    write!(
+    let pruned = changed!(
         &mut tx,
         "DELETE FROM draft_consumptions WHERE account_id=$1 AND consumed_at<$2",
         a,
         Stamp(forgotten)
     );
+    // No message is dated after the row that remembers it, so this date is later
+    // than every message forgotten here. It never goes back.
+    if pruned > 0
+        && tx
+            .forgotten_before(a)
+            .await?
+            .is_none_or(|at| at < forgotten)
+    {
+        write!(
+            &mut tx,
+            "INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            key(FORGOTTEN, a),
+            forgotten.format(FORGOTTEN_AS).to_string()
+        );
+    }
     let chats: Vec<(i64,)> = rows!(
         &mut tx,
         fetch_all,
