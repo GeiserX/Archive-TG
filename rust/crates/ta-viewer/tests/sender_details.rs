@@ -731,6 +731,72 @@ async fn check(root: &Path, url: &str) {
     assert_eq!(answers["/media/avatar/group-2/2"].0, 404);
 }
 
+/// An unsent text is the owner's alone: the real viewer refuses it to
+/// everybody else, before it says whether the draft exists.
+#[tokio::test]
+async fn unsent_drafts_answer_the_owner_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let url = ta_db::sqlite_url(&root.path().join("archive.db")).unwrap();
+    let db = Database::connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    run(&db, FIRST).await;
+    run(
+        &db,
+        "INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at)
+         VALUES(1,-11,'active','private words','2026-01-01 00:00:00','2026-01-01 00:00:00')",
+    )
+    .await;
+    let viewer = Viewer::start(root.path(), &url).await;
+    let login = async |name: &str, password: &str| {
+        let body = json!({"username":name,"password":password});
+        viewer.sign_in("/api/login", body).await
+    };
+    let master = login("operator", "synthetic").await;
+    let post = async |path: &str, body: Value| {
+        let headers = [("Cookie", master.as_str())];
+        let reply = viewer.send("POST", path, &headers, &body.to_string()).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+        reply.json()
+    };
+    let body = json!({"username":"reader","password":"synthetic-pass"});
+    post("/api/admin/viewers", body).await;
+    let reader = login("reader", "synthetic-pass").await;
+    let body = json!({"label":"test link","allowed_chat_refs":["group-1"]});
+    let token = post("/api/admin/tokens", body).await["token"].clone();
+    let link = viewer.sign_in("/auth/token", json!({"token":token})).await;
+
+    let slot = "account_id=1&chat_id=-11";
+    let requests = [
+        ("GET", "/api/drafts".to_owned()),
+        ("GET", format!("/api/drafts/versions?{slot}")),
+        ("DELETE", format!("/api/drafts?{slot}")),
+        ("DELETE", "/api/drafts?account_id=1&chat_id=1".to_owned()),
+    ];
+    for (method, path) in &requests {
+        for (cookie, status) in [("", 401), (&reader, 403), (&link, 403)] {
+            let reply = viewer.send(method, path, &[("Cookie", cookie)], "").await;
+            assert_eq!(reply.status, status, "{method} {path}");
+            assert!(!reply.text().contains("private words"));
+        }
+        // The owner's own cookie does not serve a page of another site.
+        let headers = [
+            ("Cookie", master.as_str()),
+            ("Sec-Fetch-Site", "cross-site"),
+        ];
+        if *method == "DELETE" {
+            assert_eq!(viewer.send(method, path, &headers, "").await.status, 403);
+        }
+    }
+    for (method, path) in &requests[..3] {
+        let headers = [("Cookie", master.as_str())];
+        let reply = viewer.send(method, path, &headers, "").await;
+        assert_eq!(reply.status, 200, "{method} {path}: {}", reply.text());
+        assert_eq!(reply.text().contains("private words"), *method == "GET");
+    }
+    let left = viewer.get(&master, "/api/drafts").await;
+    assert_eq!(left.json(), json!({"drafts":[]}));
+}
+
 #[tokio::test]
 async fn sqlite_logins_get_the_sender_details_their_accounts_stored() {
     let root = tempfile::tempdir().unwrap();

@@ -242,6 +242,16 @@ The fourth column is the field's kind in v10. The last column is what 9.14.2 sen
 | `DELETE` | `/api/admin/tokens/{token_id}` | `success` | boolean | boolean |
 | `POST` | `/api/admin/sessions/end-all` | `success` | boolean | boolean |
 | `POST` | `/api/admin/sessions/end-all` | `current_session_ended` | boolean | boolean |
+| `GET` | `/api/drafts` | `drafts[].updated_at` | utc-time | not sent |
+| `GET` | `/api/drafts` | `drafts[].cleared_at` | utc-time | not sent |
+| `GET` | `/api/drafts` | `drafts[].expires_at` | utc-time | not sent |
+| `GET` | `/api/drafts/versions` | `draft.updated_at` | utc-time | not sent |
+| `GET` | `/api/drafts/versions` | `draft.cleared_at` | utc-time | not sent |
+| `GET` | `/api/drafts/versions` | `draft.expires_at` | utc-time | not sent |
+| `GET` | `/api/drafts/versions` | `versions[].captured_at` | utc-time | not sent |
+| `GET` | `/api/drafts/versions` | `versions[].expires_at` | utc-time | not sent |
+| `GET` | `/api/drafts/versions` | `versions[].is_peak` | boolean | not sent |
+| `DELETE` | `/api/drafts` | `success` | boolean | not sent |
 | `WS` | `/ws/updates new_message` | `message.date` | utc-time | `+00:00` |
 | `WS` | `/ws/updates new_message` | `message.edit_date` | utc-time | `+00:00` |
 | `WS` | `/ws/updates new_message` | `message.created_at` | utc-time | not sent |
@@ -275,7 +285,7 @@ The fourth column is the field's kind in v10. The last column is what 9.14.2 sen
 | `WS` | `/ws/updates delete` | `deleted_at` | utc-time | no offset, or null after a hard delete |
 | `WS` | `/ws/updates pin` | `pinned` | boolean | boolean |
 
-The `new_message` frame's `message` has the fields of a message from the messages route, so its rows repeat them. In 9.14.2 the frame's `date` and `edit_date` carried `+00:00`, unlike the route. The `reaction` and `transcript` frames and the control frames (`pong`, `subscribed`, `subscribe_denied`, `unsubscribed`) have no timestamp or boolean.
+The `new_message` frame's `message` has the fields of a message from the messages route, so its rows repeat them. In 9.14.2 the frame's `date` and `edit_date` carried `+00:00`, unlike the route. The `reaction`, `transcript` and `draft_update` frames and the control frames (`pong`, `subscribed`, `subscribe_denied`, `unsubscribed`) have no timestamp or boolean.
 
 The v10 viewer writes these forms itself. It does not pass through what the backup put in a notification, so a frame has the v10 form whichever way the event reached the viewer.
 

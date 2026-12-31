@@ -70,6 +70,8 @@ The `LISTEN_*` switches and `REACTION_DEBOUNCE_SECONDS` take effect only when `E
 | `LISTEN_EDITS` | `true` | Apply text edits and keep the previous text as a version. |
 | `LISTEN_DELETIONS` | `false` | Process deletions. When off, deletions are only counted. |
 | `DELETION_MODE` | `soft` | `soft` marks a message deleted and keeps it. `hard` removes it. Also governs the `SYNC_DELETIONS_EDITS` pass of the scheduled backup. |
+| `LISTEN_DRAFTS` | `false` | Keep unsent drafts and their earlier versions. See [Unsent drafts](#drafts). |
+| `DRAFT_RETENTION_DAYS` | `7` | How many days a lost draft and the earlier versions of a draft stay. Then they are deleted. |
 | `LISTEN_CHAT_ACTIONS` | `true` | Save service messages such as joins, leaves, title and photo changes. |
 | `LISTEN_REACTIONS` | `true` | Capture per-emoji reaction counts live. |
 | `REACTION_DEBOUNCE_SECONDS` | `1.5` | How often buffered reaction updates are written. Values below `0.1` are raised to `0.1`. |
@@ -154,6 +156,53 @@ For private chats and basic groups, Telegram reports a deletion without a chat i
 
 !!! warning "Only soft or hard"
     `DELETION_MODE` accepts only `soft` or `hard`. Any other value stops both the backup and the viewer at startup.
+
+## Unsent drafts { #drafts }
+
+Telegram syncs the text you type in a chat to all your devices, before you send it. If one app clears that text, it is gone everywhere. With `LISTEN_DRAFTS=true` the listener keeps these drafts, so you can recover a long message you lost. The setting is off by default:
+
+```ini
+LISTEN_DRAFTS=true
+DRAFT_RETENTION_DAYS=7
+```
+
+`DRAFT_RETENTION_DAYS` is a whole number of days, at least 1. Drafts follow the same [chat rules](#which-chats-it-follows) as messages: a draft in a chat you exclude is never stored.
+
+Only the owner sees drafts in the viewer, that is, the master login or a proxy admin. Viewer accounts, share links and anonymous visitors get nothing. Drafts are not messages: they are in no search result, statistic, export, webhook or notification. See [Unsent drafts in the viewer](../viewer/using-the-viewer.md#drafts).
+
+### Which versions are kept { #draft-versions }
+
+The archive always holds the current text of a draft. It also keeps an earlier version in these cases:
+
+| Version | Kept when |
+|---------|-----------|
+| First | The draft appears in the archive. |
+| Before shrink | A text of 20 characters or more loses at least 25% of its length, or at least 80 characters. The version is the longer text, before the cut. |
+| Growth | The text has at least 250 characters more than the newest version. |
+| Checkpoint | The text changed, and the newest version is at least 60 seconds old. |
+| Cleared | The draft disappeared and was not sent. |
+
+A text equal to the newest version adds nothing. A draft keeps at most 20 versions. The longest one and the newest ones stay, and the oldest of the others go first.
+
+### When drafts are deleted { #draft-retention }
+
+| Case | What happens |
+|------|--------------|
+| You send the draft | The listener deletes the draft and all its versions, because the message is now in the chat. A small change right before you send still counts as the same text. So does the first part of a long text that Telegram splits. Another message, such as a short "ok" from a second device, does not delete the draft. |
+| The draft disappears and was not sent | It becomes a lost draft. The text and its versions stay for `DRAFT_RETENTION_DAYS` days, and are then deleted. |
+| The draft stays in Telegram | The current text stays too, for any length of time. Each earlier version is deleted `DRAFT_RETENTION_DAYS` days after it was kept. |
+| The owner discards it in the viewer | The archive deletes the draft and all its versions. Telegram keeps its own copy, so a draft that is still in the message field comes back after the next change or within an hour. |
+| You exclude the chat with [`EXCLUDE_DELETE_EXISTING=true`](choosing-chats.md#changing-filters-later) | The drafts of that chat are deleted with the rest of the chat. |
+
+The listener deletes expired drafts when it starts and then once an hour. It does so also after you turn `LISTEN_DRAFTS` off.
+
+When the listener starts, and then once an hour, it asks Telegram for the list of all current drafts. Drafts written while it was off are added, and a draft that disappeared in that time becomes a lost draft, unless the archive holds the message you sent. If Telegram refuses the request, the log has one warning and the listener goes on.
+
+### What Telegram does not share { #draft-limits }
+
+- Telegram syncs only the draft of a **new message**, with the message it replies to. When you edit a message you already sent, the text you type stays on that device until you save it. Every edit you save is archived with `LISTEN_EDITS=true`. See [Edits](#edits).
+- An app sends a draft after a short pause or when you leave the chat, not after each key. The archive holds what Telegram received.
+- Drafts in secret chats never leave the device.
 
 ## Chat actions and pins
 

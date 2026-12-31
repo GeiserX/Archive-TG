@@ -599,7 +599,7 @@ fn document_lists_exactly_the_manifest() {
     documented.sort();
     listed.sort();
     assert_eq!(documented, listed);
-    assert_eq!(listed.len(), 228);
+    assert_eq!(listed.len(), 238);
 }
 
 // The HTTP boundary, driven through a real axum router.

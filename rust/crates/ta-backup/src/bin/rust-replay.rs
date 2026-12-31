@@ -461,6 +461,7 @@ async fn provision(db: &Database) -> Result<()> {
         for sql in [
             include_str!("../../../ta-db/sql/sqlite_core.sql"),
             include_str!("../../../ta-db/sql/sqlite_history.sql"),
+            include_str!("../../../ta-db/sql/sqlite_drafts.sql"),
             include_str!("../../../ta-db/sql/indexes.sql"),
             include_str!("../../../ta-db/sql/sqlite_messages_fts.sql"),
             include_str!("../../../ta-db/sql/sqlite_transcripts_fts.sql"),

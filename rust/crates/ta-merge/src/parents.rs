@@ -1,4 +1,4 @@
-//! The foreign keys at revision 044. A message sender is a lookup, not
+//! The foreign keys at revision 045. A message sender is a lookup, not
 //! a foreign key. Only a reaction can require a placeholder user.
 use std::collections::BTreeSet;
 

@@ -350,6 +350,7 @@ fn strict_bool_vocabulary_and_bounded_numeric_parsing() {
         "ENABLE_LISTENER",
         "LISTEN_EDITS",
         "LISTEN_DELETIONS",
+        "LISTEN_DRAFTS",
         "LISTEN_NEW_MESSAGES",
         "LISTEN_NEW_MESSAGES_MEDIA",
         "LISTEN_CHAT_ACTIONS",
@@ -379,6 +380,10 @@ fn strict_bool_vocabulary_and_bounded_numeric_parsing() {
         ("MASS_OPERATION_THRESHOLD", "0"),
         ("MASS_OPERATION_WINDOW_SECONDS", "-1"),
         ("DELETION_MODE", ""),
+        ("DRAFT_RETENTION_DAYS", "0"),
+        ("DRAFT_RETENTION_DAYS", "-7"),
+        ("DRAFT_RETENTION_DAYS", "1.5"),
+        ("DRAFT_RETENTION_DAYS", "36501"),
     ] {
         assert!(
             Config::from_map([(key, value)])

@@ -986,6 +986,49 @@ fn service_edits_pins_reactions_and_polls_keep_raw_fields() {
 }
 
 #[tokio::test]
+async fn drafts_come_from_one_complete_list() {
+    let draft = t::UpdateDraftMessage {
+        peer: chat().id.into(),
+        top_msg_id: Some(5),
+        saved_peer_id: None,
+        draft: t::DraftMessageEmpty { date: None }.into(),
+    };
+    let update: enums::Update = draft.clone().into();
+    assert!(matches!(classify(&update), Event::Draft(d) if d.top_msg_id == Some(5)));
+    let short = enums::Updates::UpdateShort(t::UpdateShort {
+        update: update.clone(),
+        date: 1,
+    });
+    let combined = t::UpdatesCombined {
+        updates: vec![update.clone()],
+        users: vec![],
+        chats: vec![],
+        date: 1,
+        seq_start: 0,
+        seq: 0,
+    };
+    let list = t::Updates {
+        updates: vec![update],
+        users: vec![],
+        chats: vec![],
+        date: 1,
+        seq: 0,
+    };
+    let mock = Mock::new([
+        Ok(enums::Updates::from(list).to_bytes()),
+        Ok(enums::Updates::from(combined).to_bytes()),
+        Ok(short.to_bytes()),
+    ]);
+    for _ in 0..2 {
+        let list = mock.backup().get_all_drafts().await.unwrap();
+        assert_eq!(list.drafts, std::slice::from_ref(&draft));
+    }
+    // A reply of another kind is no list. Every draft would look removed.
+    let other = mock.backup().get_all_drafts().await;
+    assert!(matches!(other, Err(Error::Reply(_))));
+}
+
+#[tokio::test]
 async fn progressive_photo_uses_last_size_and_webfile_checks_length() {
     let photo = t::Photo {
         has_stickers: false,

@@ -1,0 +1,530 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Unsent texts that Telegram keeps in its cloud. This module decides which
+//! states of a draft become versions and which message a draft turned into.
+use crate::{
+    Listener, NotificationType, Result, delivery::Outlet, driver, store::expire_drafts, wire,
+};
+use chrono::{NaiveDateTime, TimeDelta};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+use ta_config::CaptureDecision;
+use ta_db::{Database, clean};
+use ta_telegram::{Backup, Drafts, tl::enums as e, tl::types as t};
+use tokio::{
+    sync::mpsc,
+    time::{Duration, sleep},
+};
+use wire::{Message, Peers, marked};
+
+/// A shorter text is quickly typed again.
+const WORTH_KEEPING: usize = 20;
+/// This many removed characters are a loss, whatever the length of the text.
+const LARGE_CUT: usize = 80;
+const LARGE_GROWTH: usize = 250;
+const CHECKPOINT: TimeDelta = TimeDelta::seconds(60);
+/// The versions that one draft keeps.
+const VERSIONS: usize = 20;
+/// Telegram splits a long text into several messages. The first one has at
+/// least this many characters.
+const SPLIT: usize = 500;
+/// How often expired drafts are deleted and Telegram is asked for its drafts.
+/// It sends no update for a change that it made while the connection was lost.
+pub(crate) const REFRESH: Duration = Duration::from_secs(3600);
+
+/// The input field a draft belongs to. 0 stands for no thread and no peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Slot {
+    pub chat: i64,
+    pub top: i64,
+    pub peer: i64,
+}
+
+impl Slot {
+    fn of(draft: &t::UpdateDraftMessage) -> Self {
+        Self {
+            chat: marked(&draft.peer),
+            top: draft.top_msg_id.map_or(0, i64::from),
+            peer: draft.saved_peer_id.as_ref().map_or(0, marked),
+        }
+    }
+
+    /// The main input field of a chat. The general topic of a forum has the
+    /// number 1 or none.
+    pub fn is_main(self) -> bool {
+        self.top <= 1
+    }
+
+    /// Could this message have been written in this field?
+    fn wrote(self, m: &t::Message) -> bool {
+        let peer = m.saved_peer_id.as_ref().map(marked);
+        if self.peer != 0 && peer != Some(self.peer) {
+            return false;
+        }
+        if self.is_main() {
+            return Message::Regular(m).topic().is_none_or(|topic| topic <= 1);
+        }
+        let Some(e::MessageReplyHeader::Header(h)) = &m.reply_to else {
+            return false;
+        };
+        let top = Some(self.top);
+        h.reply_to_top_id.map(i64::from) == top || h.reply_to_msg_id.map(i64::from) == top
+    }
+}
+
+/// A draft as it is stored.
+pub(crate) struct Text {
+    pub text: String,
+    pub entities: Option<String>,
+    pub reply_to: Option<String>,
+    pub no_webpage: bool,
+    pub invert_media: bool,
+    /// When Telegram saved it.
+    pub date: NaiveDateTime,
+}
+
+impl Text {
+    fn new(pg: bool, draft: &t::DraftMessage) -> Self {
+        let mut text = driver::text_or_tree(&draft.message, draft.rich_message.as_ref());
+        clean::fix(pg, &mut text, usize::MAX);
+        let stored = |mut value: Value| {
+            clean::json(pg, &mut value);
+            value.to_string()
+        };
+        let entities = draft.entities.as_deref().filter(|list| !list.is_empty());
+        Self {
+            text,
+            entities: entities.map(|list| stored(list.iter().map(wire::entity).collect())),
+            reply_to: draft.reply_to.as_ref().and_then(reply).map(stored),
+            no_webpage: draft.no_webpage,
+            invert_media: draft.invert_media,
+            date: wire::date(draft.date),
+        }
+    }
+}
+
+/// The message a draft answers. Its peer has an access hash, so it stays out.
+fn reply(to: &e::InputReplyTo) -> Option<Value> {
+    let e::InputReplyTo::Message(to) = to else {
+        return None;
+    };
+    Some(
+        json!({"reply_to_msg_id":to.reply_to_msg_id,"top_msg_id":to.top_msg_id,"quote_text":to.quote_text}),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reason {
+    Initial,
+    Checkpoint,
+    Growth,
+    BeforeShrink,
+    Cleared,
+}
+
+impl Reason {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Checkpoint => "checkpoint",
+            Self::Growth => "growth",
+            Self::BeforeShrink => "before_shrink",
+            Self::Cleared => "cleared",
+        }
+    }
+}
+
+/// The newest version of a draft.
+pub(crate) struct Newest {
+    pub text: String,
+    pub at: NaiveDateTime,
+}
+
+fn length(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// Why the incoming state of a draft needs a version. `BeforeShrink` keeps the
+/// previous text, any other reason the incoming one.
+pub(crate) fn freeze(
+    previous: Option<&str>,
+    newest: Option<&Newest>,
+    incoming: &str,
+    now: NaiveDateTime,
+) -> Option<Reason> {
+    let Some(previous) = previous else {
+        return Some(Reason::Initial);
+    };
+    let (before, after) = (length(previous), length(incoming));
+    let lost = before.saturating_sub(after);
+    if before >= WORTH_KEEPING
+        && (lost * 4 >= before || lost >= LARGE_CUT)
+        && newest.is_none_or(|v| v.text != previous)
+    {
+        return Some(Reason::BeforeShrink);
+    }
+    if incoming.trim().is_empty() {
+        return None;
+    }
+    let Some(newest) = newest else {
+        return Some(Reason::Checkpoint);
+    };
+    if after >= length(&newest.text) + LARGE_GROWTH {
+        return Some(Reason::Growth);
+    }
+    (now - newest.at >= CHECKPOINT && newest.text.trim() != incoming.trim())
+        .then_some(Reason::Checkpoint)
+}
+
+/// The versions over the limit, from `(id, length)` pairs with the oldest
+/// first. The longest one always stays, and so do the newest.
+pub(crate) fn surplus(versions: &[(i64, i64)]) -> Vec<i64> {
+    let over = versions.len().saturating_sub(VERSIONS);
+    let peak = versions.iter().max_by_key(|(_, length)| *length);
+    let others = versions.iter().filter(|v| Some(*v) != peak);
+    others.take(over).map(|(id, _)| *id).collect()
+}
+
+/// Is this message the draft that was sent? A person can still correct a word
+/// before the text goes out, and Telegram splits a text that is too long.
+pub(crate) fn was_sent(draft: &str, sent: &str) -> bool {
+    let (draft, sent) = (draft.trim(), sent.trim());
+    if draft.is_empty() || sent.is_empty() {
+        return false;
+    }
+    draft == sent || (length(sent) >= SPLIT && draft.starts_with(sent)) || similar(draft, sent)
+}
+
+/// At least three quarters of the longer text are in the other one too.
+fn similar(a: &str, b: &str) -> bool {
+    let plain = |text: &str| -> Vec<char> {
+        let words: Vec<_> = text.split_whitespace().collect();
+        words.join(" ").to_lowercase().chars().collect()
+    };
+    let (a, b) = (plain(a), plain(b));
+    let (short, long) = (a.len().min(b.len()), a.len().max(b.len()));
+    let enough = |common: usize, all: usize| common * 4 >= all * 3;
+    if a.len() < 10 || !enough(short, long) {
+        return false;
+    }
+    let prefix = common(a.iter(), b.iter());
+    let suffix = common(a.iter().rev(), b.iter().rev()).min(short - prefix);
+    if enough(prefix + suffix, long) {
+        return true;
+    }
+    let mut parts = HashMap::<_, usize>::new();
+    for part in a.windows(3) {
+        *parts.entry(part).or_default() += 1;
+    }
+    let mut shared = 0;
+    for part in b.windows(3) {
+        if let Some(n) = parts.get_mut(part).filter(|n| **n > 0) {
+            *n -= 1;
+            shared += 1;
+        }
+    }
+    enough(shared, long - 2)
+}
+
+fn common<'a>(a: impl Iterator<Item = &'a char>, b: impl Iterator<Item = &'a char>) -> usize {
+    a.zip(b).take_while(|(a, b)| a == b).count()
+}
+
+type Changed = Arc<Mutex<HashSet<Slot>>>;
+
+fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The drafts that Telegram listed, on their way to the listener.
+pub(crate) struct Lists {
+    /// The drafts that changed since the last request. Its answer can be older
+    /// than these changes, so it does not touch them.
+    changed: Changed,
+    ask: mpsc::Sender<Drafts>,
+    pub answers: mpsc::Receiver<Drafts>,
+}
+
+impl Default for Lists {
+    fn default() -> Self {
+        let (ask, answers) = mpsc::channel(1);
+        Self {
+            changed: Arc::default(),
+            ask,
+            answers,
+        }
+    }
+}
+
+impl Lists {
+    /// Ask at the start and then every hour, beside the updates. An error costs
+    /// only this answer.
+    pub fn requests<'b>(&self, reader: Backup<'b>) -> impl Future<Output = ()> + use<'b> {
+        let (changed, ask) = (self.changed.clone(), self.ask.clone());
+        async move {
+            loop {
+                locked(&changed).clear();
+                match reader.get_all_drafts().await {
+                    Ok(drafts) => {
+                        let _ = ask.send(drafts).await;
+                    }
+                    Err(error) => ta_say::say!(
+                        Warn,
+                        "listener",
+                        "Could not read the drafts from Telegram: {error}"
+                    ),
+                }
+                sleep(REFRESH).await;
+            }
+        }
+    }
+}
+
+/// Deletes what the retention no longer keeps, beside the updates.
+pub(crate) struct Sweeper {
+    db: Database,
+    account: i32,
+    outlet: Arc<Mutex<Outlet>>,
+}
+
+impl Sweeper {
+    /// At the start and then every hour. A failure waits for the next one.
+    pub async fn run(&self) {
+        loop {
+            self.sweep(ta_clock::now().naive_utc()).await;
+            sleep(REFRESH).await;
+        }
+    }
+
+    pub async fn sweep(&self, now: NaiveDateTime) {
+        match expire_drafts(&self.db, self.account, now).await {
+            Ok(chats) => {
+                for chat in chats {
+                    let account = i64::from(self.account);
+                    locked(&self.outlet).send(
+                        account,
+                        NotificationType::DraftUpdate,
+                        chat,
+                        json!({}),
+                    );
+                }
+            }
+            Err(_) => ta_say::say!(
+                Warn,
+                "listener",
+                "Could not delete the expired drafts. The next try is in an hour."
+            ),
+        }
+    }
+}
+
+impl Listener<'_> {
+    /// One draft update.
+    pub(crate) async fn draft(
+        &mut self,
+        update: &t::UpdateDraftMessage,
+        peers: &Peers<'_>,
+        at: NaiveDateTime,
+    ) -> Result<()> {
+        let slot = Slot::of(update);
+        locked(&self.drafts.changed).insert(slot);
+        self.apply_draft(slot, &update.draft, peers, at).await
+    }
+
+    async fn apply_draft(
+        &mut self,
+        slot: Slot,
+        draft: &e::DraftMessage,
+        peers: &Peers<'_>,
+        at: NaiveDateTime,
+    ) -> Result<()> {
+        let chat = slot.chat;
+        let title = self.note_title(chat, None, peers).await?;
+        self.reconcile_pending(chat).await?;
+        let (title, kind) = (title.as_deref(), peers.kind(chat));
+        let filters = &self.config.filters;
+        if !self.admits(chat, kind, title)
+            || kind.is_some_and(|kind| {
+                filters.capture_decision(chat, kind, title) == CaptureDecision::Excluded
+            })
+            || self.skip(chat, Some(slot.top).filter(|top| *top != 0))
+        {
+            return Ok(());
+        }
+        let changed = match draft {
+            e::DraftMessage::Message(m) => {
+                let text = Text::new(self.db.is_postgres(), m);
+                self.keep_draft(slot, &text, at).await?
+            }
+            e::DraftMessage::Empty(m) => {
+                let sent_since = at - TimeDelta::seconds(15);
+                self.clear_draft(slot, m.date.map(wire::date), Some(sent_since), at)
+                    .await?
+            }
+        };
+        self.tell_draft(chat, changed);
+        Ok(())
+    }
+
+    /// The account sent a message. A draft with its text is no longer unsent.
+    pub(crate) async fn draft_sent(&mut self, m: &t::Message, at: NaiveDateTime) -> Result<()> {
+        let chat = marked(&m.peer_id);
+        let text = driver::plain(m);
+        let sent = |slot: Slot, draft: &str| slot.wrote(m) && was_sent(draft, &text);
+        let changed = self
+            .drop_sent_drafts(chat, wire::date(m.date), at, sent)
+            .await?;
+        self.tell_draft(chat, changed);
+        Ok(())
+    }
+
+    /// Compare the archive with all drafts that Telegram has now. A draft that
+    /// is gone was sent or removed while nobody listened.
+    pub(crate) async fn apply_drafts(&mut self, list: &Drafts, at: NaiveDateTime) -> Result<()> {
+        let peers = Peers::new(&list.users, &list.chats);
+        let mut listed = HashSet::new();
+        for update in &list.drafts {
+            let slot = Slot::of(update);
+            if matches!(update.draft, e::DraftMessage::Empty(_)) {
+                continue;
+            }
+            listed.insert(slot);
+            if locked(&self.drafts.changed).contains(&slot) {
+                continue;
+            }
+            let kept = self.apply_draft(slot, &update.draft, &peers, at).await;
+            self.draft_refused(kept)?;
+        }
+        // Telegram does not say that this list has the drafts of topics. Their
+        // absence means something only if it names one.
+        let threads = listed.iter().any(|slot| !slot.is_main() || slot.peer != 0);
+        for slot in self.active_drafts().await? {
+            let covered = threads || (slot.is_main() && slot.peer == 0);
+            if !covered || listed.contains(&slot) || locked(&self.drafts.changed).contains(&slot) {
+                continue;
+            }
+            let cleared = self.clear_draft(slot, None, None, at).await;
+            let changed = cleared.map(|changed| self.tell_draft(slot.chat, changed));
+            self.draft_refused(changed)?;
+        }
+        Ok(())
+    }
+
+    fn draft_refused(&mut self, result: Result<()>) -> Result<()> {
+        self.unless_refused(result, "draft", 0)
+    }
+
+    pub(crate) fn draft_sweeper(&self) -> Sweeper {
+        Sweeper {
+            db: self.db.clone(),
+            account: self.account_id(),
+            outlet: self.outlet.clone(),
+        }
+    }
+
+    fn tell_draft(&self, chat: i64, changed: bool) {
+        if changed {
+            self.emit(NotificationType::DraftUpdate, chat, json!({}));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(second: i64) -> NaiveDateTime {
+        wire::date(1_700_000_000) + TimeDelta::seconds(second)
+    }
+    fn newest(text: &str, second: i64) -> Newest {
+        Newest {
+            text: text.into(),
+            at: at(second),
+        }
+    }
+
+    #[test]
+    fn a_large_loss_keeps_the_previous_text() {
+        let long = "x".repeat(400);
+        let old = newest("old", 0);
+        for (previous, incoming, frozen) in [
+            // A quarter of 20 characters, and one character less.
+            (&long[..20], &long[..15], true),
+            (&long[..20], &long[..16], false),
+            // Short texts are not worth it.
+            (&long[..19], "", false),
+            // 80 of 400 characters are a fifth.
+            (&long[..], &long[..320], true),
+            (&long[..], &long[..321], false),
+            (&long[..], " ", true),
+        ] {
+            let reason = freeze(Some(previous), Some(&old), incoming, at(1));
+            assert_eq!(
+                reason == Some(Reason::BeforeShrink),
+                frozen,
+                "{} -> {}",
+                previous.len(),
+                incoming.len()
+            );
+        }
+        // The newest version has that text already.
+        let same = newest(&long, 0);
+        assert_eq!(freeze(Some(&long), Some(&same), "x", at(1)), None);
+    }
+
+    #[test]
+    fn growth_and_time_keep_the_incoming_text() {
+        let old = newest("short", 0);
+        let grown = |n: usize| "é".repeat(n);
+        let keep = |incoming: &str, second| freeze(Some("short"), Some(&old), incoming, at(second));
+        assert_eq!(keep(&grown(255), 1), Some(Reason::Growth));
+        assert_eq!(keep(&grown(254), 1), None);
+        assert_eq!(keep("short one", 59), None);
+        assert_eq!(keep("short one", 60), Some(Reason::Checkpoint));
+        assert_eq!(keep(" short ", 600), None);
+        assert_eq!(keep("  ", 600), None);
+        assert_eq!(freeze(None, None, "a", at(0)), Some(Reason::Initial));
+        // The versions have expired, the draft has not.
+        let none = freeze(Some("short"), None, "short", at(0));
+        assert_eq!(none, Some(Reason::Checkpoint));
+    }
+
+    #[test]
+    fn the_longest_and_the_newest_versions_stay() {
+        let versions: Vec<_> = (1..=23)
+            .map(|id| (id, if id == 2 { 900 } else { id }))
+            .collect();
+        assert_eq!(surplus(&versions), [1, 3, 4]);
+        assert!(surplus(&versions[..20]).is_empty());
+        // The newest one of two equal peaks.
+        let mut twice = versions[..21].to_vec();
+        twice[0].1 = 900;
+        assert_eq!(surplus(&twice), [1]);
+    }
+
+    #[test]
+    fn a_sent_text_is_recognized() {
+        let long = "One sentence that is part of a very long text. ".repeat(110);
+        let draft = "See you at the station tomorow at nine";
+        for (draft, sent, found) in [
+            (" hello ", "hello", true),
+            ("hello", "hallo", false),
+            (draft, "See you at the station tomorrow at nine", true),
+            (draft, "see you at  the station tomorow at nine!", true),
+            // Two corrections far from each other.
+            (draft, "Sea you at the station tomorow at ten", true),
+            (&long, &long[..4096], true),
+            (&long, &long[..300], false),
+            (&long, "ok", false),
+            (draft, "See you at the", false),
+            (draft, "The parcel has arrived, thank you so much", false),
+            ("", "", false),
+            ("text", "", false),
+        ] {
+            assert_eq!(was_sent(draft, sent), found, "{} {sent}", draft.len());
+        }
+    }
+}

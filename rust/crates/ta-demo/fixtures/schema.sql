@@ -1,4 +1,4 @@
--- Empty SQLite archive at Alembic revision 044, including external-content FTS5.
+-- Empty SQLite archive at Alembic revision 045, including external-content FTS5.
 CREATE TABLE alembic_version (
 	version_num VARCHAR(32) NOT NULL,
 	CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
@@ -506,4 +506,47 @@ CREATE INDEX ix_media_transcripts_event_at ON media_transcripts (
     status, substr(replace(completed_at,'T',' '),1,19) || '.' || substr(substr(completed_at,21) || '000000',1,6),
     id) WHERE completed_at IS NOT NULL;
 
-INSERT INTO alembic_version VALUES ('044');
+CREATE TABLE drafts (
+    account_id INTEGER NOT NULL,
+    chat_id BIGINT NOT NULL,
+    top_msg_id BIGINT DEFAULT '0' NOT NULL,
+    saved_peer_id BIGINT DEFAULT '0' NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    latest_text TEXT NOT NULL,
+    entities_json TEXT,
+    reply_to_json TEXT,
+    no_webpage INTEGER DEFAULT '0' NOT NULL,
+    invert_media INTEGER DEFAULT '0' NOT NULL,
+    draft_date DATETIME,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    cleared_at DATETIME,
+    expires_at DATETIME,
+    PRIMARY KEY (account_id, chat_id, top_msg_id, saved_peer_id)
+);
+
+CREATE TABLE draft_versions (
+    id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    chat_id BIGINT NOT NULL,
+    top_msg_id BIGINT DEFAULT '0' NOT NULL,
+    saved_peer_id BIGINT DEFAULT '0' NOT NULL,
+    text TEXT NOT NULL,
+    char_count INTEGER NOT NULL,
+    entities_json TEXT,
+    reply_to_json TEXT,
+    reason VARCHAR(16) NOT NULL,
+    captured_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    PRIMARY KEY (id)
+);
+
+CREATE INDEX ix_drafts_account_updated ON drafts (account_id, updated_at DESC);
+
+CREATE INDEX ix_drafts_expires_at ON drafts (expires_at);
+
+CREATE INDEX ix_draft_versions_slot_captured ON draft_versions (account_id, chat_id, top_msg_id, saved_peer_id, captured_at DESC);
+
+CREATE INDEX ix_draft_versions_expires_at ON draft_versions (expires_at);
+
+INSERT INTO alembic_version VALUES ('045');

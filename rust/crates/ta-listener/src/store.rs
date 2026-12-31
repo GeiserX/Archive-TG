@@ -86,6 +86,9 @@ macro_rules! changed {
     }
 }
 
+mod drafts;
+pub(super) use drafts::expire as expire_drafts;
+
 /// What the archive holds of a message that was just stored or repeated.
 pub(super) struct Stored {
     /// Tells this row from any other with the same ids.

@@ -1,6 +1,6 @@
--- Revision 044 columns used by the synthetic fixtures and merge logic.
+-- Revision 045 columns used by the synthetic fixtures and merge logic.
 CREATE TABLE alembic_version(version_num TEXT);
-INSERT INTO alembic_version VALUES ('044');
+INSERT INTO alembic_version VALUES ('045');
 CREATE TABLE accounts(id INTEGER PRIMARY KEY,label TEXT,telegram_user_id BIGINT);
 CREATE TABLE users(id BIGINT PRIMARY KEY,first_name TEXT,is_bot INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE chats(account_id INTEGER,id BIGINT,ref TEXT UNIQUE NOT NULL,type TEXT NOT NULL,title TEXT,last_synced_message_id BIGINT NOT NULL DEFAULT 0,PRIMARY KEY(account_id,id));
@@ -17,6 +17,8 @@ CREATE TABLE reactions(id INTEGER PRIMARY KEY,account_id INTEGER,message_id BIGI
 CREATE TABLE reaction_history(id INTEGER PRIMARY KEY,account_id INTEGER,message_id BIGINT,chat_id BIGINT,count INTEGER);
 CREATE TABLE avatar_history(id INTEGER PRIMARY KEY,account_id INTEGER,chat_id BIGINT,photo_id BIGINT);
 CREATE TABLE media_transcripts(id INTEGER PRIMARY KEY,account_id INTEGER,media_id TEXT,copied_from_id INTEGER,diarize BOOLEAN,confidence FLOAT);
+CREATE TABLE drafts(account_id INTEGER,chat_id BIGINT,top_msg_id BIGINT,saved_peer_id BIGINT,latest_text TEXT NOT NULL,PRIMARY KEY(account_id,chat_id,top_msg_id,saved_peer_id));
+CREATE TABLE draft_versions(id INTEGER PRIMARY KEY,account_id INTEGER,chat_id BIGINT,top_msg_id BIGINT,saved_peer_id BIGINT,text TEXT NOT NULL);
 CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE custom_emoji(document_id BIGINT PRIMARY KEY,file_name TEXT,alt TEXT,downloaded INTEGER,attempts INTEGER,download_date DATETIME);
 CREATE TABLE viewer_accounts(id INTEGER PRIMARY KEY,allowed_accounts TEXT);

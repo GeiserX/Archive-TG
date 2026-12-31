@@ -78,6 +78,8 @@ const closeMessageMenu = () => { messageMenu.value = null; };
 const showDatePickerModal = ref(false);
 const showExportModal = ref(false);
 const showAdminPanel = ref(false);
+const draftsOpen = ref(false);
+const backFromDrafts = () => { draftsOpen.value = false; };
 const versionsMessage = ref(null);
 const senderInfoMessage = ref(null);
 const showMediaGallery = ref(false);
@@ -350,6 +352,7 @@ const OPENERS = [
     ['what changed filter', () => { showChangesFeed.value = true; changesFilterOpen.value = true; }],
     ['date picker', () => { chat(); showDatePickerModal.value = true; }],
     ['export', () => { chat(); showExportModal.value = true; }],
+    ['drafts', () => { draftsOpen.value = true; }],
     ['admin panel', () => { showAdminPanel.value = true; }],
     ['edit history', () => { chat(); versionsMessage.value = { id: 1 }; }],
     ['sender info', () => { chat(); senderInfoMessage.value = { id: 1 }; }],
@@ -370,7 +373,7 @@ const reset = () => {
     chatMenuOpen.value = false; changesFilterOpen.value = false;
     deletedOnly.value = false; editedOnly.value = false;
     mainMenuPage.value = 'main'; showDatePickerModal.value = false; showExportModal.value = false;
-    showAdminPanel.value = false; versionsMessage.value = null;
+    showAdminPanel.value = false; draftsOpen.value = false; versionsMessage.value = null;
     senderInfoMessage.value = null; showMediaGallery.value = false; showInfoPanel.value = false;
     chatSearchOpen.value = false; messageSearchQuery.value = ''; searchQuery.value = '';
     showPinnedOnly.value = false; showChangesFeed.value = false; selectedChat.value = null;

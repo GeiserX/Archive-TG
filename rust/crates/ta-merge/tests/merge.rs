@@ -128,10 +128,10 @@ async fn all_tables_existing_rows_and_progress() {
     let mut f = Fixture::new().await;
     let report = f.dry_then_real().await;
     assert_eq!(report.account_ids, [(1, 2), (2, 3)].into());
-    assert_eq!(report.rows.len(), 18);
+    assert_eq!(report.rows.len(), 20);
     assert_eq!(
         report.rows.values().copied().collect::<Vec<_>>(),
-        [2, 4, 0, 2, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 4]
+        [2, 4, 0, 2, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 2, 2, 4]
     );
     assert!(report.media.is_none());
     assert_eq!(
@@ -145,6 +145,14 @@ async fn all_tables_existing_rows_and_progress() {
     assert_eq!(
         f.text("SELECT text FROM message_versions WHERE id=1").await,
         "original"
+    );
+    assert_eq!(
+        f.text(
+            "SELECT group_concat(account_id || ':' || d.latest_text || ':' || v.text) FROM drafts d
+             JOIN draft_versions v USING(account_id,chat_id,top_msg_id,saved_peer_id)"
+        )
+        .await,
+        "2:unsent:unsent,3:unsent, chat not archived:earlier"
     );
     assert_eq!(
         f.text("SELECT text FROM message_versions WHERE id=2 AND account_id=2")
@@ -368,7 +376,7 @@ async fn revision_backup_and_location_checks() {
     f.refused("a backup is running").await;
     exec(&f.src, "UPDATE alembic_version SET version_num='032'").await;
     f.refused("source is at 032").await;
-    exec(&f.src, "INSERT INTO alembic_version VALUES('044')").await;
+    exec(&f.src, "INSERT INTO alembic_version VALUES('045')").await;
     f.refused("source is at none").await;
     exec(&f.dst, "DROP TABLE alembic_version").await;
     f.refused("target at none").await;

@@ -456,6 +456,15 @@ To see what changed in one chat, open **More actions** in the chat header and ch
 
 Deletions appear here only when the archive learns about them: the listener runs with `LISTEN_DELETIONS=true` or the backup runs with `SYNC_DELETIONS_EDITS=true`. Both are off by default. With `DELETION_MODE=hard` a deleted row is removed instead of kept.
 
+## Unsent drafts { #drafts }
+
+With [`LISTEN_DRAFTS=true`](../configuration/listener.md#drafts) the archive keeps text that was typed in Telegram and not sent. Only the owner sees it. The page shows nothing about drafts while there are none.
+
+- **In the chat.** A bar at the bottom says **Saved draft** while Telegram still holds the text, or **Lost draft** when it disappeared without being sent. It gives the length, the number of versions and the last change.
+- **In the main menu.** **Drafts** lists the drafts of all chats, with their number beside it. Each row has the text, its state and, for a lost draft, the date it is deleted.
+
+**Versions** opens the current text and the earlier ones, newest first. Labels mark the latest and the longest text, and why each version was kept. **Copy** copies the whole text, so you can paste it in Telegram. **Discard** deletes the draft and all its versions from the archive, after a question. It changes nothing in Telegram: a draft that is still in the message field comes back after its next change or within an hour.
+
 ## Export a chat
 
 **Export chat**, in the chat header's **More actions** menu, downloads the open chat. On a phone it is in the info panel. Pick the format first: **JSON (data)** for scripts and other tools, or **HTML page (opens offline)** for reading in a browser. **From** reads "First message" and **To** reads "Today" until you click one and pick a day in the calendar; the cross beside a day clears it. Both days are included. Days run in the viewer's time zone. The file downloads in place.
@@ -486,7 +495,7 @@ Without the viewer, [`telegram-archive export-chat`](../reference/cli.md#export-
 
 ## Main menu
 
-The three lines at the top of the sidebar open the main menu. It names the signed-in login and its role (Owner for the master login, Viewer, or Shared link), with "downloads off" for a [no-download login](access.md#no-download-logins). Then come **What changed**, **Statistics**, **Theme** (see [Themes and wallpaper](themes.md)), **Language**, **Notifications** (see [Live updates and notifications](live-updates.md)), and for the master login **Archive status** and **Admin settings**. **Log out** ends the menu. On a phone the menu is a bottom sheet. The arrow keys move between its rows and <kbd>Esc</kbd> closes it.
+The three lines at the top of the sidebar open the main menu. It names the signed-in login and its role (Owner for the master login, Viewer, or Shared link), with "downloads off" for a [no-download login](access.md#no-download-logins). Then come **What changed**, **Drafts** (for the master login, while the archive holds [unsent drafts](#drafts)), **Statistics**, **Theme** (see [Themes and wallpaper](themes.md)), **Language**, **Notifications** (see [Live updates and notifications](live-updates.md)), and for the master login **Archive status** and **Admin settings**. **Log out** ends the menu. On a phone the menu is a bottom sheet. The arrow keys move between its rows and <kbd>Esc</kbd> closes it.
 
 **Language** lists the reviewed interface languages: Arabic, Spanish, Simplified Chinese and Traditional Chinese. Arabic lays the interface out right to left, and the pane resize handles and arrow keys follow the mirrored sides. On the first visit the browser's preferred language is used when it is available, and English is the fallback. A chosen language is remembered in the browser, and **System language** returns to the browser default. Dates and numbers follow the selected language through `Intl`. The text of the archive itself, its messages, chat and folder titles, file names and search snippets, is never translated; only interface strings are.
 

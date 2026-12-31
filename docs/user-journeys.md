@@ -51,7 +51,7 @@ The run inventoried 28 surfaces on Archive-TG 10.1.0. Of those, 23 are user-visi
 | 11 | Demo generator (`generate-dummy-db`) | `--entrypoint generate-dummy-db` in the backup image | User-visible (README) | Walk `w08`, doc fix `V21` |
 | 12 | Internal helper binaries | `telegram-archive-viewer`, `ta-merge`, `rust-replay` | Source-only | Not used as walker entry points |
 | 13 | Legacy 9.x Docker command aliases | `python -m telegram_archive`, `uvicorn`, `alembic current` in images | User-visible | Walk `w09` |
-| 14 | HTTP API and OpenAPI browser | `/api/...` (63 operations), `/media/*`, `/openapi.json`, `/docs`, `/redoc` | User-visible | Walks `w06`, `w07`, sweeps |
+| 14 | HTTP API and OpenAPI browser | `/api/...` (66 operations), `/media/*`, `/openapi.json`, `/docs`, `/redoc` | User-visible | Walks `w06`, `w07`, sweeps |
 | 15 | WebSocket live updates | `GET /ws/updates` | User-visible | Not walked (live events need Telegram) |
 | 16 | Single sign-on (OIDC) | Login page button, `GET /api/oidc/login`, `GET /api/oidc/callback` | User-visible | Walk `w10` with local Keycloak |
 | 17 | Reverse-proxy identity | `AUTH_PROXY_HEADER`, `AUTH_PROXY_ADMIN_USERS`, `X-Viewer-Only: true` | User-visible | Walk `w10` with local reverse proxy |

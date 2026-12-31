@@ -126,6 +126,7 @@ VERSION = (
     + _fields(BOOLEAN, "media[].downloaded", "media[].no_download")
     + _fields(UTC_TIME, "media[].first_seen", "media[].date", "media[].captured_at")
 )
+DRAFT = _fields(UTC_TIME, "updated_at", "cleared_at", "expires_at")
 LISTENER = _fields(LOCAL_TIME, "active_since") + _fields(UTC_TIME, "last_update_at", "last_rate_limit_at")
 
 CHAT = "/api/chats/{chat_ref}"
@@ -210,6 +211,11 @@ ROUTES: dict[tuple[str, str], tuple[Field, ...]] = {
     + _fields(BOOLEAN, "is_revoked", "no_download"),
     ("DELETE", "/api/admin/tokens/{token_id}"): _fields(BOOLEAN, "success"),
     ("POST", "/api/admin/sessions/end-all"): _fields(BOOLEAN, "success", "current_session_ended"),
+    ("GET", "/api/drafts"): _under("drafts[]", DRAFT),
+    ("GET", "/api/drafts/versions"): _under("draft", DRAFT)
+    + _fields(UTC_TIME, "versions[].captured_at", "versions[].expires_at")
+    + _fields(BOOLEAN, "versions[].is_peak"),
+    ("DELETE", "/api/drafts"): _fields(BOOLEAN, "success"),
 }
 
 # WebSocket event frame type -> the fields that change. Control frames have none.

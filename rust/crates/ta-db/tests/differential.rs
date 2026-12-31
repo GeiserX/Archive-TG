@@ -106,7 +106,7 @@ async fn python_archives() {
             {
                 // Reject the very last write after the key rewrite, then
                 // verify the original schema and data before retrying.
-                sqlx::query("ALTER TABLE alembic_version ADD CONSTRAINT deny_head CHECK(version_num <> '044')")
+                sqlx::query("ALTER TABLE alembic_version ADD CONSTRAINT deny_head CHECK(version_num <> '045')")
                     .execute(pool).await.unwrap();
                 assert!(db.migrate().await.is_err());
                 let failed = db.capabilities().await.unwrap();

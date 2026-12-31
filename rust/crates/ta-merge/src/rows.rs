@@ -30,6 +30,8 @@ const SCOPED: &[(&str, &str)] = &[
     ("reaction_history", "id"),
     ("avatar_history", "id"),
     ("media_transcripts", "id"),
+    ("drafts", "account_id,chat_id,top_msg_id,saved_peer_id"),
+    ("draft_versions", "id"),
 ];
 
 pub(crate) async fn accounts(

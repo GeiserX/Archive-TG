@@ -2047,6 +2047,7 @@ async fn postgres_atomic_history() {
     for ddl in [
         include_str!("../../ta-db/sql/postgresql_core.sql"),
         include_str!("../../ta-db/sql/postgresql_history.sql"),
+        include_str!("../../ta-db/sql/postgresql_drafts.sql"),
         include_str!("../../ta-db/sql/indexes.sql"),
     ] {
         sqlx::raw_sql(ddl).execute(pool).await.unwrap();

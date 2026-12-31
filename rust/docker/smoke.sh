@@ -426,7 +426,7 @@ actual = set(root.rglob("*.db"))
 assert actual == expected, actual
 for path in expected:
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("044",)], path
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("045",)], path
 PY
 
 # A fresh volume has no session. Only the standalone listener reports this
@@ -477,7 +477,7 @@ if mode == "legacy":
 
 assert rows("PRAGMA quick_check") == [("ok",)]
 assert not rows("PRAGMA foreign_key_check")
-assert rows("SELECT version_num FROM alembic_version") == [("044",)]
+assert rows("SELECT version_num FROM alembic_version") == [("045",)]
 assert rows("""SELECT a.id, a.label,
     (SELECT count(*) FROM chats WHERE account_id=a.id),
     (SELECT count(*) FROM messages WHERE account_id=a.id),
@@ -613,8 +613,8 @@ migrate_twice() {
         run "$BACKUP" migrate
         compare_inventory "$1"
     done
-    [[ $(exec_alias "$BACKUP" alembic current) == '044 (head)' ]]
-    [[ $(run "$BACKUP" alembic current) == '044 (head)' ]]
+    [[ $(exec_alias "$BACKUP" alembic current) == '045 (head)' ]]
+    [[ $(run "$BACKUP" alembic current) == '045 (head)' ]]
     compare_inventory "$1"
     # alembic upgrade head is the 9.x spelling of migrate, through exec and Compose.
     [[ $(exec_alias "$BACKUP" alembic upgrade head) == 'Database schema is up to date.' ]]
@@ -795,7 +795,7 @@ if [[ ${1:-} == --rollback ]]; then
     check_viewer "$VIEWER" normal
     compare_inventory "$before"
 
-    echo "Read the native 043 to 044 upgrade on another Python copy"
+    echo "Read the native 043 to 045 upgrade on another Python copy"
     python_recovery "$data" "$before"
     echo "Restore the untouched Python recovery point"
     python_recovery "$source_volume" "$before"

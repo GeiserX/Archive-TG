@@ -29,7 +29,7 @@ pub use grammers_client::{
     tl,
 };
 pub use messages::{History, Lookup, Observation};
-pub use pages::{DialogCursor, Folder, Page, TopicCursor};
+pub use pages::{DialogCursor, Drafts, Folder, Page, TopicCursor};
 pub use updates::{Event, Listener, classify, envelope_id};
 
 use grammers_client::{

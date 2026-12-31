@@ -4,7 +4,10 @@ use chrono::NaiveDateTime;
 use sqlx::{Connection, PgConnection};
 use std::collections::{BTreeMap, HashSet};
 
-pub const HEAD: &str = "044";
+pub const HEAD: &str = "045";
+
+/// The last 9.x revision. 045 adds only the draft tables, which 9.x ignores.
+const LAST_9X: &str = "044";
 
 fn folder_ref_is_well_formed(value: &str) -> bool {
     value.len() == 22
@@ -557,7 +560,8 @@ pub(crate) async fn foreign(c: &mut PgConnection, names: Option<&[&str]>) -> Res
     }
 }
 
-// PostgreSQL insufficient_privilege: the role does not own the table.
+// PostgreSQL insufficient_privilege: the role does not own the table, or
+// cannot create in its schema.
 fn not_owner(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(e) if e.code().as_deref() == Some("42501"))
 }
@@ -568,10 +572,20 @@ fn not_owner(error: &sqlx::Error) -> bool {
 // v10 adds them.
 const V10_COLUMNS: &[(&str, &str)] = &[("chat_folders", "ref")];
 
+/// The tables of 045.
+const DRAFT_TABLES: [&str; 2] = ["drafts", "draft_versions"];
+
 fn validate(schema: &Capabilities) -> Result<()> {
     for row in include_str!("../sql/columns.txt").lines() {
         let mut fields = row.split_ascii_whitespace();
         let table = fields.next().unwrap();
+        // A 044 archive can already hold them after a rollback to 9.x.
+        if schema.revision.as_deref() == Some(LAST_9X)
+            && DRAFT_TABLES.contains(&table)
+            && !schema.has_table(table)
+        {
+            continue;
+        }
         let key = fields.next().unwrap().split(',');
         if !schema.primary_key(table).iter().map(String::as_str).eq(key)
             || !fields
@@ -600,7 +614,7 @@ impl Session<'_> {
         let mut before = self.inspect().await?;
         let sqlite = matches!(self, Self::Sqlite(_));
         let stamp = before.revision.clone();
-        if stamp.as_deref() == Some(HEAD) {
+        if matches!(stamp.as_deref(), Some(HEAD | LAST_9X)) {
             // Refuse a broken archive before any DDL or backfill touches it.
             validate(&before)?;
             // 9.x never writes a folder ref. Add the column and fill the refs
@@ -623,6 +637,11 @@ impl Session<'_> {
                 if has_ref {
                     self.fill_folder_refs(true).await?;
                 }
+            }
+            if stamp.as_deref() == Some(LAST_9X) {
+                self.add_drafts().await?;
+                self.stamp_head(LAST_9X).await?;
+                validate(&self.inspect().await?)?;
             }
             // At the head only the optional indexes can be missing, so a
             // read-only archive keeps working without them, as on 9.x.
@@ -780,6 +799,12 @@ impl Session<'_> {
             include_str!("../sql/postgresql_history.sql")
         })
         .await?;
+        self.run(if sqlite {
+            include_str!("../sql/sqlite_drafts.sql")
+        } else {
+            include_str!("../sql/postgresql_drafts.sql")
+        })
+        .await?;
         self.add_columns(&before).await?;
         if sqlite {
             self.extend(false, !before.empty(), None).await?;
@@ -792,28 +817,37 @@ impl Session<'_> {
         validate(&self.inspect().await?)?;
 
         // Stamp last. Never replace a missing/ambiguous existing stamp.
+        if let Some(old) = stamp.as_deref() {
+            self.stamp_head(old).await?;
+        } else {
+            const INSERT: &str = "INSERT INTO alembic_version (version_num) VALUES ($1)";
+            match self {
+                Self::Sqlite(c) => {
+                    sqlx::query(INSERT).bind(HEAD).execute(&mut **c).await?;
+                }
+                Self::Postgres(c) => {
+                    sqlx::query(INSERT).bind(HEAD).execute(&mut **c).await?;
+                }
+            }
+            if self.read_revision().await?.as_deref() != Some(HEAD) {
+                return Err(Error::Incompatible);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    async fn stamp_head(&mut self, old: &str) -> Result<()> {
         const UPDATE: &str = "UPDATE alembic_version SET version_num = $1 WHERE version_num = $2";
-        const INSERT: &str = "INSERT INTO alembic_version (version_num) VALUES ($1)";
-        let affected = match (&mut *self, stamp.as_deref()) {
-            (Self::Sqlite(c), Some(old)) => sqlx::query(UPDATE)
+        let affected = match self {
+            Self::Sqlite(c) => sqlx::query(UPDATE)
                 .bind(HEAD)
                 .bind(old)
                 .execute(&mut **c)
                 .await?
                 .rows_affected(),
-            (Self::Postgres(c), Some(old)) => sqlx::query(UPDATE)
+            Self::Postgres(c) => sqlx::query(UPDATE)
                 .bind(HEAD)
                 .bind(old)
-                .execute(&mut **c)
-                .await?
-                .rows_affected(),
-            (Self::Sqlite(c), None) => sqlx::query(INSERT)
-                .bind(HEAD)
-                .execute(&mut **c)
-                .await?
-                .rows_affected(),
-            (Self::Postgres(c), None) => sqlx::query(INSERT)
-                .bind(HEAD)
                 .execute(&mut **c)
                 .await?
                 .rows_affected(),
@@ -821,7 +855,33 @@ impl Session<'_> {
         if affected != 1 || self.read_revision().await?.as_deref() != Some(HEAD) {
             return Err(Error::Incompatible);
         }
-        Ok(Vec::new())
+        Ok(())
+    }
+
+    /// 045 for an archive of 9.x or an earlier 10.x. It changes no table that
+    /// exists, so other schemas on the search_path do not matter: the draft
+    /// tables go beside `messages`.
+    async fn add_drafts(&mut self) -> Result<()> {
+        let c = match self {
+            Self::Sqlite(_) => return self.run(include_str!("../sql/sqlite_drafts.sql")).await,
+            Self::Postgres(c) => c,
+        };
+        sqlx::query(
+            "SELECT set_config('search_path',
+                format('%I, %s', n.nspname, current_setting('search_path')), true)
+             FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+             WHERE t.oid = to_regclass('messages') AND n.nspname <> current_schema()",
+        )
+        .execute(&mut **c)
+        .await?;
+        sqlx::raw_sql(include_str!("../sql/postgresql_drafts.sql"))
+            .execute(&mut **c)
+            .await
+            .map(|_| ())
+            .map_err(|error| match not_owner(&error) {
+                true => Error::DraftTablesDenied,
+                false => error.into(),
+            })
     }
 
     async fn add_columns(&mut self, before: &Capabilities) -> Result<()> {
@@ -939,9 +999,8 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The optional indexes v10 adds to a 9.x archive. Python 9.x ignores them,
-    /// and the revision stays at [HEAD], so 9.14.2 still opens and writes the
-    /// archive. Writes only when an index is missing.
+    /// The optional indexes v10 adds to a 9.x archive. Python 9.x ignores them.
+    /// Writes only when an index is missing.
     async fn extend(
         &mut self,
         allow_read_only: bool,

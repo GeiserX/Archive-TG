@@ -1,7 +1,7 @@
 # ta-db
 
-SQLx storage and schema management for Telegram Archive 9.14.2 (Alembic head
-`044`). The library has no Python runtime dependency.
+SQLx storage and schema management for Telegram Archive. The head revision is
+`045`: Alembic head `044` of 9.14.2 and the two tables of unsent drafts. The library has no Python runtime dependency.
 
 ```rust,no_run
 use ta_db::{Database, Result};
@@ -49,7 +49,7 @@ with an optional `+asyncpg` suffix and SQLx connection parameters.
   the role lacks, and `Migrated::warning()` says how to give it. A read-only SQLite archive already at the head revision still
   migrates: `migrate_report()` lists the optional change feed indexes it could
   not create, and `Migrated::warning()` gives the line to show. A read-only
-  archive that needs a required migration fails. Empty databases get all 24 tables, indexes, search objects,
+  archive that needs a required migration fails. Empty databases get all 26 tables, indexes, search objects,
   default account 1 and Alembic bookkeeping. SQLite uses FTS5 when compiled
   in. PostgreSQL needs generated column support and permission to install
   `pg_trgm` if absent. Run migrations in one application schema.
@@ -68,7 +68,7 @@ with an optional `+asyncpg` suffix and SQLx connection parameters.
   connection cleanup failed. Check the revision before retrying.
   PostgreSQL keeps the existing reaction user key and does not re-check it.
 - Stamped single-account archives from `001` through `021` and supported
-  unstamped layouts upgrade directly to `044`. This includes the 005 media
+  unstamped layouts upgrade directly to `045`. This includes the 005 media
   backup, path correction, 019 phantom cleanup, null repairs, placeholder
   chats for missing parents, account 1, random chat references and viewer
   grant conversion. Malformed grant lists become empty grants. The original
@@ -81,7 +81,7 @@ with an optional `+asyncpg` suffix and SQLx connection parameters.
   stamps and unsupported single-account extensions are rejected. SQLite
   rejects custom indexes, views, table triggers and new foreign key
   violations during a legacy rebuild. Existing rollback rows are retained.
-  A stamped `044` is checked for model columns and ordered primary keys
+  A stamped `044` gets the draft tables. A stamped `044` or `045` is checked for model columns and ordered primary keys
   without replaying backfills. The checks do not audit every column type,
   constraint or index definition. There is no downgrade or cross-engine copy.
   A malformed custom emoji timestamp may abort an upgrade.

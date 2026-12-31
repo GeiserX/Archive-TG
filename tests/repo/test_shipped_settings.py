@@ -21,6 +21,7 @@ REGISTRY = (CONFIG / "v10" / "registry" / "table.rs").read_text(encoding="utf-8"
 LISTENER_FLAGS = {
     "LISTEN_EDITS": True,
     "LISTEN_DELETIONS": False,
+    "LISTEN_DRAFTS": False,
     "LISTEN_NEW_MESSAGES": True,
     "LISTEN_NEW_MESSAGES_MEDIA": True,
     "LISTEN_CHAT_ACTIONS": True,
@@ -119,6 +120,13 @@ class TestShippedDefaults(unittest.TestCase):
         _compose_default("SYNC_DELETIONS_EDITS_DAYS", "0")
         self.assertEqual(float(_env_example_value("SYNC_DELETIONS_EDITS_DAYS")), default)
         self.assertEqual(_reference_default("SYNC_DELETIONS_EDITS_DAYS"), "`0`")
+
+    def test_the_draft_retention_matches_the_code(self):
+        default = _code_default("DRAFT_RETENTION_DAYS")
+        self.assertEqual(default, "7")
+        _no_compose_override("DRAFT_RETENTION_DAYS")
+        self.assertEqual(_env_example_value("DRAFT_RETENTION_DAYS"), default)
+        self.assertEqual(_reference_default("DRAFT_RETENTION_DAYS"), f"`{default}`")
 
     def test_the_full_pass_budget_matches_the_code(self):
         """SYNC_DELETIONS_EDITS_OLDER_PER_RUN (#641): 0, off, in all four places."""

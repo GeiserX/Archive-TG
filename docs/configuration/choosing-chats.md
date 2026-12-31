@@ -297,6 +297,7 @@ Only an exact chat id in this account's global or matching per-type exclude list
 If an exactly excluded chat appears in that run's dialog lists, the backup deletes:
 
 - its messages, message versions, reactions and reaction history
+- its [unsent drafts](listener.md#drafts) and their versions
 - its media rows and their transcripts
 - its sync position, forum topics and folder memberships
 - the chat itself

@@ -11,7 +11,7 @@ Archive-TG (formerly Telegram Archive) keeps your existing archive folders, data
 On PyPI the package is still `telegram-archive`. It holds the native program, both command names and the `telegram_archive` import. The new package `archive-tg` only installs it. [Upgrade in place](#upgrading-a-pip-install) or use a fresh environment.
 
 - The two images contain the same native program. `drumsergio/telegram-archive:10.3.0` starts `archive-tg schedule`. `drumsergio/telegram-archive-viewer:10.3.0` starts `archive-tg viewer`. Both run as UID 1000 on AMD64 and ARM64 Linux, with a read-only application directory and their own health checks.
-- SQLite and PostgreSQL remain at revision 044 throughout 10.0.x, 10.1.x, 10.2.x and 10.3.x. A 9.14.2 archive already has that revision. Upgrade older archives to 9.14.2 first. An unknown revision stops startup. For example, “The archive is at schema revision 999. This release supports revision 044. Use the release that wrote this archive, or restore a backup.” If the archive has multiple stamps, the error lists them. Never edit the stamps to force an upgrade.
+- SQLite and PostgreSQL remain at revision 044 throughout 10.0.x, 10.1.x, 10.2.x and 10.3.x. 10.4 moves them to [revision 045](#revision-045). A 9.14.2 archive is at revision 044. Upgrade older archives to 9.14.2 first. An unknown revision stops startup. For example, “The archive is at schema revision 999. This release supports revision 045. Use the release that wrote this archive, or restore a backup.” If the archive has multiple stamps, the error lists them. Never edit the stamps to force an upgrade.
 - The backup imports existing Telegram logins on first start. Keep a verified 9.x snapshot for rollback. Owners can still approve a new sign-in by QR or phone.
 - If you installed the viewer as a web app, Chrome may ask once to approve the new name, Archive-TG. On iOS, remove the old Home Screen icon and add the viewer again to see the new name.
 - Viewer logins use a SHA-256 digest in the existing session table. Every viewer start needs write access to the database, and the viewer stops without it. Rolling back signs everyone out of the viewer when you keep the 10.0 database.
@@ -214,7 +214,7 @@ Fix every error, and run the same check again. Until you finish steps 4 to 6, do
     docker compose exec -T postgres psql -U telegram -d telegram_backup -c "SELECT current_database(), current_schema(), current_setting('search_path');"
     ```
 
-2. Run `docker compose run --rm telegram-backup migrate --status`. For a 9.14.2 or later 9.x archive it must print `044 (head)`. On SQLite and PostgreSQL, only the revision goes to stdout. Pending change-feed indexes are listed on stderr and do not change the exit code. A PostgreSQL index stays pending until the build is valid. With exclusive access, run `docker compose run --rm telegram-backup migrate` twice. After each pass, compare `docker compose run --rm telegram-backup status --json` and `docker compose run --rm telegram-backup stats` with your record. Stop on an unknown revision, a migration error or an unexpected difference. Never edit the schema stamp to proceed.
+2. Run `docker compose run --rm telegram-backup migrate --status`. For a 9.14.2 or later 9.x archive it must print `044`, and after the migration `045 (head)`. On SQLite and PostgreSQL, only the revision goes to stdout. Pending change-feed indexes are listed on stderr and do not change the exit code. A PostgreSQL index stays pending until the build is valid. With exclusive access, run `docker compose run --rm telegram-backup migrate` twice. After each pass, compare `docker compose run --rm telegram-backup status --json` and `docker compose run --rm telegram-backup stats` with your record. Stop on an unknown revision, a migration error or an unexpected difference. Never edit the schema stamp to proceed.
 3. Run `docker compose run --rm telegram-backup check-media` without `--repair`. Investigate missing files and broken links.
 4. Run `docker compose run --rm --no-deps telegram-viewer config check` again. Do not start the viewer if it says that the database locations differ. Then start only the viewer with `docker compose up -d telegram-viewer` and check that it cannot see the Telegram logins:
 
@@ -285,11 +285,11 @@ Check the Telegram login before you start 9.x:
 - This applies only if you took the new Compose file. In the 9.x file, a value in your shell or stack UI wins over `.env`. In the 10.0 file, `.env` wins. If the two differ, 9.x uses another login than 10.0 did, so remove the wrong one. If you changed only the image tags, keep your settings as they are.
 
 - **Untouched snapshot.** [Restore the matching media and database](backup-and-restore.md#restore) with all writers stopped. For SQLite, remove the 10.0 `-wal` and `-shm` files before replacing the `.db` and its saved sidecars. For PostgreSQL, recreate the database with `pg_trgm` and restore with `psql -v ON_ERROR_STOP=1`. An untouched original after a separate rehearsal needs no restore. The snapshot includes viewer sessions valid when you took it. If access is unchanged, start the old project with `docker compose up -d`. If access has changed, keep the viewer stopped and follow the revocation procedure below. For bundled PostgreSQL, run `docker compose up -d --wait postgres` first.
-- **Keep a revision 044 database written by 10.0.** Rolling back signs everyone out of the viewer. Never start a 9.x viewer directly on this database. For bundled PostgreSQL, start only the database with `docker compose up -d --wait postgres` first.
+- **Keep a database written by 10.x, at revision 044 or 045.** Rolling back signs everyone out of the viewer. Never start a 9.x viewer directly on this database. For bundled PostgreSQL, start only the database with `docker compose up -d --wait postgres` first.
 
 #### Revoke viewer logins
 
-The helper requires revision 044. If your snapshot predates 044, use 9.x to migrate the restored copy to revision 044 before you revoke sessions. Never migrate the untouched backup.
+The helper requires revision 044 or 045. It sets 045 back to 044, the last revision 9.x knows, and leaves the two draft tables in place, where 9.x ignores them. Use the helper from 10.4.0 or later, because an older one refuses revision 045. If your snapshot predates 044, use 9.x to migrate the restored copy to revision 044 before you revoke sessions. Never migrate the untouched backup.
 
 Pin the restored viewer image to the exact 9.x release you ran before, 9.14.2 or later, for example `9.16.3` or `v9.16.3`. The script refuses an older release and a tag that can move, such as `9`, `9.16` or `latest`. A digest after the tag is fine, for example `9.16.3@sha256:<digest>`. A digest without such a tag is refused. In the restored project directory, download both helpers into the same folder. Stop if either download fails.
 
@@ -385,6 +385,14 @@ Pull and recreate both containers with `docker compose pull && docker compose up
 docker compose exec telegram-backup alembic current
 ```
 
+### Revision 045 { #revision-045 }
+
+10.4 creates two empty tables, `drafts` and `draft_versions`, for [unsent drafts](../configuration/listener.md#drafts). It changes no existing table, so this step is quick. It runs on the first start, also while `LISTEN_DRAFTS` is off.
+
+- **PostgreSQL.** The role that migrates must be able to create tables in the schema. If it cannot, startup stops with an error that says so, and the archive stays at 044. A viewer with a role of its own needs `SELECT` and `DELETE` on both tables. With a role that only reads, the owner can see drafts but cannot discard them.
+- **Back to 10.3.x or older 10.x.** These releases refuse an archive at revision 045. Restore the backup you took before the upgrade.
+- **Back to 9.x.** Follow [Roll back to 9.x](#rollback-100).
+
 ## Image tags
 
 | Tag | What it is |
@@ -425,6 +433,7 @@ The stock `docker-compose.yml`, `init_auth.sh` and `init_auth.bat` use the new n
 
 | Release | What to do |
 |---------|------------|
+| 10.4.0 | Take a backup first. The first start moves the database to [revision 045](#revision-045), and older 10.x releases cannot open it after that. |
 | 10.3.0 | From 10.0.x, 10.1.x or 10.2.x, follow [the routine upgrade](#the-routine-upgrade). No database migration is needed. If you use 10.0.x, check the numeric settings described below. |
 | 10.2.0 | From 10.0.x or 10.1.x, follow [the routine upgrade](#the-routine-upgrade). No database migration is needed. If you use 10.0.x, check the numeric settings described below. |
 | 10.1.0 | From 10.0.x, follow [the routine upgrade](#the-routine-upgrade). No database migration is needed. Non-numeric values in numeric environment variables now stop startup instead of silently using defaults. |

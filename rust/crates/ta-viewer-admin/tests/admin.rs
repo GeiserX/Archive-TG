@@ -39,9 +39,11 @@ async fn send(
     headers: &[(&str, &str)],
     status: u16,
 ) -> (HeaderMap, Value) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(format!("/api/admin/{path}"));
+    let uri = match path {
+        path if path.starts_with('/') => path.to_owned(),
+        path => format!("/api/admin/{path}"),
+    };
+    let mut req = Request::builder().method(method).uri(uri);
     for (key, value) in headers {
         req = req.header(*key, *value);
     }
@@ -147,6 +149,9 @@ async fn auth_precedes_queries_and_body_validation_on_every_route() {
         ("POST", "sessions/end-all"),
         ("GET", "settings"),
         ("PUT", "settings/key"),
+        ("GET", "/api/drafts"),
+        ("GET", "/api/drafts/versions"),
+        ("DELETE", "/api/drafts?account_id=1&chat_id=7"),
     ] {
         send(&bare, method, path, "", &[], 401).await;
         for restricted in [&viewer, &token] {
@@ -1826,5 +1831,159 @@ async fn postgres_names_fit_their_columns() {
     let db = Database::Postgres(pool.clone());
     db.migrate().await.unwrap();
     names_fit_their_columns(db).await;
+    pool.close().await;
+}
+
+/// Two accounts share chat 7. Chat 8 has no row, and chat 9 is not displayed.
+async fn drafts_are_listed_read_and_discarded(db: Database) {
+    let app = router(db.clone()).layer(Extension(Principal {
+        scope: ChatScope::from_columns([7, 8], None, None, false),
+        ..master()
+    }));
+    let fill = "INSERT INTO chats(account_id,id,ref,type,title,first_name,last_synced_message_id) VALUES
+            (1,7,'one','private',NULL,'Ana',0),(2,7,'two','private',NULL,'Other name',0),
+            (2,8,'three','private','Not of account 1',NULL,0);
+        INSERT INTO drafts(account_id,chat_id,top_msg_id,saved_peer_id,status,latest_text,reply_to_json,
+            created_at,updated_at,cleared_at,expires_at) VALUES
+            (1,7,0,0,'active','héllo <b>','{\"reply_to_msg_id\":5}','2026-01-01 00:00:00','2026-01-04 00:00:00',NULL,NULL),
+            (1,7,3,0,'cleared','topic',NULL,'2026-01-01 00:00:00','2026-01-03 00:00:00','2026-01-03 00:00:00','2026-01-10 00:00:00'),
+            (2,7,0,0,'active','second account',NULL,'2026-01-01 00:00:00','2026-01-02 00:00:00',NULL,NULL),
+            (1,8,0,0,'active','no chat row',NULL,'2026-01-01 00:00:00','2026-01-01 00:00:00',NULL,NULL),
+            (1,9,0,0,'active','not displayed',NULL,'2026-01-01 00:00:00','2026-01-05 00:00:00',NULL,NULL);
+        INSERT INTO draft_versions(account_id,chat_id,top_msg_id,saved_peer_id,text,char_count,reason,captured_at,expires_at) VALUES
+            (1,7,0,0,'aaaa',4,'initial','2026-01-01 00:00:00','2026-01-08 00:00:00'),
+            (1,7,0,0,'bbbb',4,'before_shrink','2026-01-02 00:00:00','2026-01-09 00:00:00'),
+            (1,7,0,0,'cc',2,'checkpoint','2026-01-03 00:00:00','2026-01-10 00:00:00'),
+            (1,7,3,0,'topic',5,'cleared','2026-01-03 00:00:00','2026-01-10 00:00:00'),
+            (2,7,0,0,'second account',14,'initial','2026-01-02 00:00:00','2026-01-09 00:00:00')";
+    match &db {
+        Database::Sqlite(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+        Database::Postgres(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+    }
+    .unwrap();
+    let texts = async |path: &str| {
+        let rows = get(&app, path).await["drafts"].clone();
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|d| format!("{}: {}", d["chat_name"], d["latest_text"]))
+            .collect::<Vec<_>>()
+            .join(", ")
+            .replace('"', "")
+    };
+    // The name of a chat never comes from another account.
+    assert_eq!(
+        texts("/api/drafts").await,
+        "Ana: héllo <b>, Ana: topic, Other name: second account, 8: no chat row"
+    );
+    assert_eq!(
+        texts("/api/drafts?account_id=2").await,
+        "Other name: second account"
+    );
+    assert_eq!(
+        texts("/api/drafts?chat_id=7&account_id=1").await,
+        "Ana: héllo <b>, Ana: topic"
+    );
+    assert_eq!(texts("/api/drafts?chat_id=9").await, "");
+    let header = json!({"account_id":1,"chat_id":7,"chat_ref":"one","chat_name":"Ana","top_msg_id":0,
+        "saved_peer_id":0,"status":"active","latest_text":"héllo <b>","char_count":9,"version_count":3,
+        "updated_at":"2026-01-04T00:00:00","cleared_at":null,"expires_at":null,
+        "reply_to_json":{"reply_to_msg_id":5}});
+    assert_eq!(get(&app, "/api/drafts").await["drafts"][0], header);
+
+    let slot = "account_id=1&chat_id=7";
+    let answer = get(&app, &format!("/api/drafts/versions?{slot}")).await;
+    assert_eq!(answer["draft"], header);
+    let rows = answer["versions"].as_array().unwrap();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|v| (v["text"].as_str().unwrap(), v["is_peak"] == true))
+        .collect();
+    assert_eq!(shown, [("cc", false), ("bbbb", true), ("aaaa", false)]);
+    assert_eq!(rows[1]["reason"], "before_shrink");
+    assert_eq!(rows[1]["captured_at"], "2026-01-02T00:00:00");
+
+    // Every route names one draft by numbers, and only one that is displayed.
+    for method in ["GET", "DELETE"] {
+        let path = if method == "GET" {
+            "/api/drafts/versions"
+        } else {
+            "/api/drafts"
+        };
+        for (query, status) in [
+            ("", 422),
+            ("account_id=1", 422),
+            ("chat_id=7", 422),
+            ("account_id=1&chat_id=x", 422),
+            ("account_id=1&chat_id=70", 404),
+            ("account_id=1&chat_id=9", 404),
+            ("account_id=1&chat_id=7&top_msg_id=4", 404),
+            ("account_id=1&chat_id=7&saved_peer_id=4", 404),
+        ] {
+            call(
+                &app,
+                method,
+                &format!("{path}?{query}"),
+                Value::Null,
+                status,
+            )
+            .await;
+        }
+    }
+    let path = format!("/api/drafts?{slot}");
+    for site in ["cross-site", "same-site"] {
+        send(&app, "DELETE", &path, "", &[("Sec-Fetch-Site", site)], 403).await;
+    }
+    let same = [("Sec-Fetch-Site", "same-origin")];
+    let (_, answer) = send(&app, "DELETE", &path, "", &same, 200).await;
+    assert_eq!(answer, json!({"success":true}));
+    call(&app, "DELETE", &path, Value::Null, 404).await;
+    assert_eq!(
+        texts("/api/drafts").await,
+        "Ana: topic, Other name: second account, 8: no chat row"
+    );
+    let count = "SELECT COUNT(*) FROM draft_versions";
+    let left: i64 = match &db {
+        Database::Sqlite(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+        Database::Postgres(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+    }
+    .unwrap();
+    assert_eq!(left, 2);
+    // The activity log names the action, not the chat or the text.
+    let log = get(&app, "audit").await["logs"][0].clone();
+    assert_eq!(log["action"], "draft_discarded");
+    assert_eq!(log["endpoint"], "/api/drafts");
+
+    // A grant that hides chats gives no administration.
+    let restricted = router(db).layer(Extension(Principal {
+        scope: ChatScope::from_columns([], Some("[1]"), None, false),
+        ..master()
+    }));
+    call(&restricted, "GET", "/api/drafts", Value::Null, 403).await;
+}
+
+#[tokio::test]
+async fn sqlite_drafts_are_listed_read_and_discarded() {
+    let (pool, _) = setup().await;
+    drafts_are_listed_read_and_discarded(Database::Sqlite(pool)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an empty admin_test database on a private PostgreSQL socket"]
+async fn postgres_drafts_are_listed_read_and_discarded() {
+    use sqlx::postgres::{PgConnectOptions, PgPool, PgSslMode};
+
+    let options = PgConnectOptions::new()
+        .socket(std::env::var("TA_ADMIN_TEST_SOCKET").unwrap())
+        .port(5432)
+        .username("fixture")
+        .database("admin_test")
+        .ssl_mode(PgSslMode::Disable);
+    let pool = PgPool::connect_with(options).await.unwrap();
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let db = Database::Postgres(pool.clone());
+    db.migrate().await.unwrap();
+    drafts_are_listed_read_and_discarded(db).await;
     pool.close().await;
 }

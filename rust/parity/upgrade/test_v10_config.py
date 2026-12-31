@@ -10,7 +10,7 @@ Optional:
 
 - ``TA_UPGRADE_ENTRYPOINTS``: a directory with ``start-archive.sh`` and
   ``start-viewer.sh``. It enables the legacy command tests.
-- ``TA_UPGRADE_REVISION``: the schema revision in the database marker (``044``).
+- ``TA_UPGRADE_REVISION``: the schema revision in the database marker (``045``).
 - ``TA_UPGRADE_SANDBOX=1``: on macOS, run each process under ``sandbox-exec``
   with networking denied and writes allowed only inside the test directory.
 - ``TA_UPGRADE_SCRATCH``: the parent of the disposable directories.
@@ -36,7 +36,7 @@ from pathlib import Path
 
 CLI = os.environ.get("TA_UPGRADE_CLI", "")
 ENTRYPOINTS = os.environ.get("TA_UPGRADE_ENTRYPOINTS", "")
-REVISION = os.environ.get("TA_UPGRADE_REVISION", "044")
+REVISION = os.environ.get("TA_UPGRADE_REVISION", "045")
 SANDBOX = os.environ.get("TA_UPGRADE_SANDBOX") == "1" and sys.platform == "darwin"
 SCRATCH = os.environ.get("TA_UPGRADE_SCRATCH") or None
 TIMEOUT = 60

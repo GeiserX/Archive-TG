@@ -757,6 +757,15 @@ impl Config {
                 )
             };
             lines.push((level, deletions.into()));
+            if listener.listen_drafts {
+                lines.push((
+                    LogLevel::Info,
+                    format!(
+                        "LISTEN_DRAFTS enabled, lost drafts are deleted after {} days",
+                        listener.draft_retention_days
+                    ),
+                ));
+            }
             lines.push((
                 LogLevel::Info,
                 format!(

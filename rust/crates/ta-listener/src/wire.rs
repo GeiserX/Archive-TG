@@ -13,7 +13,7 @@ use ta_telegram::{
 pub fn marked(peer: &e::Peer) -> i64 {
     PeerId::from(peer).bot_api_dialog_id_unchecked()
 }
-fn date(v: i32) -> NaiveDateTime {
+pub fn date(v: i32) -> NaiveDateTime {
     DateTime::from_timestamp(i64::from(v), 0)
         .unwrap()
         .naive_utc()
@@ -121,7 +121,7 @@ pub fn counts(r: &e::MessageReactions) -> Option<Counts> {
     )
 }
 
-fn entity(e: &e::MessageEntity) -> Value {
+pub fn entity(e: &e::MessageEntity) -> Value {
     use e::MessageEntity::*;
     let mut v = json!({"_":constructor(e),"offset":e.offset(),"length":e.length()});
     match e {

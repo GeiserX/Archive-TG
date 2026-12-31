@@ -18,6 +18,13 @@ pub struct Page<T, C> {
     pub next: Option<C>,
 }
 
+/// Every draft that Telegram keeps for the account, with the peers they name.
+pub struct Drafts {
+    pub drafts: Vec<types::UpdateDraftMessage>,
+    pub users: Vec<enums::User>,
+    pub chats: Vec<enums::Chat>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Folder {
     Main,
@@ -153,6 +160,26 @@ impl Backup<'_> {
 
     pub async fn dialog_filters(&self) -> Result<enums::messages::DialogFilters> {
         self.read(&messages::GetDialogFilters {}).await
+    }
+
+    /// All drafts at once. Any other reply is an error: a caller treats a
+    /// draft that is missing here as removed.
+    pub async fn get_all_drafts(&self) -> Result<Drafts> {
+        let (updates, users, chats) = match self.read(&messages::GetAllDrafts {}).await? {
+            enums::Updates::Updates(r) => (r.updates, r.users, r.chats),
+            enums::Updates::Combined(r) => (r.updates, r.users, r.chats),
+            _ => return Err(Error::Reply("drafts")),
+        };
+        self.cache(&users, &chats).await?;
+        let drafts = updates.into_iter().filter_map(|update| match update {
+            enums::Update::DraftMessage(draft) => Some(draft),
+            _ => None,
+        });
+        Ok(Drafts {
+            drafts: drafts.collect(),
+            users,
+            chats,
+        })
     }
 
     pub async fn peer_dialogs(&self, peers: &[PeerRef]) -> Result<enums::messages::PeerDialogs> {

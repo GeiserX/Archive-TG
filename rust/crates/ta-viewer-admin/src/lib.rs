@@ -50,6 +50,7 @@ macro_rules! audit {
     }};
 }
 
+mod drafts;
 mod grants;
 mod overview;
 mod sessions;
@@ -85,6 +86,8 @@ pub fn management_routes(db: Database) -> Router {
         .route("/api/admin/settings", get(overview::settings))
         .route("/api/admin/settings/{key}", put(overview::set_setting))
         .route("/api/admin/chats", get(overview::chats))
+        .route("/api/drafts", get(drafts::list).delete(drafts::discard))
+        .route("/api/drafts/versions", get(drafts::versions))
         .route_layer(middleware::from_fn(require_master))
         .with_state(db)
 }

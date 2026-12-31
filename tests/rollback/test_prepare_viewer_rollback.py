@@ -2,7 +2,7 @@
 
 The script runs inside the 9.14.2 viewer before a rollback from v10. It must
 delete every viewer session, leave share links and the archive alone, refuse
-any revision other than 044, create nothing, and print no value. Every fixture
+any revision other than 044 or 045, leave 044 behind, create nothing, and print no value. Every fixture
 here is synthetic.
 """
 
@@ -131,8 +131,27 @@ async def test_second_run_on_an_empty_table_passes(archive, real_adapter):
     assert await real_adapter.load_all_sessions() == []
 
 
-@pytest.mark.parametrize("revisions", [("043",), ("045",), (), ("044", "043")])
-async def test_refuses_any_revision_but_044_and_changes_nothing(archive, real_db, real_adapter, revisions, capsys):
+async def test_sets_the_v10_revision_back_and_keeps_the_draft_tables(archive, real_db, real_adapter):
+    """045 only added tables that 9.x does not know."""
+    await _set_revisions(real_db, "045")
+    async with real_db.engine.begin() as conn:
+        await conn.execute(text("CREATE TABLE drafts (latest_text TEXT)"))
+        await conn.execute(text("INSERT INTO drafts (latest_text) VALUES ('synthetic draft')"))
+    try:
+        assert await rollback.run(["--revoke-all"], archive) == 0
+
+        assert await real_adapter.load_all_sessions() == []
+        async with real_db.engine.connect() as conn:
+            stamps = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalars().all()
+            drafts = (await conn.execute(text("SELECT latest_text FROM drafts"))).scalars().all()
+        assert stamps == ["044"] and drafts == ["synthetic draft"]
+    finally:
+        async with real_db.engine.begin() as conn:
+            await conn.execute(text("DROP TABLE drafts"))
+
+
+@pytest.mark.parametrize("revisions", [("043",), ("046",), (), ("044", "043"), ("044", "045")])
+async def test_refuses_any_other_revision_and_changes_nothing(archive, real_db, real_adapter, revisions, capsys):
     await _set_revisions(real_db, *revisions)
     before = await _tokens(real_adapter)
 
