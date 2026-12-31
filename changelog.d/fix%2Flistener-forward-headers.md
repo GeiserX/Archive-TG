@@ -1,4 +1,6 @@
 - Forwarded messages that the listener saves now show "Forwarded from" and the source as soon as they arrive, and after you reload the page. Before, the listener did not store the source's ID or name, so these messages looked like ordinary ones. If Telegram leaves out the name, the listener uses the name in the same account's own chat with the source. It never uses a name that only another account has stored.
 - Editing a forwarded message keeps its source. If the archive has no ID or name for the source, an edit adds what it brings, and open pages show it at once. If the edit changes nothing else, the message is not marked as edited.
-- When Telegram delivers a forwarded message again, the source that was stored first stays, and open pages get that one.
+- When Telegram delivers a forwarded message again, the source that was stored first stays, and open pages get that one. If the archive lacked a part of the source, the message that comes again adds it. Open pages show it at once, also in search results, around a pinned message and further up in the chat. A part of another source is never added to the one that was stored.
+- The rest of a long message that comes later also uses the name in the same account's own chat for the source of a forward.
+- On PostgreSQL, open pages now also get a new forwarded message whose text and source name are both very long. The event goes without the name, and the page shows the name after its next refresh.
 - Backups and the listener now treat a hidden sender's name that contains only spaces as missing.

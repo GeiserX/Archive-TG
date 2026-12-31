@@ -43,6 +43,15 @@ impl Notification {
                     fields.remove(key);
                 }
             }
+            // A new message has the name of a forward's source in its raw data.
+            let name = "/message/raw_data/forward_from_name";
+            if data.pointer(name).is_some_and(nonempty)
+                && wire_json(&data).len() > 6000
+                && let Some(raw) = data.pointer_mut("/message/raw_data")
+                && let Some(raw) = raw.as_object_mut()
+            {
+                raw.remove("forward_from_name");
+            }
         }
         Self {
             kind,

@@ -702,12 +702,7 @@ impl<'a> Listener<'a> {
         let id = msg.id();
         let pg = self.db.is_postgres();
         let mut row = msg.snapshot(peers, self.owner);
-        if let Some(origin) = row["forward_from_id"].as_i64()
-            && row["raw_data"]["forward_from_name"].is_null()
-            && let Some(name) = self.origin_name(origin).await?
-        {
-            row["raw_data"]["forward_from_name"] = name.into();
-        }
+        self.name_origin(&mut row).await?;
         clean::json(pg, &mut row);
         self.fit(&mut row).await?;
         if !service
@@ -786,7 +781,13 @@ impl<'a> Listener<'a> {
         if let Some(forward) = &forward {
             forward.show(&mut row);
         }
-        let added = forward.filter(|forward| forward.added);
+        let mut added = forward.filter(|forward| forward.added);
+        if !edit {
+            // A page ignores a new message that it shows already, so the source
+            // that a duplicate adds goes out alone too. It goes out now: if
+            // something fails below, the next try finds nothing to add.
+            self.sourced(chat, added.take());
+        }
         let stored = stored.as_ref();
         let mut unnamed = stored.map_or_else(Vec::new, |s| self.unnamed(msg, peers, &row, s));
         // After a gap, an edit comes before its own new message in one envelope.
@@ -932,7 +933,7 @@ impl<'a> Listener<'a> {
             }
             store::Outcome::Inserted if edit => {}
             // The archive keeps the old text, so nobody is told the new one.
-            store::Outcome::Held if !edit => self.sourced(chat, added),
+            store::Outcome::Held if !edit => {}
             _ if !edit => {
                 row["version_source"] = "listener".into();
                 if row.get("media").is_none() {
@@ -981,6 +982,18 @@ impl<'a> Listener<'a> {
             self.names.push(row);
         }
         failure.map_or(Ok(()), Err)
+    }
+
+    /// Name a forward's origin as this account's own chat with it does, if the
+    /// update has no name for it.
+    async fn name_origin(&self, row: &mut Value) -> Result<()> {
+        if let Some(origin) = row["forward_from_id"].as_i64()
+            && row["raw_data"]["forward_from_name"].is_null()
+            && let Some(name) = self.origin_name(origin).await?
+        {
+            row["raw_data"]["forward_from_name"] = name.into();
+        }
+        Ok(())
     }
 
     /// Tell the viewer the source that a forward got without an edit.
@@ -1052,6 +1065,7 @@ impl<'a> Listener<'a> {
         let mut row = msg.map_or(Value::Null, |m| {
             m.snapshot(&Peers::new(&[], &[]), self.owner)
         });
+        self.name_origin(&mut row).await?;
         clean::json(self.db.is_postgres(), &mut row);
         self.fit(&mut row).await?;
         let mut filled = self.fill_text(message, cut, msg, &row).await;

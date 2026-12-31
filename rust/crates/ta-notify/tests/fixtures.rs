@@ -163,6 +163,31 @@ fn json_byte_budget_drops_entities_before_media() {
     assert!(wire.contains(r#""v": "\ud83c\udf89\u007f""#));
 }
 
+/// PostgreSQL refuses a payload of 8000 bytes or more.
+#[test]
+fn a_new_forward_fits_a_postgres_notification() {
+    let text = "🎉".repeat(500);
+    let forward = |name: &str| {
+        json!({"message":{"id":5,"chat_id":-1_000_000_000_025_i64,"text":text,
+            "forward_from_id":7,"raw_data":{"entities":[],"forward_from_name":name,
+            "forward_origin":{"chat_id":7,"message_id":42}}}})
+    };
+    let body = |data| Notification::new(NotificationType::NewMessage, -1, Some(1), data).to_json();
+    let wire = body(forward(&"🎉".repeat(255)));
+    assert!(wire.len() < 8000, "{} bytes", wire.len());
+    let mut expected = forward("");
+    let raw = expected["message"]["raw_data"].as_object_mut().unwrap();
+    raw.remove("forward_from_name");
+    let sent: Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(sent["data"], expected);
+
+    // The longest name stays when the event has room for it.
+    let mut short = forward(&"🎉".repeat(255));
+    short["message"]["text"] = json!("passed on");
+    let sent: Value = serde_json::from_str(&body(short.clone())).unwrap();
+    assert_eq!(sent["data"], short);
+}
+
 #[cfg(unix)]
 #[test]
 fn sqlite_token_uses_the_decoded_database_directory() {

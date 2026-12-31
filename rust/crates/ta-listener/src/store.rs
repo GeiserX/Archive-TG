@@ -102,8 +102,7 @@ pub(super) struct Forward {
     pub source: Map<String, Value>,
     /// The update brought a part that the archive lacked.
     pub added: bool,
-    /// The event for an update that changed nothing else. The other fields
-    /// repeat what is stored.
+    /// The event for the source alone. The other fields repeat what is stored.
     pub alone: Value,
 }
 
@@ -1567,12 +1566,16 @@ impl Listener<'_> {
                 }
             }
             // An update says again where a forward came from, but not always its
-            // name. It fills what the row lacks. What was stored first stays.
+            // name. It fills what the row lacks. What was stored first stays, and
+            // the name and the message of another source never go beside its id.
+            let other = from
+                .zip(row["forward_from_id"].as_i64())
+                .is_some_and(|(stored, new)| stored != new);
             for key in ["forward_from_name", "forward_origin"] {
                 let empty = raw
                     .get(key)
                     .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
-                if let Some(value) = incoming.get(key).filter(|_| empty) {
+                if let Some(value) = incoming.get(key).filter(|_| empty && !other) {
                     raw[key] = value.clone();
                 }
             }
@@ -1616,8 +1619,13 @@ impl Listener<'_> {
                 source.insert(key.into(), archived[key].clone());
             }
         }
+        let (edited, hidden) = if apply && !completed {
+            (stamp.or(edited), Some(i32::from(row["edit_hide"] == 1)))
+        } else {
+            (edited, hidden)
+        };
         let mut alone = json!({"chat_id":c,"message_id":id,
-            "new_text":if apply && completed { text } else { old_text },
+            "new_text":if apply { text } else { old_text },
             "edit_date":edited.map(|d| d.format("%FT%T").to_string()),
             "edit_hide":hidden,"metadata_only":true});
         alone.as_object_mut().unwrap().extend(source.clone());
@@ -1652,8 +1660,8 @@ impl Listener<'_> {
             c,
             id,
             text,
-            stamp.or(edited).map(Stamp),
-            i32::from(row["edit_hide"] == 1)
+            edited.map(Stamp),
+            hidden
         );
         let outcome = Outcome::Applied {
             preserved: partial.then(|| old_text.to_owned()),

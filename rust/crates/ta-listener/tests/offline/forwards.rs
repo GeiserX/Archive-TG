@@ -668,6 +668,190 @@ async fn the_rest_of_a_cut_text_shows_the_origin_it_adds() {
     assert_eq!(versions(&db).await, 0);
 }
 
+/// The first of these lacks the name and the origin message of its source, the
+/// second one its origin message, and the third one its name.
+fn with_gaps() -> [t::Message; 3] {
+    let mut saved = header(Some(7), None);
+    saved.saved_from_peer = Some(peer(7));
+    saved.saved_from_msg_id = Some(70);
+    [
+        sent(1, header(Some(7), None)),
+        sent(2, header(Some(7), Some("Test Author"))),
+        sent(3, saved),
+    ]
+}
+
+/// The same messages, but from another person, with a name and an origin message.
+fn from_another() -> [t::Message; 3] {
+    [1, 2, 3].map(|id| {
+        let mut other = header(Some(8), Some("Another Person"));
+        other.saved_from_peer = Some(peer(8));
+        other.saved_from_msg_id = Some(77);
+        sent(id, other)
+    })
+}
+
+/// The stored rows of [with_gaps].
+fn gaps() -> Value {
+    json!([
+        [1, 7, null, null],
+        [2, 7, "Test Author", null],
+        [3, 7, null, {"chat_id":7,"message_id":70}]
+    ])
+}
+
+/// What one source lacks is never filled in with a part of another one.
+async fn a_duplicate_from_another_origin_fills_no_gap(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let account = l.account_id();
+    let first = batch(with_gaps().map(new).into());
+    l.apply(&mut Offline, &first).await.unwrap();
+    assert_eq!(json!(stored(&db, account).await), gaps());
+
+    let (mut rx, mut told) = (l.subscribe(), l.subscribe());
+    let again = batch(from_another().map(new).into());
+    l.apply(&mut Offline, &again).await.unwrap();
+    assert_eq!(json!(stored(&db, account).await), gaps(), "stored");
+    assert_eq!(json!(pushed(&mut rx)), gaps(), "announced");
+    assert_eq!(json!(edits(&mut told)), json!([]));
+}
+
+/// An edit follows the same rule, with a new text and without one.
+async fn an_edit_from_another_origin_fills_no_gap(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let account = l.account_id();
+    let first = batch(with_gaps().map(new).into());
+    l.apply(&mut Offline, &first).await.unwrap();
+    let mut rx = l.subscribe();
+
+    let same = batch(from_another().map(|m| edit(m, 50)).into());
+    l.apply(&mut Offline, &same).await.unwrap();
+    assert_eq!(json!(stored(&db, account).await), gaps(), "same text");
+    assert_eq!(json!(edits(&mut rx)), json!([]));
+
+    let texts = batch(from_another().map(|m| edited(&m, 60)).into());
+    l.apply(&mut Offline, &texts).await.unwrap();
+    assert_eq!(json!(stored(&db, account).await), gaps(), "new text");
+    let expected = [1, 2, 3].map(|id| {
+        json!({"message_id":id,"new_text":"edited at 60","edit_date":"1970-01-01T00:01:00",
+            "edit_hide":0,"entities":null})
+    });
+    assert_eq!(json!(edits(&mut rx)), json!(expected));
+}
+
+/// A page ignores a new message that it shows already. So the source that a
+/// duplicate adds also goes out alone, and that is no edit.
+async fn a_duplicate_tells_open_pages_the_origin_it_adds(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let account = l.account_id();
+    let same = naming(forwards().into_iter().map(new));
+    l.apply(&mut Offline, &same).await.unwrap();
+    let complete = stored(&db, account).await;
+    let (mut rx, mut told) = (l.subscribe(), l.subscribe());
+    let only = |id| {
+        let more = json!({"metadata_only":true});
+        adds(id, "passed on", Value::Null, more)
+    };
+
+    run(&db, NOTHING.into()).await;
+    l.apply(&mut Offline, &same).await.unwrap();
+    assert_eq!(stored(&db, account).await, complete);
+    assert_eq!(pushed(&mut rx), complete);
+    assert_eq!(json!(edits(&mut told)), json!([only(1), only(2), only(3)]));
+
+    // The same again adds nothing.
+    l.apply(&mut Offline, &same).await.unwrap();
+    assert_eq!(pushed(&mut rx), complete);
+    assert_eq!(json!(edits(&mut told)), json!([]));
+
+    // One missing part is enough. The event has the others too.
+    for part in [
+        "forward_from_id=NULL",
+        "raw_data='{\"entities\": [], \"forward_from_name\": \"Test Channel\"}'",
+        "raw_data='{\"entities\": [], \"forward_origin\": {\"chat_id\": -1000000000025, \"message_id\": 42}}'",
+    ] {
+        run(&db, format!("UPDATE messages SET {part} WHERE id=1")).await;
+        l.apply(&mut Offline, &same).await.unwrap();
+        assert_eq!(stored(&db, account).await, complete, "{part}");
+        assert_eq!(json!(edits(&mut told)), json!([only(1)]), "{part}");
+    }
+    assert_eq!((versions(&db).await, l.stats().edits_applied), (0, 0));
+
+    // A duplicate can fill an empty text too. The event has the stored text.
+    run(&db, NOTHING.into()).await;
+    run(&db, "UPDATE messages SET text='' WHERE id=1".into()).await;
+    l.apply(&mut Offline, &same).await.unwrap();
+    assert_eq!(stored(&db, account).await, complete);
+    assert_eq!(json!(edits(&mut told)), json!([only(1), only(2), only(3)]));
+}
+
+/// The rest of a cut text can also bring the id of a source that no chat of
+/// this account named before.
+async fn a_cut_text_gets_its_origin(db: Database, own: bool) {
+    let cfg = config(&[]);
+    let scope = || cfg.for_account(1).unwrap();
+    let other = Listener::open(db.clone(), scope(), 200).await.unwrap();
+    let mut l = Listener::open(db.clone(), scope(), 100).await.unwrap();
+    let (account, stranger) = (l.account_id(), other.account_id());
+    assert_ne!(account, stranger);
+    let forward = |text, part| {
+        let mut m = files::rich(2, text, part, None);
+        m.fwd_from = Some(header(Some(21), None).into());
+        m
+    };
+    let mut files = files::Slow::new(0);
+    files.texts = vec![forward("The north lot", false)];
+    let feed = [vec![new(forward("The north", true))]];
+    files::beside(&mut l, &files, feed, files.starts(1)).await;
+    drop(l);
+    // An earlier release did not store the id.
+    run(&db, "UPDATE messages SET forward_from_id=NULL".into()).await;
+    run(&db, USERS.into()).await;
+    run(&db, chats(if own { account } else { stranger })).await;
+
+    files.permits.add_permits(1);
+    let mut l = Listener::open(db.clone(), scope(), 100).await.unwrap();
+    assert_eq!(l.account_id(), account);
+    let mut rx = l.subscribe();
+    let shown = async {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
+        event.await.expect("an event").unwrap()
+    };
+    let event = files::beside(&mut l, &files, [], shown).await;
+    let mut data = json!({"chat_id":7,"message_id":2,"new_text":"The north lot",
+        "edit_date":null,"edit_hide":0,"forward_from_id":21,"metadata_only":true});
+    let mut name = Value::Null;
+    if own {
+        name = json!("Own Contact");
+        data["forward_from_name"] = name.clone();
+    }
+    assert_eq!(
+        event,
+        json!({"type":"edit","account_id":account,"data":data})
+    );
+    assert_eq!(
+        json!(stored(&db, account).await),
+        json!([[2, 21, name, null]])
+    );
+}
+
+async fn the_rest_of_a_cut_text_names_its_origin_from_the_own_chats(db: Database) {
+    a_cut_text_gets_its_origin(db, true).await;
+}
+
+async fn the_rest_of_a_cut_text_takes_no_name_from_another_account(db: Database) {
+    a_cut_text_gets_its_origin(db, false).await;
+}
+
 macro_rules! on_both {
     ($($scenario:ident)*) => {
         mod sqlite {
@@ -707,4 +891,9 @@ on_both! {
     an_edit_shows_the_origin_it_adds
     a_held_edit_still_shows_the_origin_it_adds
     a_forward_without_a_source_is_no_plain_message
+    a_duplicate_from_another_origin_fills_no_gap
+    an_edit_from_another_origin_fills_no_gap
+    a_duplicate_tells_open_pages_the_origin_it_adds
+    the_rest_of_a_cut_text_names_its_origin_from_the_own_chats
+    the_rest_of_a_cut_text_takes_no_name_from_another_account
 }

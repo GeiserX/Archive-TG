@@ -732,6 +732,61 @@ handle({json.dumps({"type": "new_message", "chat_ref": "r7", "message": message}
         shown = "messages.value.map(m => [m.id, hasForwardHeader(m), getForwardName(m)])"
         self.assertEqual(_run(shown, self._FORWARD_HEADER, prelude), [[6, True, "Test Channel"]])
 
+    def test_a_message_that_comes_twice_shows_the_source_it_adds(self) -> None:
+        """The listener sends a source that the archive lacked alone, and the new
+        message again. A loaded row ignores the second one in every view, so the
+        first one must bring the header, without a second row or an edit mark."""
+        row = {"id": 5, "text": "passed on", "edit_date": None, "version_count": 0, "raw_data": {"entities": []}}
+        raw = {"entities": [], **{key: self._FORWARD[key] for key in ("forward_from_name", "forward_origin")}}
+        source = {
+            "type": "edit",
+            "chat_ref": "r7",
+            "message_id": 5,
+            "new_text": "passed on",
+            "edit_date": None,
+            "edit_hide": 0,
+            "metadata_only": True,
+            **self._FORWARD,
+        }
+        message = {**row, "forward_from_id": self._FORWARD["forward_from_id"], "raw_data": raw}
+        again = {"type": "new_message", "chat_ref": "r7", "message": message}
+        prelude = f"""
+let pinnedWindow, filtered, searching
+const messages = {{ value: [] }}, pinnedMessages = {{ value: [] }}
+const hidePendingMedia = {{ value: false }}, hideServiceMessages = {{ value: false }}
+const viewingPinnedWindow = {{ get value() {{ return pinnedWindow }} }}
+const messageFilterOn = () => filtered, messageSearchActive = () => searching
+const messagesContainer = {{ value: null }}, unseenMessageCount = {{ value: 0 }}
+const messageWindowIsContiguous = {{ value: false }}, mediaRevision = {{ value: 0 }}
+const messageIdKey = (msg) => msg.id
+const messageBelongsToCurrentTopic = () => true, isNearMessageBottom = () => false
+const notificationPermission = {{ value: 'denied' }}
+const handle = (data) => {{
+    switch (data.type) {{
+        {_block("case 'new_message':", "case 'reaction':")}
+    }}
+}}
+const show = (view, frames) => {{
+    pinnedWindow = view === 'jump'
+    filtered = view === 'filter'
+    searching = view === 'search'
+    messages.value = [{json.dumps(row)}]
+    pinnedMessages.value = [{json.dumps(row)}]
+    frames.forEach(handle)
+    return [messages, pinnedMessages].map(list => list.value.map(
+        m => [m.id, hasForwardHeader(m), getForwardName(m), m.edit_date, m.version_count]))
+}}
+"""
+        declarations = (*self._FORWARD_HEADER, "const upsertMessages = (incomingMessages, ")
+        views = ["chat", "jump", "filter", "search"]
+        shown = f"{json.dumps(views)}.map(view => show(view, {json.dumps([source, again])}))"
+        named = [[5, True, "Test Channel", None, 0]]
+        self.assertEqual(_run(shown, declarations, prelude), [[named, named]] * len(views))
+        # The new message alone changes no loaded row.
+        shown = f"{json.dumps(views)}.map(view => show(view, {json.dumps([again])}))"
+        bare = [[5, False, None, None, 0]]
+        self.assertEqual(_run(shown, declarations, prelude), [[bare, bare]] * len(views))
+
 
 class TestThePanelAndTheSheet(unittest.TestCase):
     """E: beside the chat on a wide screen, a bottom sheet on a phone."""
