@@ -209,8 +209,7 @@ pub async fn discard(
     let s = slot(&params)?;
     one(&admin.db, &user, s).await?;
     macro_rules! remove {
-        ($pool:expr) => {{
-            let mut tx = begin_viewer_write($pool).await?;
+        ($tx:ident) => {{
             for sql in [
                 "DELETE FROM draft_versions WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
                 "DELETE FROM drafts WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
@@ -220,13 +219,28 @@ pub async fn discard(
                     .bind(s.chat)
                     .bind(s.top)
                     .bind(s.peer)
-                    .execute(&mut *tx)
+                    .execute(&mut *$tx)
                     .await?;
             }
-            tx.commit().await?;
+            $tx.commit().await?;
         }};
     }
-    with_pool!(admin.db, pool, remove!(pool));
+    match &admin.db {
+        Database::Sqlite(pool) => {
+            let mut tx = begin_viewer_write(pool).await?;
+            remove!(tx);
+        }
+        Database::Postgres(pool) => {
+            let mut tx = begin_viewer_write(pool).await?;
+            // The lock of ta-listener's `writer`: a discard and a change of the
+            // same draft run one after the other.
+            sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
+                .bind(s.account)
+                .execute(&mut *tx)
+                .await?;
+            remove!(tx);
+        }
+    }
     admin.record("draft_discarded", "/api/drafts").await?;
     Ok(Json(json!({"success":true})))
 }

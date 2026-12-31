@@ -71,7 +71,7 @@ The `LISTEN_*` switches and `REACTION_DEBOUNCE_SECONDS` take effect only when `E
 | `LISTEN_DELETIONS` | `false` | Process deletions. When off, deletions are only counted. |
 | `DELETION_MODE` | `soft` | `soft` marks a message deleted and keeps it. `hard` removes it. Also governs the `SYNC_DELETIONS_EDITS` pass of the scheduled backup. |
 | `LISTEN_DRAFTS` | `false` | Keep unsent drafts and their earlier versions. See [Unsent drafts](#drafts). |
-| `DRAFT_RETENTION_DAYS` | `7` | How many days a lost draft and the earlier versions of a draft stay. Then they are deleted. |
+| `DRAFT_RETENTION_DAYS` | `7` | How many days a lost draft and the earlier versions of a draft stay, from `1` to `36500`. Then they are deleted. |
 | `LISTEN_CHAT_ACTIONS` | `true` | Save service messages such as joins, leaves, title and photo changes. |
 | `LISTEN_REACTIONS` | `true` | Capture per-emoji reaction counts live. |
 | `REACTION_DEBOUNCE_SECONDS` | `1.5` | How often buffered reaction updates are written. Values below `0.1` are raised to `0.1`. |
@@ -166,9 +166,11 @@ LISTEN_DRAFTS=true
 DRAFT_RETENTION_DAYS=7
 ```
 
-`DRAFT_RETENTION_DAYS` is a whole number of days, at least 1. Drafts follow the same [chat rules](#which-chats-it-follows) as messages: a draft in a chat you exclude is never stored.
+`DRAFT_RETENTION_DAYS` is a whole number of days from 1 to 36,500, and 7 by default. Any other value stops startup with an error. Drafts follow the same [chat rules](#which-chats-it-follows) as messages: a draft in a chat you exclude is never stored.
 
-Only the owner sees drafts in the viewer, that is, the master login or a proxy admin. Viewer accounts, share links and anonymous visitors get nothing. Drafts are not messages: they are in no search result, statistic, export, webhook or notification. See [Unsent drafts in the viewer](../viewer/using-the-viewer.md#drafts).
+Only the owner sees drafts in the viewer, that is, the master login or a proxy admin. Viewer accounts, share links and anonymous visitors get nothing. Drafts are not messages: they are in no search result, statistic, message export, share link, webhook or notification. See [Unsent drafts in the viewer](../viewer/using-the-viewer.md#drafts).
+
+Drafts are in the archive database, in two tables of their own, `drafts` and `draft_versions`. So a full copy of the database, such as a SQLite file copy or a `pg_dump`, holds every draft that was not discarded or deleted before the copy. [Merging two archives](../operations/maintenance.md#merge-two-archives) copies the drafts too. A copy you made earlier keeps its drafts, also after the archive deletes them.
 
 ### Which versions are kept { #draft-versions }
 
@@ -188,15 +190,15 @@ A text equal to the newest version adds nothing. A draft keeps at most 20 versio
 
 | Case | What happens |
 |------|--------------|
-| You send the draft | The listener deletes the draft and all its versions, because the message is now in the chat. A small change right before you send still counts as the same text. So does the first part of a long text that Telegram splits. Another message, such as a short "ok" from a second device, does not delete the draft. |
+| You send the draft | The listener deletes the draft and all its versions, because the message is now in the chat. A small change right before you send still counts as the same text. So does the first part of a long text that Telegram splits. The message must come from the same field: the same text sent in another topic, or in another chat inside Saved Messages, deletes nothing. An old message that an import or a backup adds later deletes nothing either. Another message, such as a short "ok" from a second device, does not delete the draft. |
 | The draft disappears and was not sent | It becomes a lost draft. The text and its versions stay for `DRAFT_RETENTION_DAYS` days, and are then deleted. |
 | The draft stays in Telegram | The current text stays too, for any length of time. Each earlier version is deleted `DRAFT_RETENTION_DAYS` days after it was kept. |
 | The owner discards it in the viewer | The archive deletes the draft and all its versions. Telegram keeps its own copy, so a draft that is still in the message field comes back after the next change or within an hour. |
 | You exclude the chat with [`EXCLUDE_DELETE_EXISTING=true`](choosing-chats.md#changing-filters-later) | The drafts of that chat are deleted with the rest of the chat. |
 
-The listener deletes expired drafts when it starts and then once an hour. It does so also after you turn `LISTEN_DRAFTS` off.
+The listener deletes expired drafts when it starts and then once an hour, but only while `LISTEN_DRAFTS` is on. When you turn it off, the listener stops asking Telegram for drafts and writes nothing to the draft tables. The drafts it stored stay, also after `DRAFT_RETENTION_DAYS`. The owner can still read and discard them in the viewer. Turn `LISTEN_DRAFTS` on again to continue the automatic deletion.
 
-When the listener starts, and then once an hour, it asks Telegram for the list of all current drafts. Drafts written while it was off are added, and a draft that disappeared in that time becomes a lost draft, unless the archive holds the message you sent. If Telegram refuses the request, the log has one warning and the listener goes on.
+When the listener starts, and then once an hour, it asks Telegram for the list of all current drafts. Drafts written while it was off are added, and a draft that disappeared in that time becomes a lost draft, unless the archive holds the message you sent. This covers every draft: in chats, in forum topics and in the chats inside Saved Messages. If Telegram refuses the request, the log has one warning and the listener goes on.
 
 ### What Telegram does not share { #draft-limits }
 

@@ -1984,6 +1984,41 @@ async fn postgres_drafts_are_listed_read_and_discarded() {
         .unwrap();
     let db = Database::Postgres(pool.clone());
     db.migrate().await.unwrap();
-    drafts_are_listed_read_and_discarded(db).await;
+    drafts_are_listed_read_and_discarded(db.clone()).await;
+    a_discard_waits_for_the_listener(db, &pool).await;
     pool.close().await;
+}
+
+/// The listener holds the lock of the account while it writes a draft and its
+/// version. A discard at that moment takes both away, and leaves no version.
+async fn a_discard_waits_for_the_listener(db: Database, pool: &sqlx::PgPool) {
+    let app = router(db).layer(Extension(master()));
+    let mut listener = pool.begin().await.unwrap();
+    let locked: i32 = sqlx::query_scalar("SELECT id FROM accounts WHERE id=1 FOR UPDATE")
+        .fetch_one(&mut *listener)
+        .await
+        .unwrap();
+    assert_eq!(locked, 1);
+    let path = "/api/drafts?account_id=1&chat_id=7&top_msg_id=3";
+    let discard = call(&app, "DELETE", path, Value::Null, 200);
+    tokio::pin!(discard);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(500), &mut discard).await;
+    assert!(early.is_err(), "the discard did not wait");
+    sqlx::query(
+        "INSERT INTO draft_versions(account_id,chat_id,top_msg_id,text,char_count,reason,captured_at,expires_at)
+         VALUES (1,7,3,'topic again',11,'checkpoint','2026-01-04 00:00:00','2026-01-11 00:00:00')",
+    )
+    .execute(&mut *listener)
+    .await
+    .unwrap();
+    listener.commit().await.unwrap();
+    discard.await;
+    for table in ["drafts", "draft_versions"] {
+        let sql = format!("SELECT count(*) FROM {table} WHERE account_id=1 AND chat_id=7");
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
 }

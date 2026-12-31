@@ -41,7 +41,7 @@ const assert = require('node:assert/strict')
 const { ref, computed, watch, nextTick } = Vue
 globalThis.HTMLElement = class {}
 const REQUESTS = [], TOASTS = [], OPENED = [], CONFIRMS = [], COPIED = []
-let CONFIRM = true, STATUS = 200, CLIPBOARD = true
+let CONFIRM = true, STATUS = 200, CLIPBOARD = true, HELD = null
 const ROWS = []
 let VERSIONS = []
 globalThis.document = {
@@ -60,6 +60,7 @@ const fetch = async (url, options = {}) => {
     const row = ROWS.findIndex(d => keyOf(d) === slot)
     if (STATUS === 200 && options.method === 'DELETE') ROWS.splice(row, 1)
     const body = at.pathname === '/api/drafts' ? { drafts: ROWS.map(d => ({ ...d })) } : { draft: { ...ROWS[row] }, versions: VERSIONS }
+    if (HELD && at.pathname === '/api/drafts/versions') await HELD
     return { ok: STATUS === 200, status: STATUS, json: async () => body }
 }
 const isAuthenticated = ref(true)
@@ -361,5 +362,58 @@ def test_a_live_signal_reads_the_drafts_again() -> None:
         assert.deepEqual(REQUESTS, ['GET /api/drafts',
             'GET /api/drafts/versions?account_id=1&chat_id=7&top_msg_id=0&saved_peer_id=0'])
         assert.equal(draftEntries.value[0].text, 'a newer text')
+        """
+    )
+
+
+@pytest.mark.parametrize("listed", ["true", "false"])
+def test_a_draft_that_disappears_leaves_the_versions(listed: str) -> None:
+    """It was sent, discarded or deleted. The page then holds its text no longer."""
+    _run(
+        f"""
+        const listed = {listed}
+        VERSIONS = [version(1, 'a long text', 'initial')]
+        ROWS.push(draft(), draft({{ chat_id: 8, chat_ref: 'two', latest_text: 'elsewhere' }}))
+        userRole.value = 'master'
+        selectedChat.value = {{ ref: 'one' }}
+        await settle()
+        if (listed) openDrafts()
+        await settle()
+        await press('Versions', listed ? 1 : 0)
+        assert.equal(draftEntries.value[0].text, 'a long text')
+        // Another draft disappears: this one stays open.
+        const other = ROWS.pop()
+        await loadDrafts()
+        assert.ok(draftView.value)
+        ROWS.splice(0, 1, other)
+        REQUESTS.length = 0
+        draftsChanged()
+        await new Promise(done => setTimeout(done, 600))
+        await settle()
+        assert.deepEqual(REQUESTS, ['GET /api/drafts'], 'nobody asks for its versions')
+        assert.deepEqual([draftView.value, draftVersions.value, draftsOpen.value], [null, [], listed])
+        assert.ok(!shown().includes('a long text'))
+        """
+    )
+
+
+def test_a_late_answer_does_not_bring_a_gone_draft_back() -> None:
+    _run(
+        """
+        VERSIONS = [version(1, 'a long text', 'initial')]
+        ROWS.push(draft())
+        userRole.value = 'master'
+        selectedChat.value = { ref: 'one' }
+        await settle()
+        let release
+        HELD = new Promise(done => { release = done })
+        await press('Versions')
+        assert.deepEqual(draftVersions.value, [], 'the answer is on its way')
+        ROWS.length = 0
+        await loadDrafts()
+        release()
+        await settle()
+        assert.deepEqual([draftView.value, draftVersions.value, draftsOpen.value], [null, [], false])
+        assert.equal(shown(), '')
         """
     )

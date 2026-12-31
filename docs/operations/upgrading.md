@@ -389,7 +389,7 @@ docker compose exec telegram-backup alembic current
 
 10.4 creates two empty tables, `drafts` and `draft_versions`, for [unsent drafts](../configuration/listener.md#drafts). It changes no existing table, so this step is quick. It runs on the first start, also while `LISTEN_DRAFTS` is off.
 
-- **PostgreSQL.** The role that migrates must be able to create tables in the schema. If it cannot, startup stops with an error that says so, and the archive stays at 044. A viewer with a role of its own needs `SELECT` and `DELETE` on both tables. With a role that only reads, the owner can see drafts but cannot discard them.
+- **PostgreSQL.** The role that migrates must be able to create tables in the schema. If it cannot, startup stops with an error that says so, and the archive stays at 044. A viewer with a role of its own needs `SELECT` and `DELETE` on both tables, and `UPDATE` on `accounts`: a discard locks the account row, so that it never runs at the same time as a write of the listener. With a role that only reads, the owner can see drafts but cannot discard them.
 - **Back to 10.3.x or older 10.x.** These releases refuse an archive at revision 045. Restore the backup you took before the upgrade.
 - **Back to 9.x.** Follow [Roll back to 9.x](#rollback-100).
 

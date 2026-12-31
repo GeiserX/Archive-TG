@@ -210,6 +210,11 @@ pub fn message_snapshot(message: &Value) -> Value {
     if let Some(author) = nonempty(&message["post_author"]) {
         raw["post_author"] = author.into();
     }
+    // The chat inside Saved Messages. A draft in one of them needs it to find
+    // the message it became.
+    if let Some(peer) = message["saved_peer_id"].as_i64() {
+        raw["saved_peer_id"] = peer.into();
+    }
     if let Some(from) = nonempty(&message["fwd_from"]["from_name"]) {
         raw["forward_from_name"] = from.into();
     }

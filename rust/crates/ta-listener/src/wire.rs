@@ -311,6 +311,7 @@ impl Message<'_> {
                 input["message"] = json!(m.message);
                 // The signature of a channel post or an anonymous admin, as the sweep keeps it.
                 input["post_author"] = json!(m.post_author);
+                input["saved_peer_id"] = json!(m.saved_peer_id.as_ref().map(marked));
                 input["edit_date"] = json!(self.edit_date().map(|d| d.format("%FT%T").to_string()));
                 input["edit_hide"] = m.edit_hide.into();
                 input["entities"] = m.entities.iter().flatten().map(entity).collect();

@@ -138,9 +138,11 @@ fn history_and_live_keep_nested_formatting_and_use_only_current_diff_text() {
     assert_eq!(button["text"]["text"]["webpage_id"], 7);
 
     message.message = "wire".into();
+    message.saved_peer_id = Some(t::PeerChat { chat_id: 21 }.into());
     let row = ta_messages::message_snapshot(&regular(&message, &Names::default()).unwrap());
     assert_eq!(row["text"], "wire");
     assert!(row["raw_data"].get("rich_message").is_none());
+    assert_eq!(row["raw_data"]["saved_peer_id"], -21);
 }
 
 #[test]

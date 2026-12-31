@@ -106,17 +106,19 @@ impl<'a> Listener<'a> {
                 None => std::future::pending().await,
             }
         };
-        let drafts = self.config.base.listener.listen_drafts;
-        let lists = self.drafts.requests(account.backup());
-        // Also with LISTEN_DRAFTS off: what it stored still expires.
-        let sweeper = self.draft_sweeper();
+        let work = self.draft_work(account.backup());
+        let drafts = async {
+            match work {
+                Some(work) => work.await,
+                None => std::future::pending().await,
+            }
+        };
         let result = tokio::select! {
             result = self.drive(&mut source, client, shutdown) => result,
             () = ta_assets::emoji::listen(&db, &root, account.backup()), if enabled => unreachable!(),
             () = names => unreachable!(),
             () = files => unreachable!(),
-            () = lists, if drafts => unreachable!(),
-            () = sweeper.run() => unreachable!(),
+            () = drafts => unreachable!(),
         };
         result
     }

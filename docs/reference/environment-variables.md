@@ -47,7 +47,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `DOWNLOAD_MEDIA_TYPES` | empty | backup |  | <span id="download_media_types"></span>Media types to download. Empty downloads every type. |
 | `DOWNLOAD_TIMEOUT_SECONDS` | `3600` | backup |  | <span id="download_timeout_seconds"></span>Time limit for one download attempt by the backup. 0 turns the limit off. Live listener downloads have no time limit, as in 9.x. |
 | `DOWNLOAD_YOUTUBE_VIDEOS` | `false` | backup |  | <span id="download_youtube_videos"></span>Download the video file of a YouTube link preview. |
-| `DRAFT_RETENTION_DAYS` | `7` | backup |  | <span id="draft_retention_days"></span>Whole days, at least 1, that LISTEN_DRAFTS keeps a lost draft and the earlier versions of a draft. Then they are deleted. |
+| `DRAFT_RETENTION_DAYS` | `7` | backup |  | <span id="draft_retention_days"></span>Whole days, from 1 to 36,500, that LISTEN_DRAFTS keeps a lost draft and the earlier versions of a draft. Then they are deleted. Nothing is deleted while LISTEN_DRAFTS is off. |
 | `ENABLE_LISTENER` | `true` | backup |  | <span id="enable_listener"></span>Follow new messages, edits and deletions in real time between scheduled runs. |
 | `ENABLE_NOTIFICATIONS` | `false` | viewer |  | <span id="enable_notifications"></span>Legacy. Notifications are on when this is true or PUSH_NOTIFICATIONS is basic or full. |
 | `EVENT_WEBHOOK_BODY_TEMPLATE` | empty | backup |  | <span id="event_webhook_body_template"></span>Request body template. Empty sends the built-in JSON body. |

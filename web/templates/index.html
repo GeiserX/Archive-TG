@@ -24580,6 +24580,13 @@
                         if (request !== draftsRequest) return
                         drafts.value = rows
                         draftsError.value = ''
+                        // The open draft was sent, discarded or deleted: its text
+                        // leaves the screen, and an answer on its way is dropped.
+                        const open = draftView.value
+                        if (open && !rows.some(d => draftKey(d) === draftKey(open))) {
+                            draftVersions.value = []
+                            backFromDrafts()
+                        }
                     } catch (e) {
                         if (request === draftsRequest) draftsError.value = t('Could not load the drafts.')
                     }

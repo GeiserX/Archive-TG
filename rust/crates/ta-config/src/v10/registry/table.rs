@@ -208,7 +208,7 @@ pub(super) static SETTINGS: &[Setting] = &[
     row(
         "DRAFT_RETENTION_DAYS",
         Some("7"),
-        "Whole days, at least 1, that LISTEN_DRAFTS keeps a lost draft and the earlier versions of a draft. Then they are deleted.",
+        "Whole days, from 1 to 36,500, that LISTEN_DRAFTS keeps a lost draft and the earlier versions of a draft. Then they are deleted. Nothing is deleted while LISTEN_DRAFTS is off.",
     )
     .backup(),
     row(

@@ -46,6 +46,8 @@ With PostgreSQL there is no `.db`, `-wal`, `-shm` or `.push-secret` file. The bu
 
 The database holds more than messages. Viewer accounts, login sessions, share tokens, the audit log, the Web Push VAPID keys and settings are all stored there. Restoring the database restores all of them.
 
+With [`LISTEN_DRAFTS=true`](../configuration/listener.md#drafts) the database also holds unsent drafts, in the tables `drafts` and `draft_versions`. They are in no message export, search result, statistic or share link. But a copy of the whole database, as a SQLite file or a `pg_dump`, includes every draft that was not discarded or deleted before the copy, and so does a [merge](maintenance.md#merge-two-archives). A snapshot keeps its drafts for as long as you keep the snapshot.
+
 ## What to copy
 
 | Item | Why |
@@ -62,7 +64,7 @@ You can leave out `media/.thumbs/`. The viewer rebuilds thumbnails on demand.
 Deduplication is on by default. With it, media folders hold relative symlinks into `_shared/`. Use a tool that copies symlinks as symlinks: `rsync -a`, `cp -a` or `tar`. A tool that follows symlinks stores every shared file once per chat, and a tool that skips them leaves the chat folders empty.
 
 !!! warning "The copy is as sensitive as your Telegram account"
-    The session files give full access to the Telegram account. The database dump carries viewer password hashes and the VAPID private key. Keep backups on storage only you can read, and encrypt them when they leave the machine.
+    The session files give full access to the Telegram account. The database carries viewer password hashes, the VAPID private key and any unsent drafts. Keep backups on storage only you can read, and encrypt them when they leave the machine.
 
 ## Take a backup
 

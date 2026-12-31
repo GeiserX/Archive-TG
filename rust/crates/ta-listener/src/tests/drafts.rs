@@ -37,9 +37,17 @@ scenarios! {
     a_draft_emptied_after_its_message_leaves_nothing
     another_message_leaves_the_draft_alone
     each_topic_has_its_own_draft
-    excluded_chats_and_other_accounts
+    no_filter_lets_an_excluded_draft_in
+    each_account_has_its_own_draft
+    a_message_takes_only_the_draft_of_its_field
+    a_comment_takes_one_draft
+    an_answer_on_its_way_brings_no_sent_draft_back
+    an_imported_message_takes_no_newer_draft
+    nothing_touches_drafts_while_they_are_off
+    a_version_never_outlives_its_draft
     an_active_draft_does_not_expire
     the_list_of_telegram_corrects_the_archive
+    a_missing_thread_is_gone_however_many_are_listed
     an_old_list_changes_nothing_newer
 }
 
@@ -95,6 +103,28 @@ fn sent(chat: i64, id: i32, body: &str) -> t::Message {
     (m.out, m.message) = (true, body.into());
     m.date = i32::try_from(Utc::now().timestamp()).unwrap();
     m
+}
+
+/// The header of an answer to message `id`, or of a message in topic `id`.
+fn answer(id: i32, forum_topic: bool) -> e::MessageReplyHeader {
+    t::MessageReplyHeader {
+        reply_to_scheduled: false,
+        forum_topic,
+        quote: false,
+        reply_to_msg_id: Some(id),
+        reply_to_peer_id: None,
+        reply_from: None,
+        reply_media: None,
+        reply_to_top_id: None,
+        quote_text: None,
+        quote_entities: None,
+        quote_offset: None,
+        todo_item_id: None,
+        poll_option: None,
+        quote_rich: None,
+        reply_to_ephemeral: false,
+    }
+    .into()
 }
 
 async fn live(l: &mut Listener<'_>, updates: Vec<e::Update>) {
@@ -294,7 +324,7 @@ async fn a_draft_emptied_after_its_message_leaves_nothing(db: Database) {
     assert_eq!(drafts(&db).await, "");
     // A message of last week does not take the draft of today away.
     type_at(&mut l, 7, DRAFT, 0).await;
-    run(&db, "UPDATE messages SET created_at='2026-01-01 00:00:00'").await;
+    run(&db, "UPDATE messages SET date='2020-01-01 00:00:00.000000'").await;
     live(&mut l, vec![update(7, empty()).into()]).await;
     assert_eq!(drafts(&db).await, format!("cleared:{DRAFT}"));
 }
@@ -339,63 +369,256 @@ async fn each_topic_has_its_own_draft(db: Database) {
         ORDER BY top_msg_id,saved_peer_id";
     assert_eq!(list(&db, slots).await, "0/0,0/21,5/0");
     let mut m = sent(GROUP, 30, DRAFT);
-    let header = t::MessageReplyHeader {
-        reply_to_scheduled: false,
-        forum_topic: true,
-        quote: false,
-        reply_to_msg_id: Some(5),
-        reply_to_peer_id: None,
-        reply_from: None,
-        reply_media: None,
-        reply_to_top_id: None,
-        quote_text: None,
-        quote_entities: None,
-        quote_offset: None,
-        todo_item_id: None,
-        poll_option: None,
-        quote_rich: None,
-        reply_to_ephemeral: false,
-    };
-    m.reply_to = Some(header.into());
+    m.reply_to = Some(answer(5, true));
     let envelope = batch(vec![new(m)], vec![], chats);
     l.apply(&mut Files, &envelope).await.unwrap();
     assert_eq!(list(&db, slots).await, "0/0,0/21");
 }
 
-async fn excluded_chats_and_other_accounts(db: Database) {
-    let cfg = config(&[
-        ("LISTEN_DRAFTS", "true"),
-        ("GLOBAL_EXCLUDE_CHAT_IDS", "8"),
-        ("EXCLUDE_CHAT_TITLE_PATTERNS", "Secret*"),
-    ]);
-    let mut l = open(&db, &cfg, 100).await;
-    let mut other = open(&db, &cfg, 200).await;
+/// Each filter holds for a live draft and for one that only the complete list
+/// has. Every check starts with a listener that saw no change yet: the list
+/// skips the drafts that changed since its request.
+async fn no_filter_lets_an_excluded_draft_in(db: Database) {
     let named = |id, name: &str| {
         let mut user = values::user(id, "");
         user.first_name = Some(name.into());
         e::User::User(user)
     };
-    let updates = [7, 8, 9].map(|chat| update(chat, text(DRAFT, 1_700_000_000)).into());
-    let users = vec![named(7, "Ana"), named(8, "Bob"), named(9, "Secret club")];
-    let envelope = batch(updates.to_vec(), users.clone(), vec![]);
-    l.apply(&mut Files, &envelope).await.unwrap();
-    other.apply(&mut Files, &envelope).await.unwrap();
-    let chats = "SELECT CAST(chat_id AS TEXT) FROM drafts ORDER BY account_id";
-    assert_eq!(list(&db, chats).await, "7,7");
-    // The complete list obeys the same rules.
-    let mut list_of = all([7, 8, 9]
-        .map(|chat| update(chat, text(DRAFT, 1_700_000_000)))
-        .to_vec());
-    list_of.users = users;
-    let at = Utc::now().naive_utc();
-    l.apply_drafts(&list_of, at).await.unwrap();
-    assert_eq!(list(&db, chats).await, "7,7");
+    let users = vec![named(7, "Ana"), named(8, "Secret club")];
+    let both = [7, 8].map(|chat| update(chat, text(DRAFT, 1_700_000_000)));
+    let chats = "SELECT CAST(chat_id AS TEXT) FROM drafts ORDER BY chat_id";
+    for (filter, kept) in [
+        (("GLOBAL_EXCLUDE_CHAT_IDS", "8"), "7"),
+        (("PRIVATE_EXCLUDE_CHAT_IDS", "8"), "7"),
+        (("PRIVATE_INCLUDE_FOLDER_IDS", "1"), "7"),
+        (("EXCLUDE_CHAT_TITLE_PATTERNS", "Secret*"), "7"),
+        (("SKIP_TOPIC_IDS", "8:1"), "7"),
+        // Without a filter both are kept, so each line above can fail.
+        (("CHAT_TYPES", "private"), "7,8"),
+    ] {
+        let cfg = config(&[("LISTEN_DRAFTS", "true"), filter]);
+        let folder = ta_config::FolderIncludeSnapshot {
+            private_ids: [7].into(),
+            ..Default::default()
+        };
+        let account = cfg.for_account(1).unwrap();
+        account.update_folder_resolved_chat_ids(folder);
+        let mut l = open(&db, &cfg, 100).await;
+        let mut complete = all(both.to_vec());
+        complete.users = users.clone();
+        let at = Utc::now().naive_utc();
+        l.apply_drafts(&complete, at).await.unwrap();
+        assert_eq!(list(&db, chats).await, kept, "list, {filter:?}");
+        run(&db, "DELETE FROM drafts").await;
+        let mut l = open(&db, &cfg, 100).await;
+        let updates = both.clone().map(e::Update::from).to_vec();
+        let envelope = batch(updates, users.clone(), vec![]);
+        l.apply(&mut Files, &envelope).await.unwrap();
+        assert_eq!(list(&db, chats).await, kept, "live, {filter:?}");
+        run(&db, "DELETE FROM drafts").await;
+    }
+}
+
+async fn each_account_has_its_own_draft(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    let mut other = open(&db, &cfg, 200).await;
+    for l in [&mut l, &mut other] {
+        type_at(l, 7, DRAFT, 0).await;
+    }
     // One account sends its text. The other one still has it.
     live(&mut l, vec![new(sent(7, 1, DRAFT))]).await;
     let accounts = "SELECT CAST(account_id AS TEXT) FROM drafts";
     assert_eq!(list(&db, accounts).await, other.account_id().to_string());
     let accounts = "SELECT CAST(account_id AS TEXT) FROM draft_versions";
     assert_eq!(list(&db, accounts).await, other.account_id().to_string());
+}
+
+/// The fields of Saved Messages: the main one, and those of two chats inside.
+const SAVED: i64 = 100;
+const FIELDS: &str = "SELECT CAST(chat_id AS TEXT)||'/'||CAST(top_msg_id AS TEXT)||'/'
+    ||CAST(saved_peer_id AS TEXT)||':'||status FROM drafts ORDER BY chat_id,top_msg_id,saved_peer_id";
+
+/// The same text a minute ago in several fields: `(chat, topic, inner chat)`.
+async fn type_same(l: &mut Listener<'_>, fields: &[(i64, Option<i32>, Option<i64>)]) {
+    let at = Utc::now().naive_utc() - TimeDelta::seconds(60);
+    for (chat, top, inner) in fields {
+        let mut draft = in_topic(*chat, *top, text(DRAFT, at.and_utc().timestamp()));
+        draft.saved_peer_id = inner.map(peer);
+        l.draft(&draft, &Peers::new(&[], &[]), at).await.unwrap();
+    }
+}
+
+/// Another program stores this message, and then Telegram lists no draft.
+async fn reconcile_after(db: &Database, m: t::Message) {
+    let off = config(&[]);
+    live(&mut open(db, &off, SAVED).await, vec![new(m)]).await;
+    let cfg = on();
+    let mut l = open(db, &cfg, SAVED).await;
+    let at = Utc::now().naive_utc();
+    l.apply_drafts(&all(vec![]), at).await.unwrap();
+}
+
+async fn a_message_takes_only_the_draft_of_its_field(db: Database) {
+    let cfg = on();
+    let same = [
+        (SAVED, None, None),
+        (SAVED, None, Some(21)),
+        (SAVED, None, Some(22)),
+    ];
+    for (inner, live_left, list_left) in [
+        (
+            None,
+            "100/0/21:active,100/0/22:active",
+            "100/0/21:cleared,100/0/22:cleared",
+        ),
+        // Telegram files the owner's own notes under the owner.
+        (
+            Some(SAVED),
+            "100/0/21:active,100/0/22:active",
+            "100/0/21:cleared,100/0/22:cleared",
+        ),
+        (
+            Some(21),
+            "100/0/0:active,100/0/22:active",
+            "100/0/0:cleared,100/0/22:cleared",
+        ),
+        (
+            Some(23),
+            "100/0/0:active,100/0/21:active,100/0/22:active",
+            "100/0/0:cleared,100/0/21:cleared,100/0/22:cleared",
+        ),
+    ] {
+        let mut m = sent(SAVED, 1, DRAFT);
+        m.saved_peer_id = inner.map(peer);
+        let mut l = open(&db, &cfg, SAVED).await;
+        type_same(&mut l, &same).await;
+        live(&mut l, vec![new(m.clone())]).await;
+        assert_eq!(list(&db, FIELDS).await, live_left, "live {inner:?}");
+        run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+        type_same(&mut l, &same).await;
+        reconcile_after(&db, m).await;
+        assert_eq!(list(&db, FIELDS).await, list_left, "list {inner:?}");
+        run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+    }
+}
+
+async fn a_comment_takes_one_draft(db: Database) {
+    // Outside a forum, a comment and an answer in the main field look the same.
+    let cfg = on();
+    let mut m = sent(SAVED, 9, DRAFT);
+    m.reply_to = Some(answer(5, false));
+    let mut l = open(&db, &cfg, SAVED).await;
+    let same = [(SAVED, None, None), (SAVED, Some(5), None)];
+    type_same(&mut l, &same).await;
+    live(&mut l, vec![new(m.clone())]).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    m.id = 10;
+    live(&mut l, vec![new(m.clone())]).await;
+    assert_eq!(list(&db, FIELDS).await, "");
+    run(&db, "DELETE FROM messages").await;
+    type_same(&mut l, &same).await;
+    reconcile_after(&db, m).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:cleared");
+}
+
+async fn an_answer_on_its_way_brings_no_sent_draft_back(db: Database) {
+    let cfg = on();
+    type_at(&mut open(&db, &cfg, 100).await, 7, DRAFT, -60).await;
+    // The request goes out now, so no change counts yet. Telegram answers with
+    // the draft, and before the answer is stored the message goes out.
+    let mut l = open(&db, &cfg, 100).await;
+    let then = Utc::now().timestamp() - 60;
+    let answer = all(vec![update(7, text(DRAFT, then))]);
+    live(&mut l, vec![new(sent(7, 1, DRAFT))]).await;
+    assert_eq!(drafts(&db).await, "");
+    let at = Utc::now().naive_utc();
+    l.apply_drafts(&answer, at).await.unwrap();
+    assert_eq!(drafts(&db).await, "");
+    assert_eq!(versions(&db).await, "");
+}
+
+async fn an_imported_message_takes_no_newer_draft(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    let mut old = sent(7, 1, DRAFT);
+    old.date -= 365 * 86_400;
+    type_at(&mut l, 7, DRAFT, -5).await;
+    reconcile_after(&db, old).await;
+    // Its row is new, its date is not.
+    let day = "SELECT CASE WHEN created_at>date THEN 'late' ELSE 'live' END FROM messages";
+    assert_eq!(list(&db, day).await, "late");
+    assert_eq!(drafts(&db).await, format!("cleared:{DRAFT}"));
+    assert_eq!(versions(&db).await, format!("initial:{DRAFT}"));
+    // The same when Telegram empties the draft while the listener runs.
+    type_at(&mut l, 7, DRAFT, 0).await;
+    live(&mut l, vec![update(7, empty()).into()]).await;
+    assert_eq!(drafts(&db).await, format!("cleared:{DRAFT}"));
+}
+
+/// The requests and deletions beside the updates, until `done` or a second.
+async fn work(db: &Database, config: &Config, done: &str) -> (String, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = AtomicUsize::new(0);
+    let mock = ta_telegram::mock::Mock::new(|_: &[u8]| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Err((400, "SYNTHETIC".into()))
+    });
+    let l = open(db, config, 100).await;
+    let work = l.draft_work(mock.backup());
+    let beside = async {
+        if let Some(work) = work {
+            work.await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let until = async {
+        while drafts(db).await != done {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        () = beside => unreachable!(),
+        () = until => {}
+        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+    }
+    let left = format!("{}|{}", drafts(db).await, versions(db).await);
+    (left, calls.load(Ordering::Relaxed))
+}
+
+async fn nothing_touches_drafts_while_they_are_off(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    let month = 30 * 86_400;
+    type_at(&mut l, 7, DRAFT, -month).await;
+    let at = Utc::now().naive_utc() - TimeDelta::seconds(month - 60);
+    let gone = update(7, empty());
+    l.draft(&gone, &Peers::new(&[], &[]), at).await.unwrap();
+    let kept = format!("cleared:{DRAFT}|initial:{DRAFT}");
+    let off = config(&[]);
+    assert_eq!(work(&db, &off, "").await, (kept, 0));
+    // The same rows and the same work, with the setting on.
+    let (left, calls) = work(&db, &cfg, "").await;
+    assert_eq!((left.as_str(), calls), ("|", 1));
+}
+
+async fn a_version_never_outlives_its_draft(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    type_at(&mut l, 7, DRAFT, 0).await;
+    type_at(&mut l, 8, DRAFT, 0).await;
+    run(&db, "DELETE FROM drafts WHERE chat_id=7").await;
+    let left = "SELECT CAST(chat_id AS TEXT) FROM draft_versions";
+    assert_eq!(list(&db, left).await, "8");
+    let orphan = "INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at)
+        VALUES(1,7,'x',1,'initial','2026-01-01 00:00:00','2026-01-08 00:00:00')";
+    let refused = match &db {
+        Database::Sqlite(p) => sqlx::query(orphan).execute(p).await.map(drop),
+        Database::Postgres(p) => sqlx::query(orphan).execute(p).await.map(drop),
+    };
+    let refused = refused.unwrap_err();
+    let kind = refused.as_database_error().unwrap().kind();
+    assert_eq!(kind, sqlx::error::ErrorKind::ForeignKeyViolation);
 }
 
 async fn an_active_draft_does_not_expire(db: Database) {
@@ -446,9 +669,8 @@ async fn the_list_of_telegram_corrects_the_archive(db: Database) {
         update(11, empty()),
     ]);
     l.apply_drafts(&list_of, at).await.unwrap();
-    // The list names no topic, so it does not say that this one is gone.
     let expected =
-        format!("active:written elsewhere,active:longer now,cleared:{DRAFT} 9,active:{DRAFT}");
+        format!("active:written elsewhere,active:longer now,cleared:{DRAFT} 9,cleared:{DRAFT}");
     assert_eq!(drafts(&db).await, expected);
     let kept = "SELECT reason FROM draft_versions WHERE chat_id=7 ORDER BY id";
     assert_eq!(list(&db, kept).await, "initial,checkpoint");
@@ -458,14 +680,43 @@ async fn the_list_of_telegram_corrects_the_archive(db: Database) {
     l.apply_drafts(&list_of, later).await.unwrap();
     let after = list(&db, "SELECT CAST(updated_at AS TEXT) FROM drafts").await;
     assert_eq!(before, after);
-    // Now it names one, but not this one.
-    let topics = all(vec![in_topic(10, Some(6), text("other topic", now))]);
-    l.apply_drafts(&topics, later).await.unwrap();
-    let status = "SELECT status FROM drafts ORDER BY chat_id,top_msg_id";
-    assert_eq!(
-        list(&db, status).await,
-        "cleared,cleared,cleared,cleared,active"
-    );
+}
+
+async fn a_missing_thread_is_gone_however_many_are_listed(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    let same = [
+        (10, Some(5), None),
+        (11, Some(5), None),
+        (11, Some(6), None),
+        (SAVED, None, Some(21)),
+    ];
+    type_same(&mut l, &same).await;
+    let now = Utc::now();
+    for (listed, expected) in [
+        // A draft in an unrelated chat, and in another topic of the same one.
+        (
+            vec![(11, 5), (11, 6)],
+            "10/5/0:cleared,11/5/0:active,11/6/0:active,100/0/21:cleared",
+        ),
+        (
+            vec![(11, 6)],
+            "10/5/0:cleared,11/5/0:cleared,11/6/0:active,100/0/21:cleared",
+        ),
+        // The last one disappears, and the list names no thread at all.
+        (
+            vec![],
+            "10/5/0:cleared,11/5/0:cleared,11/6/0:cleared,100/0/21:cleared",
+        ),
+    ] {
+        let mut l = open(&db, &cfg, SAVED).await;
+        let listed = listed
+            .into_iter()
+            .map(|(chat, top)| in_topic(chat, Some(top), text(DRAFT, now.timestamp())));
+        let list_of = all(listed.collect());
+        l.apply_drafts(&list_of, now.naive_utc()).await.unwrap();
+        assert_eq!(list(&db, FIELDS).await, expected);
+    }
 }
 
 async fn an_old_list_changes_nothing_newer(db: Database) {

@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS draft_versions (
     reason VARCHAR(16) NOT NULL,
     captured_at DATETIME NOT NULL,
     expires_at DATETIME NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    FOREIGN KEY (account_id, chat_id, top_msg_id, saved_peer_id)
+        REFERENCES drafts (account_id, chat_id, top_msg_id, saved_peer_id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS ix_drafts_account_updated ON drafts (account_id, updated_at DESC);

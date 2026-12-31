@@ -26,6 +26,8 @@ const WORTH_KEEPING: usize = 20;
 const LARGE_CUT: usize = 80;
 const LARGE_GROWTH: usize = 250;
 const CHECKPOINT: TimeDelta = TimeDelta::seconds(60);
+/// A draft that Telegram empties was sent if its message is not older than this.
+const JUST_SENT: TimeDelta = TimeDelta::seconds(15);
 /// The versions that one draft keeps.
 const VERSIONS: usize = 20;
 /// Telegram splits a long text into several messages. The first one has at
@@ -35,7 +37,8 @@ const SPLIT: usize = 500;
 /// It sends no update for a change that it made while the connection was lost.
 pub(crate) const REFRESH: Duration = Duration::from_secs(3600);
 
-/// The input field a draft belongs to. 0 stands for no thread and no peer.
+/// The input field a draft belongs to. 0 stands for no thread and no peer. The
+/// general topic of a forum is the main field, whether Telegram names it or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Slot {
     pub chat: i64,
@@ -47,31 +50,54 @@ impl Slot {
     fn of(draft: &t::UpdateDraftMessage) -> Self {
         Self {
             chat: marked(&draft.peer),
-            top: draft.top_msg_id.map_or(0, i64::from),
+            top: thread(draft.top_msg_id.map(i64::from)),
             peer: draft.saved_peer_id.as_ref().map_or(0, marked),
         }
     }
+}
 
-    /// The main input field of a chat. The general topic of a forum has the
-    /// number 1 or none.
-    pub fn is_main(self) -> bool {
-        self.top <= 1
+fn thread(top: Option<i64>) -> i64 {
+    top.filter(|top| *top > 1).unwrap_or(0)
+}
+
+/// Where a sent message says it was written.
+pub(crate) struct Sent {
+    /// The topic of a forum.
+    pub topic: Option<i64>,
+    /// Outside a forum, the thread or message it answers.
+    pub reply: Option<i64>,
+    /// The chat inside Saved Messages.
+    pub peer: Option<i64>,
+}
+
+impl Sent {
+    fn of(m: &t::Message) -> Self {
+        let reply = match &m.reply_to {
+            Some(e::MessageReplyHeader::Header(h)) => h.reply_to_top_id.or(h.reply_to_msg_id),
+            _ => None,
+        };
+        Self {
+            topic: Message::Regular(m).topic(),
+            reply: reply.map(i64::from),
+            peer: m.saved_peer_id.as_ref().map(marked),
+        }
     }
 
-    /// Could this message have been written in this field?
-    fn wrote(self, m: &t::Message) -> bool {
-        let peer = m.saved_peer_id.as_ref().map(marked);
-        if self.peer != 0 && peer != Some(self.peer) {
-            return false;
-        }
-        if self.is_main() {
-            return Message::Regular(m).topic().is_none_or(|topic| topic <= 1);
-        }
-        let Some(e::MessageReplyHeader::Header(h)) = &m.reply_to else {
-            return false;
+    /// The fields it can come from, the likeliest first. A topic and another
+    /// peer name exactly one. Two cases stay open, and the main field is then
+    /// the second one: a comment looks like an answer in the main field, and
+    /// Telegram files the owner's own notes under the owner.
+    pub fn fields(&self, chat: i64, owner: i64) -> Vec<Slot> {
+        let tops = match (self.topic, thread(self.reply)) {
+            (None, reply) if reply != 0 => vec![reply, 0],
+            (topic, _) => vec![thread(topic)],
         };
-        let top = Some(self.top);
-        h.reply_to_top_id.map(i64::from) == top || h.reply_to_msg_id.map(i64::from) == top
+        let peers = match self.peer {
+            Some(peer) if peer == owner => vec![peer, 0],
+            peer => vec![peer.unwrap_or(0)],
+        };
+        let field = |&top| peers.iter().map(move |&peer| Slot { chat, top, peer });
+        tops.iter().flat_map(field).collect()
     }
 }
 
@@ -260,6 +286,11 @@ impl Default for Lists {
 }
 
 impl Lists {
+    /// The answer on its way can be older than what just happened here.
+    fn touch(&self, slots: impl IntoIterator<Item = Slot>) {
+        locked(&self.changed).extend(slots);
+    }
+
     /// Ask at the start and then every hour, beside the updates. An error costs
     /// only this answer.
     pub fn requests<'b>(&self, reader: Backup<'b>) -> impl Future<Output = ()> + use<'b> {
@@ -330,7 +361,7 @@ impl Listener<'_> {
         at: NaiveDateTime,
     ) -> Result<()> {
         let slot = Slot::of(update);
-        locked(&self.drafts.changed).insert(slot);
+        self.drafts.touch([slot]);
         self.apply_draft(slot, &update.draft, peers, at).await
     }
 
@@ -360,8 +391,7 @@ impl Listener<'_> {
                 self.keep_draft(slot, &text, at).await?
             }
             e::DraftMessage::Empty(m) => {
-                let sent_since = at - TimeDelta::seconds(15);
-                self.clear_draft(slot, m.date.map(wire::date), Some(sent_since), at)
+                self.clear_draft(slot, m.date.map(wire::date), JUST_SENT, at)
                     .await?
             }
         };
@@ -372,10 +402,10 @@ impl Listener<'_> {
     /// The account sent a message. A draft with its text is no longer unsent.
     pub(crate) async fn draft_sent(&mut self, m: &t::Message, at: NaiveDateTime) -> Result<()> {
         let chat = marked(&m.peer_id);
-        let text = driver::plain(m);
-        let sent = |slot: Slot, draft: &str| slot.wrote(m) && was_sent(draft, &text);
+        let fields = Sent::of(m).fields(chat, self.owner);
+        self.drafts.touch(fields.iter().copied());
         let changed = self
-            .drop_sent_drafts(chat, wire::date(m.date), at, sent)
+            .drop_sent_draft(chat, &fields, &driver::plain(m), wire::date(m.date), at)
             .await?;
         self.tell_draft(chat, changed);
         Ok(())
@@ -398,15 +428,14 @@ impl Listener<'_> {
             let kept = self.apply_draft(slot, &update.draft, &peers, at).await;
             self.draft_refused(kept)?;
         }
-        // Telegram does not say that this list has the drafts of topics. Their
-        // absence means something only if it names one.
-        let threads = listed.iter().any(|slot| !slot.is_main() || slot.peer != 0);
+        // The list has every draft of the account, also those of topics and of
+        // the chats inside Saved Messages. One that it lacks is gone.
+        let kept = TimeDelta::days(self.config.base.listener.draft_retention_days);
         for slot in self.active_drafts().await? {
-            let covered = threads || (slot.is_main() && slot.peer == 0);
-            if !covered || listed.contains(&slot) || locked(&self.drafts.changed).contains(&slot) {
+            if listed.contains(&slot) || locked(&self.drafts.changed).contains(&slot) {
                 continue;
             }
-            let cleared = self.clear_draft(slot, None, None, at).await;
+            let cleared = self.clear_draft(slot, None, kept, at).await;
             let changed = cleared.map(|changed| self.tell_draft(slot.chat, changed));
             self.draft_refused(changed)?;
         }
@@ -415,6 +444,21 @@ impl Listener<'_> {
 
     fn draft_refused(&mut self, result: Result<()>) -> Result<()> {
         self.unless_refused(result, "draft", 0)
+    }
+
+    /// The requests and the deletions beside the updates. With LISTEN_DRAFTS off
+    /// there are none: Telegram is not asked, and what is stored stays.
+    pub(crate) fn draft_work<'b>(
+        &self,
+        reader: Backup<'b>,
+    ) -> Option<impl Future<Output = ()> + use<'b>> {
+        if !self.config.base.listener.listen_drafts {
+            return None;
+        }
+        let (requests, sweeper) = (self.drafts.requests(reader), self.draft_sweeper());
+        Some(async move {
+            tokio::join!(requests, sweeper.run());
+        })
     }
 
     pub(crate) fn draft_sweeper(&self) -> Sweeper {
@@ -503,6 +547,26 @@ mod tests {
         let mut twice = versions[..21].to_vec();
         twice[0].1 = 900;
         assert_eq!(surplus(&twice), [1]);
+    }
+
+    #[test]
+    fn a_message_names_its_field() {
+        const OWNER: i64 = 100;
+        for (topic, reply, peer, expected) in [
+            (None, None, None, vec![(0, 0)]),
+            // The general topic is the main field.
+            (Some(1), None, None, vec![(0, 0)]),
+            (Some(5), Some(5), None, vec![(5, 0)]),
+            (None, Some(5), None, vec![(5, 0), (0, 0)]),
+            (None, None, Some(21), vec![(0, 21)]),
+            (None, None, Some(OWNER), vec![(0, OWNER), (0, 0)]),
+        ] {
+            let sent = Sent { topic, reply, peer };
+            let fields = sent.fields(7, OWNER);
+            let found: Vec<_> = fields.iter().map(|slot| (slot.top, slot.peer)).collect();
+            assert_eq!(found, expected, "{topic:?} {reply:?} {peer:?}");
+            assert!(fields.iter().all(|slot| slot.chat == 7));
+        }
     }
 
     #[test]

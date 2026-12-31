@@ -756,7 +756,7 @@ These four numbers name one draft. `chat_id` is the Telegram ID of the chat. `to
 }
 ```
 
-`status` is `active` while Telegram holds the draft and `cleared` when it disappeared without being sent. A cleared draft is deleted at `expires_at`; an active one has `null` there. `chat_ref` is `null` when the archive has no chat row yet.
+`status` is `active` while Telegram holds the draft and `cleared` when it disappeared without being sent. A cleared draft is deleted at `expires_at`, or later if `LISTEN_DRAFTS` is off at that time; an active one has `null` there. `chat_ref` is `null` when the archive has no chat row yet.
 
 A version has `id`, `text`, `char_count`, `reason`, `captured_at`, `expires_at`, `reply_to_json` and `is_peak`. `reason` is `initial`, `checkpoint`, `growth`, `before_shrink` or `cleared`. `is_peak` marks the longest version, the newest one on a tie.
 

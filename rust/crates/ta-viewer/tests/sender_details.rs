@@ -785,6 +785,19 @@ async fn unsent_drafts_answer_the_owner_alone() {
         ];
         if *method == "DELETE" {
             assert_eq!(viewer.send(method, path, &headers, "").await.status, 403);
+            // A browser that sends no Sec-Fetch-Site asks first. The answer
+            // allows no cookie, so the request goes out without one or not at all.
+            let ask = [
+                ("Origin", "https://other.invalid"),
+                ("Access-Control-Request-Method", "DELETE"),
+            ];
+            let reply = viewer.send("OPTIONS", path, &ask, "").await;
+            assert_eq!(reply.headers["access-control-allow-origin"], "*");
+            assert!(
+                !reply
+                    .headers
+                    .contains_key("access-control-allow-credentials")
+            );
         }
     }
     for (method, path) in &requests[..3] {
