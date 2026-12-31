@@ -852,6 +852,123 @@ async fn the_rest_of_a_cut_text_takes_no_name_from_another_account(db: Database)
     a_cut_text_gets_its_origin(db, false).await;
 }
 
+/// The media folder is looked at after the edit is committed. If that fails,
+/// the next try finds nothing to change. So the events go out in the first one.
+async fn an_edit_shows_its_origin_when_the_media_check_fails(db: Database) {
+    // What the listener asks about downloaded files has no answer.
+    let (fail, repair) = match &db {
+        Database::Sqlite(_) => (
+            "INSERT INTO media(account_id,id,file_path,downloaded) VALUES(1,x'ff','lost',1)",
+            "DELETE FROM media WHERE downloaded=1",
+        ),
+        // The save needs the table, so it goes away when the save commits.
+        Database::Postgres(_) => (
+            "CREATE FUNCTION away() RETURNS trigger LANGUAGE plpgsql AS
+             'BEGIN ALTER TABLE IF EXISTS media RENAME TO away; RETURN NULL; END';
+             CREATE CONSTRAINT TRIGGER away AFTER UPDATE ON messages
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION away()",
+            "ALTER TABLE away RENAME TO media; DROP FUNCTION away CASCADE",
+        ),
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = config(&[("BACKUP_PATH", temp.path().to_str().unwrap())]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    // Somebody runs the queue, so the file is not fetched in turn.
+    let _downloads = l.file_downloads().unwrap();
+    let forward = |file| {
+        let mut m = doc(file);
+        m.fwd_from = Some(header(None, Some("Hidden Sender")).into());
+        m
+    };
+    l.apply(&mut Offline, &batch(vec![new(forward(100))]))
+        .await
+        .unwrap();
+    run(
+        &db,
+        "UPDATE messages SET edit_date='1970-01-01 00:00:50.000000'".into(),
+    )
+    .await;
+    let mut rx = l.subscribe();
+    let mut told = vec![];
+    // Each edit brings another file. The first one is not newer than the stored
+    // message, so it changes neither the text nor the time.
+    for (update, fails) in [
+        (edit(forward(101), 50), true),
+        (edited(&forward(102), 60), true),
+        (edited(&forward(103), 70), false),
+    ] {
+        let update = batch(vec![update]);
+        run(&db, NOTHING.into()).await;
+        if fails {
+            run(&db, fail.into()).await;
+            assert!(l.apply(&mut Offline, &update).await.is_err());
+            run(&db, repair.into()).await;
+            told.push(edits(&mut rx));
+        }
+        l.apply(&mut Offline, &update).await.unwrap();
+        told.push(edits(&mut rx));
+    }
+    for event in told.iter_mut().flatten() {
+        event.as_object_mut().unwrap().remove("media");
+    }
+    let event = |text, date: &str, more| adds(2, text, json!(date), more);
+    let only = event("file", "1970-01-01T00:00:50", json!({"metadata_only":true}));
+    let both = |text, date| event(text, date, json!({"entities":null}));
+    let expected = json!([
+        [only],
+        [],
+        [both("edited at 60", "1970-01-01T00:01:00")],
+        [],
+        [both("edited at 70", "1970-01-01T00:01:10")]
+    ]);
+    assert_eq!(json!(told), expected);
+    let source = json!([[2, null, "Hidden Sender", null]]);
+    assert_eq!(json!(stored(&db, l.account_id()).await), source);
+}
+
+/// The rest of a cut text follows the same rule as an edit.
+async fn the_rest_of_a_cut_text_from_another_origin_fills_no_gap(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let account = l.account_id();
+    let forward = |text, part, header: t::MessageFwdHeader| {
+        let mut m = files::rich(2, text, part, Some(50));
+        m.fwd_from = Some(header.into());
+        m
+    };
+    let mut other = header(Some(8), Some("Another Person"));
+    other.saved_from_peer = Some(peer(8));
+    other.saved_from_msg_id = Some(77);
+    let mut files = files::Slow::new(0);
+    files.texts = vec![forward("The north lot", false, other)];
+    let mut first = forward("The", false, header(Some(7), None));
+    first.edit_date = None;
+    let cut = forward("The north", true, header(Some(7), None));
+    let feed = [vec![new(first)], vec![edit(cut, 50)]];
+    let mut rx = l.subscribe();
+    let shown = async {
+        files.starts(1).await;
+        let before = (stored(&db, account).await, edits(&mut rx).len());
+        files.permits.add_permits(1);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
+        (before, event.await.expect("an event").unwrap())
+    };
+    let (before, event) = files::beside(&mut l, &files, feed, shown).await;
+    let row = json!([[2, 7, null, null]]);
+    assert_eq!(json!(before), json!([row, 1]));
+    assert_eq!(json!(stored(&db, account).await), row, "stored");
+    assert_eq!(
+        event,
+        json!({"type":"edit","account_id":account,"data":{"chat_id":7,"message_id":2,
+            "new_text":"The north lot","edit_date":"1970-01-01T00:00:50","edit_hide":0,
+            "entities":null}})
+    );
+}
+
 macro_rules! on_both {
     ($($scenario:ident)*) => {
         mod sqlite {
@@ -896,4 +1013,6 @@ on_both! {
     a_duplicate_tells_open_pages_the_origin_it_adds
     the_rest_of_a_cut_text_names_its_origin_from_the_own_chats
     the_rest_of_a_cut_text_takes_no_name_from_another_account
+    an_edit_shows_its_origin_when_the_media_check_fails
+    the_rest_of_a_cut_text_from_another_origin_fills_no_gap
 }

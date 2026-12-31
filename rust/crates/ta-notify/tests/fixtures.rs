@@ -188,6 +188,48 @@ fn a_new_forward_fits_a_postgres_notification() {
     assert_eq!(sent["data"], short);
 }
 
+/// Without the name of its source the event can still be too long. Then the
+/// formatting goes too, and after it the other long parts of the raw data.
+#[test]
+fn a_new_forward_with_long_raw_data_fits_a_postgres_notification() {
+    let link = |url: usize| {
+        json!([{"type":"text_link","offset":0,"length":1000,
+        "url":format!("https://example.org/{}", "x".repeat(url))}])
+    };
+    let forward = |raw: Value| {
+        let mut raw_data = json!({"grouped_id":"12",
+            "forward_origin":{"chat_id":-1_000_000_000_025_i64,"message_id":42}});
+        let fields = raw_data.as_object_mut().unwrap();
+        fields.extend(raw.as_object().unwrap().clone());
+        json!({"message":{"id":5,"chat_id":-9,"text":"🎉".repeat(500),
+            "forward_from_id":-1_000_000_000_025_i64,"raw_data":raw_data}})
+    };
+    let wire = |raw| {
+        let data = forward(raw);
+        Notification::new(NotificationType::NewMessage, -9, Some(1), data).to_json()
+    };
+    let sent = |wire: &str| serde_json::from_str::<Value>(wire).unwrap()["data"].take();
+    let name = "Test Channel";
+
+    let long = wire(json!({"entities":link(2500),"forward_from_name":name}));
+    assert!(long.len() < 8000, "{} bytes", long.len());
+    assert_eq!(sent(&long), forward(json!({})));
+
+    // The formatting stays as long as the event fits.
+    let room = 7999 - wire(json!({"entities":link(0)})).len();
+    let full = wire(json!({"entities":link(room),"forward_from_name":name}));
+    assert_eq!(full.len(), 7999);
+    assert_eq!(sent(&full), forward(json!({"entities":link(room)})));
+    let over = wire(json!({"entities":link(room + 1),"forward_from_name":name}));
+    assert_eq!(sent(&over), forward(json!({})));
+
+    for key in ["rich_message", "webpage", "poll", "contact"] {
+        let long = wire(json!({"entities":link(9),key:{"text":"é".repeat(400)}}));
+        assert!(long.len() < 8000, "{key}: {} bytes", long.len());
+        assert_eq!(sent(&long), forward(json!({})), "{key}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn sqlite_token_uses_the_decoded_database_directory() {

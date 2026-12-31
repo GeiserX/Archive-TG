@@ -27,7 +27,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{ConfigError, http::Endpoint};
+use crate::{ConfigError, http::Endpoint, payload::POSTGRES_LIMIT};
 pub use crate::{
     payload::{Notification, NotificationType},
     secret::resolve_internal_push_secret,
@@ -196,7 +196,7 @@ impl RealtimeNotifier {
             Backend::Disabled => false,
             Backend::Postgres(pool) => {
                 // One auto-committed statement. Keep even dollar tokens out of the SQL.
-                let sent = body.len() < 8000
+                let sent = body.len() < POSTGRES_LIMIT
                     && matches!(
                         timeout(
                             NOTIFY_TIMEOUT,

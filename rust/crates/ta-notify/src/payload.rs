@@ -25,6 +25,9 @@ pub struct Notification {
     pub data: Value,
 }
 
+/// PostgreSQL refuses a notification of this many bytes or more.
+pub(crate) const POSTGRES_LIMIT: usize = 8000;
+
 impl Notification {
     /// Take ownership so truncation never modifies the caller's copy.
     pub fn new(
@@ -53,12 +56,25 @@ impl Notification {
                 raw.remove("forward_from_name");
             }
         }
-        Self {
+        let mut new = Self {
             kind,
             chat_id,
             account_id,
             data,
+        };
+        // That can be too little. The formatting goes next, then the longest
+        // other part of the raw data. The page soon reads the whole message.
+        while new.to_json().len() >= POSTGRES_LIMIT
+            && let Some(raw) = new.data.pointer_mut("/message/raw_data")
+            && let Some(raw) = raw.as_object_mut()
+            && let Some(key) = raw
+                .iter()
+                .max_by_key(|(key, value)| (*key == "entities", wire_json(value).len()))
+                .map(|(key, _)| key.clone())
+        {
+            raw.remove(&key);
         }
+        new
     }
 
     pub fn to_json(&self) -> String {

@@ -2,5 +2,6 @@
 - Editing a forwarded message keeps its source. If the archive has no ID or name for the source, an edit adds what it brings, and open pages show it at once. If the edit changes nothing else, the message is not marked as edited.
 - When Telegram delivers a forwarded message again, the source that was stored first stays, and open pages get that one. If the archive lacked a part of the source, the message that comes again adds it. Open pages show it at once, also in search results, around a pinned message and further up in the chat. A part of another source is never added to the one that was stored.
 - The rest of a long message that comes later also uses the name in the same account's own chat for the source of a forward.
-- On PostgreSQL, open pages now also get a new forwarded message whose text and source name are both very long. The event goes without the name, and the page shows the name after its next refresh.
+- On PostgreSQL, open pages now also get a new forwarded message whose text and source name are both very long. The event goes without the name, and the page shows the name after its next refresh. If the event is still too long, for example because of a long link, it also goes without the formatting and then without other long details until that refresh.
+- If the listener cannot check the media folder after it has saved an edit, open pages still get that edit, and the source it adds to a forward. Before, they got neither until a reload.
 - Backups and the listener now treat a hidden sender's name that contains only spaces as missing.

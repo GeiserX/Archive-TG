@@ -851,11 +851,24 @@ impl<'a> Listener<'a> {
         if let Some(storage) = &shown {
             own.unwrap_or(&mut self.replacing).insert(storage.clone());
         }
-        if let (Some(file), Some(storage)) = (file, storage)
-            && file.wanted(&self.config, chat)
-            // The row waits for the retry of a backup.
-            && !self.archive.offline().await?
-        {
+        let mut wanted = file
+            .zip(storage)
+            .filter(|(file, _)| file.wanted(&self.config, chat));
+        if wanted.is_some() {
+            match self.archive.offline().await {
+                Ok(false) => {}
+                // The row waits for the retry of a backup.
+                Ok(true) => wanted = None,
+                // The edit is committed. Deliver it now: the next try finds
+                // nothing to change or to add, and would deliver nothing.
+                Err(e) if edit => {
+                    wanted = None;
+                    failure = Some(e.into());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some((file, storage)) = wanted {
             if self.files.worker.is_none() {
                 self.files
                     .push((chat, id), storage.clone(), Work::File(Box::new(file)));
