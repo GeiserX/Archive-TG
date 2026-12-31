@@ -13,7 +13,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, NaiveDateTime as Time, Utc};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Sqlite, Transaction};
 use std::collections::HashSet;
@@ -93,6 +93,33 @@ pub(super) struct Stored {
     pub sender_name: Option<String>,
     /// The text is still the one this message brings, and not empty.
     pub own_text: bool,
+}
+
+/// What the archive holds of a forward's source after an update.
+pub(super) struct Forward {
+    /// `forward_from_id`, `forward_from_name` and `forward_origin`, each only
+    /// if the archive has it.
+    pub source: Map<String, Value>,
+    /// The update brought a part that the archive lacked.
+    pub added: bool,
+    /// The event for an update that changed nothing else. The other fields
+    /// repeat what is stored.
+    pub alone: Value,
+}
+
+impl Forward {
+    /// Put the stored source in place of the one that the update brought.
+    pub fn show(&self, row: &mut Value) {
+        let stored = |key| self.source.get(key).cloned();
+        row["forward_from_id"] = stored("forward_from_id").unwrap_or_default();
+        for key in ["forward_from_name", "forward_origin"] {
+            if let Some(value) = stored(key) {
+                row["raw_data"][key] = value;
+            } else if let Some(raw) = row["raw_data"].as_object_mut() {
+                raw.shift_remove(key);
+            }
+        }
+    }
 }
 
 impl Tx {
@@ -196,7 +223,7 @@ impl Tx {
         Ok(rows!(
             self,
             fetch_optional,
-            "SELECT text,date,edit_date,edit_hide,raw_data,sender_id,sender_name,created_at,is_outgoing FROM messages WHERE account_id=$1 AND chat_id=$2 AND id=$3",
+            "SELECT text,date,edit_date,edit_hide,raw_data,sender_id,sender_name,created_at,is_outgoing,forward_from_id FROM messages WHERE account_id=$1 AND chat_id=$2 AND id=$3",
             account,
             chat,
             id
@@ -938,6 +965,7 @@ type Prior = (
     Option<String>,
     Option<Time>,
     Option<i32>,
+    Option<i64>,
 );
 
 impl Listener<'_> {
@@ -949,7 +977,7 @@ impl Listener<'_> {
         row: &Value,
         (edit, cut, mut lost): (bool, Option<&Cut>, Option<&mut Vec<Lost>>),
         file: Option<(&Attachment, &HashSet<String>)>,
-    ) -> Result<(Outcome, Option<String>, Option<Stored>)> {
+    ) -> Result<(Outcome, Option<String>, Option<Stored>, Option<Forward>)> {
         let a = self.account_id();
         let c = msg.chat();
         let id = msg.id();
@@ -959,7 +987,7 @@ impl Listener<'_> {
         let mut tx = self.writer().await?;
         let prior = tx.prior(a, (c, id)).await?;
         if edit && prior.is_none() && !self.config.base.listener.listen_new_messages {
-            return Ok((Outcome::Missing, None, None));
+            return Ok((Outcome::Missing, None, None, None));
         }
         let incoming = &row["raw_data"];
         let text = row["text"].as_str().unwrap_or_default();
@@ -980,16 +1008,15 @@ impl Listener<'_> {
         let service = matches!(msg, Message::Service(_));
         let outgoing = i32::from(row["is_outgoing"] == 1);
         // The backup writer can represent plain private rows. Rich content,
-        // partial peers and groups need a single wider insert instead.
+        // forwards, partial peers and groups need a single wider insert instead.
         if !alone
             && file.is_none()
             && prior.is_none()
             && c > 0
-            && !service
+            && matches!(msg, Message::Regular(m) if m.fwd_from.is_none())
             && hidden == 0
             && msg.topic().is_none()
             && incoming == &json!({"entities":[]})
-            && row["forward_from_id"].is_null()
             && identity["deleted"] != true
             && user["deleted"] != true
             && identity["min"] != true
@@ -1061,7 +1088,7 @@ impl Listener<'_> {
                 } else {
                     Outcome::Unchanged
                 };
-                return Ok((outcome, None, None));
+                return Ok((outcome, None, None, None));
             }
         }
         // As in 9.x, a service message changes its chat only with a new title. A
@@ -1091,7 +1118,7 @@ impl Listener<'_> {
                         != self.title_excluded.contains(&c)
                         || filters.title_changes_media_skip(c, title))
                 {
-                    return Ok((Outcome::Renamed, None, None));
+                    return Ok((Outcome::Renamed, None, None, None));
                 }
             }
             // Another writer added the row, with the name it saw. Only a row
@@ -1100,7 +1127,7 @@ impl Listener<'_> {
                 && let Some(told) = unstored.take()
             {
                 if match_name(&known).is_some() {
-                    return Ok((Outcome::Renamed, None, None));
+                    return Ok((Outcome::Renamed, None, None, None));
                 }
                 let (_, title, first, last) = known;
                 tx.mark(alone).await?;
@@ -1181,11 +1208,13 @@ impl Listener<'_> {
                 own_text: !text.is_empty() && p.0.as_deref() == Some(text),
             }),
         };
+        let mut forward = None;
         let outcome = if let Some(prior) = prior {
             let update = self.update_text(&mut tx, msg, row, prior, edit, Some(replaced));
-            let Some(outcome) = update.await? else {
-                return Ok((Outcome::Unchanged, None, None));
+            let Some((outcome, source)) = update.await? else {
+                return Ok((Outcome::Unchanged, None, None, None));
             };
+            forward = Some(source);
             outcome
         } else {
             // Store the sender name the receiving account saw. As in 9.x, a
@@ -1290,7 +1319,7 @@ impl Listener<'_> {
             );
         }
         tx.commit().await?;
-        Ok((outcome, storage, stored))
+        Ok((outcome, storage, stored, forward))
     }
 
     /// An earlier start stored this same part, and stopped before it confirmed
@@ -1335,7 +1364,7 @@ impl Listener<'_> {
         cut: &Cut,
         full: Option<Message<'_>>,
         row: &Value,
-    ) -> Result<Outcome> {
+    ) -> Result<(Outcome, Option<Forward>)> {
         let a = self.account_id();
         let key = self.cut_prefix() + &cut.name((c, id));
         let mut tx = self.writer().await?;
@@ -1358,13 +1387,16 @@ impl Listener<'_> {
             Outcome::Missing
         };
         if held.is_none_or(|(value,)| value != cut.encode() && !self.delivered_again(&value, cut)) {
-            return Ok(outcome);
+            return Ok((outcome, None));
         }
+        let mut forward = None;
         if let (Some(msg), Some(prior)) = (full, prior) {
             let update = self.update_text(&mut tx, &msg, row, prior, cut.edit, None);
-            match update.await?.unwrap_or(Outcome::Unchanged) {
+            let (done, source) = update.await?.unzip();
+            forward = source;
+            match done.unwrap_or(Outcome::Unchanged) {
                 // The journal row stays, so the next start tries again.
-                Outcome::Held => return Ok(Outcome::Unchanged),
+                Outcome::Held => return Ok((Outcome::Unchanged, None)),
                 Outcome::Unchanged if removed => {}
                 done => outcome = done,
             }
@@ -1374,7 +1406,7 @@ impl Listener<'_> {
         }
         write!(&mut tx, "DELETE FROM metadata WHERE key=$1", &key);
         tx.commit().await?;
-        Ok(outcome)
+        Ok((outcome, forward))
     }
 
     /// None when a service message meets a row that is not about the same
@@ -1388,8 +1420,8 @@ impl Listener<'_> {
         prior: Prior,
         edit: bool,
         replaced: Option<bool>,
-    ) -> Result<Option<Outcome>> {
-        let (old, date, edited, hidden, raw, sender_id, sender_name, _, out) = prior;
+    ) -> Result<Option<(Outcome, Forward)>> {
+        let (old, date, edited, hidden, raw, sender_id, sender_name, _, out, from) = prior;
         let (a, c, id) = (self.account_id(), msg.chat(), msg.id());
         let text = row["text"].as_str().unwrap_or_default();
         let old_text = old.as_deref().unwrap_or_default();
@@ -1534,8 +1566,8 @@ impl Listener<'_> {
                     }
                 }
             }
-            // An edit says again where a forward came from, but not always its
-            // name. It fills what the row lacks. The name stored first stays.
+            // An update says again where a forward came from, but not always its
+            // name. It fills what the row lacks. What was stored first stays.
             for key in ["forward_from_name", "forward_origin"] {
                 let empty = raw
                     .get(key)
@@ -1547,7 +1579,8 @@ impl Listener<'_> {
             if !edit {
                 for (k, v) in incoming.as_object().unwrap() {
                     match k.as_str() {
-                        "poll" | "webpage" | "entities" | "rich_message" | "forward_from_name" => {}
+                        "poll" | "webpage" | "entities" | "rich_message" | "forward_from_name"
+                        | "forward_origin" => {}
                         "geo_live" => raw[k] = ta_messages::merge_geo_live(&raw[k], v),
                         _ => raw[k] = v.clone(),
                     }
@@ -1564,20 +1597,45 @@ impl Listener<'_> {
                 );
             }
         }
-        if let Some(origin) = row["forward_from_id"].as_i64() {
+        let told = row["forward_from_id"].as_i64().filter(|_| from.is_none());
+        if let Some(origin) = told {
             write!(
                 tx,
                 "UPDATE messages SET forward_from_id=$4
-                 WHERE account_id=$1 AND chat_id=$2 AND id=$3 AND forward_from_id IS NULL",
+                 WHERE account_id=$1 AND chat_id=$2 AND id=$3",
                 a, c, id, origin
             );
         }
+        let archived = archived.unwrap_or_default();
+        let mut source = Map::new();
+        if let Some(from) = from.or(told) {
+            source.insert("forward_from_id".into(), from.into());
+        }
+        for key in ["forward_from_name", "forward_origin"] {
+            if !archived[key].is_null() {
+                source.insert(key.into(), archived[key].clone());
+            }
+        }
+        let mut alone = json!({"chat_id":c,"message_id":id,
+            "new_text":if apply && completed { text } else { old_text },
+            "edit_date":edited.map(|d| d.format("%FT%T").to_string()),
+            "edit_hide":hidden,"metadata_only":true});
+        alone.as_object_mut().unwrap().extend(source.clone());
+        let forward = Forward {
+            added: told.is_some()
+                || ["forward_from_name", "forward_origin"]
+                    .iter()
+                    .any(|key| archived[key] != previous[key]),
+            source,
+            alone,
+        };
         if !apply {
-            return Ok(Some(if held {
+            let outcome = if held {
                 Outcome::Held
             } else {
                 Outcome::Unchanged
-            }));
+            };
+            return Ok(Some((outcome, forward)));
         }
         if completed {
             write!(
@@ -1585,7 +1643,7 @@ impl Listener<'_> {
                 "UPDATE messages SET text=$4 WHERE account_id=$1 AND chat_id=$2 AND id=$3",
                 a, c, id, text
             );
-            return Ok(Some(Outcome::Completed));
+            return Ok(Some((Outcome::Completed, forward)));
         }
         write!(
             tx,
@@ -1597,7 +1655,7 @@ impl Listener<'_> {
             stamp.or(edited).map(Stamp),
             i32::from(row["edit_hide"] == 1)
         );
-        Ok(Some(Outcome::Applied {
+        let outcome = Outcome::Applied {
             preserved: partial.then(|| old_text.to_owned()),
             prior: Before {
                 sender_id: sender_id
@@ -1608,7 +1666,8 @@ impl Listener<'_> {
                 outgoing: out == Some(1),
                 ..Before::default()
             },
-        }))
+        };
+        Ok(Some((outcome, forward)))
     }
 }
 

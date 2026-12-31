@@ -487,7 +487,15 @@ messageVersionsByMessage.value = {{ '7:{msg["id"]}': {json.dumps(kept)} }}
 class TestTheLiveEditFrame(unittest.TestCase):
     """An "edit" frame updates the open chat at once, a formatting-only edit too."""
 
-    def _handle(self, msg: dict, frame: dict, *, pinned: list | None = None, expression: str = "messages.value[0]"):
+    def _handle(
+        self,
+        msg: dict,
+        frame: dict,
+        *,
+        pinned: list | None = None,
+        expression: str = "messages.value[0]",
+        declarations: tuple[str, ...] = (),
+    ):
         prelude = f"""
 const messages = {{ value: [{json.dumps(msg)}] }}
 const pinnedMessages = {{ value: {json.dumps(pinned or [])} }}
@@ -504,7 +512,7 @@ const handle = (data) => {{
 }}
 handle({json.dumps(frame)})
 """
-        return _run(expression, (), prelude)
+        return _run(expression, declarations, prelude)
 
     # 2A (9.0): the frame of an edit that replaced the photo carries the new media.
     _OLD_MEDIA = {"id": "5_photo", "type": "photo", "url": "/media/r7/5_photo", "file_name": "old.jpg"}
@@ -638,6 +646,91 @@ handle({json.dumps(frame)})
         out = self._handle(msg, frame_without)
         self.assertEqual(out["raw_data"]["entities"], bold)
         self.assertEqual(out["version_count"], 1)
+
+    _FORWARD = {
+        "forward_from_id": -1000000000025,
+        "forward_from_name": "Test Channel",
+        "forward_origin": {"chat_id": -1000000000025, "message_id": 42},
+    }
+    _FORWARD_HEADER = ("const hasForwardHeader = (msg) =>", "const getForwardName = (msg) =>")
+    _SHOWN = "[messages.value[0], pinnedMessages.value[0]].map(m => [hasForwardHeader(m), getForwardName(m)])"
+
+    def test_the_source_of_a_forward_alone_is_not_an_edit(self) -> None:
+        """An edit can bring only the source of a forward that the archive lacked.
+        The header appears at once. The text did not change, so there is no
+        pencil, no version, and a newer text stays."""
+        msg = {"id": 5, "text": "Newer text", "edit_date": None, "version_count": 1, "raw_data": {"entities": []}}
+        frame = {
+            "type": "edit",
+            "chat_ref": "r7",
+            "message_id": 5,
+            "new_text": "Older text",
+            "edit_date": "2026-09-30T08:54:00",
+            "edit_hide": 0,
+            "metadata_only": True,
+            **self._FORWARD,
+        }
+        stored = {
+            "entities": [],
+            "forward_from_name": self._FORWARD["forward_from_name"],
+            "forward_origin": self._FORWARD["forward_origin"],
+        }
+        expected = {**msg, "forward_from_id": self._FORWARD["forward_from_id"], "raw_data": stored}
+        rows = "[messages.value, pinnedMessages.value]"
+        self.assertEqual(self._handle(msg, frame, pinned=[dict(msg)], expression=rows), [[expected], [expected]])
+        shown = self._handle(msg, frame, pinned=[dict(msg)], expression=self._SHOWN, declarations=self._FORWARD_HEADER)
+        self.assertEqual(shown, [[True, "Test Channel"]] * 2)
+        # Another chat, and a message that is not loaded, change nothing.
+        for other in ({"chat_ref": "r8"}, {"message_id": 6}):
+            self.assertEqual(self._handle(msg, {**frame, **other}, expression="messages.value"), [msg])
+
+    def test_an_edit_brings_the_source_of_a_forward_with_its_text(self) -> None:
+        msg = {"id": 5, "text": "Before", "edit_date": None, "version_count": 0, "raw_data": None}
+        frame = {
+            "type": "edit",
+            "chat_ref": "r7",
+            "message_id": 5,
+            "new_text": "After",
+            "edit_date": "2026-09-30T08:54:00",
+            "edit_hide": 0,
+            "entities": None,
+            "forward_from_name": "Hidden Sender",
+        }
+        out = self._handle(msg, frame)
+        self.assertEqual((out["text"], out["version_count"]), ("After", 1))
+        self.assertEqual(out["raw_data"], {"forward_from_name": "Hidden Sender"})
+        self.assertNotIn("forward_from_id", out)
+        # A later frame that names no source keeps the one the row has.
+        known = {**msg, "forward_from_id": 7, "raw_data": {"forward_from_name": "Test Author"}}
+        del frame["forward_from_name"]
+        out = self._handle(known, frame)
+        self.assertEqual((out["forward_from_id"], out["raw_data"]), (7, {"forward_from_name": "Test Author"}))
+
+    def test_a_new_forward_shows_its_source_on_arrival(self) -> None:
+        message = {
+            "id": 6,
+            "text": "passed on",
+            "forward_from_id": self._FORWARD["forward_from_id"],
+            "raw_data": {"entities": [], "forward_from_name": "Test Channel"},
+        }
+        prelude = f"""
+const messages = {{ value: [] }}
+const off = {{ value: false }}
+const hidePendingMedia = off, hideServiceMessages = off, viewingPinnedWindow = off, messagesContainer = off
+const messageFilterOn = () => false, messageSearchActive = () => false
+const messageBelongsToCurrentTopic = () => true, isNearMessageBottom = () => false
+const unseenMessageCount = {{ value: 0 }}
+const notificationPermission = {{ value: 'denied' }}
+const upsertMessages = (rows) => messages.value.push(...rows)
+const handle = (data) => {{
+    switch (data.type) {{
+        {_block("case 'new_message':", "case 'edit':")}
+    }}
+}}
+handle({json.dumps({"type": "new_message", "chat_ref": "r7", "message": message})})
+"""
+        shown = "messages.value.map(m => [m.id, hasForwardHeader(m), getForwardName(m)])"
+        self.assertEqual(_run(shown, self._FORWARD_HEADER, prelude), [[6, True, "Test Channel"]])
 
 
 class TestThePanelAndTheSheet(unittest.TestCase):

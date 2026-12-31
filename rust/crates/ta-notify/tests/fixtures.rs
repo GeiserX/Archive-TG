@@ -153,6 +153,11 @@ fn json_byte_budget_drops_entities_before_media() {
     assert_eq!(edit(oversized), json!({"new_text":"x","media":{"id":1}}));
     let both = json!({"new_text":"x", "entities":[1], "media":{"name":"é".repeat(1000)}});
     assert_eq!(edit(both), json!({"new_text":"x"}));
+    // The name of a forward's source goes last. The text always stays.
+    let text = "🎉".repeat(500);
+    let forward = json!({"new_text":text, "media":{"id":1}, "forward_from_id":7,
+        "forward_from_name":"🎉".repeat(255)});
+    assert_eq!(edit(forward), json!({"new_text":text,"forward_from_id":7}));
     let wire =
         Notification::new(NotificationType::Edit, -1, Some(2), json!({"v":"🎉\u{7f}"})).to_json();
     assert!(wire.contains(r#""v": "\ud83c\udf89\u007f""#));

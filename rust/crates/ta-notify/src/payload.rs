@@ -38,7 +38,7 @@ impl Notification {
             if shorten(fields.get_mut("new_text")) {
                 fields.remove("entities");
             }
-            for key in ["entities", "media"] {
+            for key in ["entities", "media", "forward_from_name"] {
                 if fields.get(key).is_some_and(nonempty) && wire_json(fields).len() > 6000 {
                     fields.remove(key);
                 }

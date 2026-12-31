@@ -319,6 +319,355 @@ async fn an_edit_keeps_and_completes_the_origin(db: Database) {
     assert_eq!(json!(stored(&db, account).await), after);
 }
 
+/// Every edit event, without the chat it is for.
+fn edits(rx: &mut tokio::sync::broadcast::Receiver<Value>) -> Vec<Value> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|event| event["type"] == "edit")
+        .map(|mut event| {
+            let mut data = event["data"].take();
+            data.as_object_mut().unwrap().remove("chat_id");
+            data
+        })
+        .collect()
+}
+
+async fn versions(db: &Database) -> i64 {
+    const COUNT: &str = "SELECT count(*) FROM message_versions";
+    match db {
+        Database::Sqlite(p) => sqlx::query_scalar(COUNT).fetch_one(p).await,
+        Database::Postgres(p) => sqlx::query_scalar(COUNT).fetch_one(p).await,
+    }
+    .unwrap()
+}
+
+fn post(message: i32) -> t::MessageFwdHeader {
+    let mut header = header(Some(CHANNEL), None);
+    header.channel_post = Some(message);
+    header
+}
+
+/// The origin that was stored first wins over any other one that the same
+/// message brings later. An open page gets the stored one too.
+async fn a_duplicate_keeps_and_shows_the_first_origin(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let account = l.account_id();
+    let first = [
+        post(42),
+        header(Some(7), None),
+        header(Some(7), None),
+        header(Some(22), None),
+        header(None, Some("Hidden Sender")),
+        header(Some(CHANNEL), None),
+    ];
+    let send = |headers: [t::MessageFwdHeader; 6]| {
+        let messages = (1..).zip(headers).map(|(id, h)| new(sent(id, h)));
+        messages.collect::<Vec<_>>()
+    };
+    let named = with(
+        send(first),
+        vec![person(7, "Test Author")],
+        vec![channel("Test Channel")],
+    );
+    l.apply(&mut Offline, &named).await.unwrap();
+    let origin = json!({"chat_id":CHANNEL,"message_id":42});
+    let rows = |fourth: Value, sixth: Value| {
+        json!([
+            [1, CHANNEL, "Test Channel", origin],
+            [2, 7, "Test Author", null],
+            [3, 7, "Test Author", null],
+            [4, 22, fourth, null],
+            [5, null, "Hidden Sender", null],
+            [6, CHANNEL, "Test Channel", sixth]
+        ])
+    };
+    let before = rows(Value::Null, Value::Null);
+    assert_eq!(json!(stored(&db, account).await), before);
+
+    // Another message of the channel, a new name, another person, a first
+    // name, another hidden name and a first origin.
+    let again = [
+        post(43),
+        header(Some(7), None),
+        header(Some(8), None),
+        header(Some(22), None),
+        header(None, Some("Other Sender")),
+        post(44),
+    ];
+    let people = vec![
+        person(7, "New Name"),
+        person(8, "Another Person"),
+        person(22, "Named Later"),
+    ];
+    let again = with(send(again), people, vec![channel("New Title")]);
+    let mut rx = l.subscribe();
+    l.apply(&mut Offline, &again).await.unwrap();
+    let after = rows(
+        json!("Named Later"),
+        json!({"chat_id":CHANNEL,"message_id":44}),
+    );
+    assert_eq!(json!(stored(&db, account).await), after, "stored");
+    assert_eq!(json!(pushed(&mut rx)), after, "announced");
+
+    // And without any of it.
+    let bare = (1..=6).map(|id| {
+        let mut m = sent(id, header(None, None));
+        m.fwd_from = None;
+        new(m)
+    });
+    l.apply(&mut Offline, &batch(bare.collect())).await.unwrap();
+    assert_eq!(json!(stored(&db, account).await), after, "stored");
+    assert_eq!(json!(pushed(&mut rx)), after, "announced");
+}
+
+/// Forgets every source, as an earlier release stored these messages.
+const NOTHING: &str = "UPDATE messages SET forward_from_id=NULL,raw_data='{\"entities\": []}'";
+
+fn forwards() -> [t::Message; 3] {
+    [
+        sent(1, post(42)),
+        sent(2, header(None, Some("Hidden Sender"))),
+        sent(3, header(Some(7), None)),
+    ]
+}
+
+/// The event of an edit that adds the source of one of [forwards].
+fn adds(id: usize, text: &str, date: Value, more: Value) -> Value {
+    let sources = [
+        json!({"forward_from_id":CHANNEL,"forward_from_name":"Test Channel",
+            "forward_origin":{"chat_id":CHANNEL,"message_id":42}}),
+        json!({"forward_from_name":"Hidden Sender"}),
+        json!({"forward_from_id":7,"forward_from_name":"Test Author"}),
+    ];
+    let mut event = json!({"message_id":id,"new_text":text,"edit_date":date,"edit_hide":0});
+    let fields = event.as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    fields.extend(sources[id - 1].as_object().unwrap().clone());
+    event
+}
+
+/// The updates with the names of the sources of [forwards].
+fn naming(updates: impl Iterator<Item = e::Update>) -> UpdateAndPeers {
+    with(
+        updates.collect(),
+        vec![person(7, "Test Author")],
+        vec![channel("Test Channel")],
+    )
+}
+
+/// An edit that brings only the source is no edit. The event says so, and no
+/// version is kept.
+async fn an_origin_alone_is_shown_but_is_no_edit(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let account = l.account_id();
+    let first = naming(forwards().into_iter().map(new));
+    l.apply(&mut Offline, &first).await.unwrap();
+    let complete = stored(&db, account).await;
+    let mut rx = l.subscribe();
+
+    // Telegram also sends an edit when only a counter or a button changed.
+    run(&db, NOTHING.into()).await;
+    let same = naming(forwards().into_iter().map(|m| edit(m, 50)));
+    l.apply(&mut Offline, &same).await.unwrap();
+    assert_eq!(stored(&db, account).await, complete);
+    let only = |id| {
+        let more = json!({"metadata_only":true});
+        adds(id, "passed on", Value::Null, more)
+    };
+    assert_eq!(json!(edits(&mut rx)), json!([only(1), only(2), only(3)]));
+
+    // The same again adds nothing, so nobody is told.
+    l.apply(&mut Offline, &same).await.unwrap();
+    assert_eq!(json!(edits(&mut rx)), json!([]));
+
+    // One missing part is enough. The event has the others too.
+    for part in [
+        "forward_from_id=NULL",
+        "raw_data='{\"entities\": [], \"forward_from_name\": \"Test Channel\"}'",
+        "raw_data='{\"entities\": [], \"forward_origin\": {\"chat_id\": -1000000000025, \"message_id\": 42}}'",
+    ] {
+        run(&db, format!("UPDATE messages SET {part} WHERE id=1")).await;
+        l.apply(&mut Offline, &same).await.unwrap();
+        assert_eq!(stored(&db, account).await, complete, "{part}");
+        assert_eq!(json!(edits(&mut rx)), json!([only(1)]), "{part}");
+    }
+    assert_eq!((versions(&db).await, l.stats().edits_applied), (0, 0));
+}
+
+/// One event tells the new text and the source that came with it.
+async fn an_edit_shows_the_origin_it_adds(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let account = l.account_id();
+    let first = naming(forwards().into_iter().map(new));
+    l.apply(&mut Offline, &first).await.unwrap();
+    let complete = stored(&db, account).await;
+    let mut rx = l.subscribe();
+
+    run(&db, NOTHING.into()).await;
+    let texts = |stamp| naming(forwards().into_iter().map(move |m| edited(&m, stamp)));
+    l.apply(&mut Offline, &texts(60)).await.unwrap();
+    assert_eq!(stored(&db, account).await, complete);
+    let both = |id| {
+        let date = json!("1970-01-01T00:01:00");
+        adds(id, "edited at 60", date, json!({"entities":null}))
+    };
+    assert_eq!(json!(edits(&mut rx)), json!([both(1), both(2), both(3)]));
+    assert_eq!((versions(&db).await, l.stats().edits_applied), (3, 3));
+
+    // An edit that adds no source says nothing about it.
+    l.apply(&mut Offline, &texts(70)).await.unwrap();
+    let later = edits(&mut rx);
+    assert_eq!(later.len(), 3);
+    for event in later {
+        assert_eq!(event["new_text"], "edited at 70");
+        let mut told = event.as_object().unwrap().keys();
+        assert!(!told.any(|key| key.starts_with("forward") || key == "metadata_only"));
+    }
+    assert_eq!((versions(&db).await, l.stats().edits_applied), (6, 6));
+}
+
+/// Without a version the old text stays, but the source is stored and shown.
+async fn a_held_edit_still_shows_the_origin_it_adds(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let m = sent(1, header(None, Some("Hidden Sender")));
+    let mut plain = m.clone();
+    plain.fwd_from = None;
+    l.apply(&mut Offline, &batch(vec![new(plain)]))
+        .await
+        .unwrap();
+    let mut rx = l.subscribe();
+    run(&db, "ALTER TABLE message_versions RENAME TO away".into()).await;
+    let update = batch(vec![edited(&m, 50)]);
+    l.apply(&mut Offline, &update).await.unwrap();
+    let account = l.account_id();
+    assert_eq!(
+        json!(stored(&db, account).await),
+        json!([[1, null, "Hidden Sender", null]])
+    );
+    let expected = json!([{"message_id":1,"new_text":"passed on","edit_date":null,"edit_hide":0,
+        "forward_from_name":"Hidden Sender","metadata_only":true}]);
+    assert_eq!(json!(edits(&mut rx)), expected);
+}
+
+/// Counts what the writer for plain private messages asks its client.
+#[derive(Default)]
+struct Plain(std::sync::Mutex<Vec<i64>>);
+impl Client for Plain {
+    fn formatting(&self, message: &Message) -> ta_backup::Formatting {
+        self.0.lock().unwrap().push(message.id);
+        Default::default()
+    }
+    async fn dialogs(&mut self, _: bool) -> Result<Vec<User>> {
+        panic!()
+    }
+    async fn history(&mut self, _: i64, _: i64) -> Result<()> {
+        panic!()
+    }
+    fn history_observed_at(&self) -> chrono::NaiveDateTime {
+        unreachable!("a listener never returns history rows")
+    }
+    async fn next_message(&mut self) -> Result<Option<Message>> {
+        panic!()
+    }
+    async fn pinned(&mut self, _: i64, _: usize) -> Result<Vec<i64>> {
+        panic!()
+    }
+    async fn folders(&mut self) -> Result<Vec<Folder>> {
+        panic!()
+    }
+    async fn download(&mut self, _: i64, _: i64, _: &Document) -> Result<Vec<u8>> {
+        panic!()
+    }
+}
+
+/// A header that names no source is stored as a backup stores it: without any
+/// mark. But the message is a forward, so it is not a plain one.
+async fn a_forward_without_a_source_is_no_plain_message(db: Database) {
+    let cfg = config(&[]);
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let mut rx = l.subscribe();
+    let message = |id, header: Option<t::MessageFwdHeader>| {
+        let mut m = msg(7, id, "passed on");
+        m.from_id = Some(peer(7));
+        m.fwd_from = header.map(Into::into);
+        new(m)
+    };
+    let updates = vec![
+        message(1, Some(header(None, Some("   ")))),
+        message(2, Some(header(None, None))),
+        // The control: this one is plain.
+        message(3, None),
+    ];
+    let mut client = Plain::default();
+    let envelope = with(updates, vec![person(7, "Test Author")], vec![]);
+    l.apply(&mut client, &envelope).await.unwrap();
+    let expected = json!([
+        [1, null, null, null],
+        [2, null, null, null],
+        [3, null, null, null]
+    ]);
+    assert_eq!(json!(stored(&db, l.account_id()).await), expected, "stored");
+    assert_eq!(json!(pushed(&mut rx)), expected, "announced");
+    assert_eq!(*client.0.lock().unwrap(), [3], "plain messages");
+}
+
+/// An earlier release left a cut text without the source of its forward. The
+/// rest of the text brings the source, and the open pages get it.
+#[tokio::test]
+async fn the_rest_of_a_cut_text_shows_the_origin_it_adds() {
+    let cfg = config(&[]);
+    let (mut l, p) = setup(&cfg).await;
+    let forward = |text, part| {
+        let mut m = files::rich(2, text, part, None);
+        m.fwd_from = Some(header(None, Some("Hidden Sender")).into());
+        m
+    };
+    let mut files = files::Slow::new(0);
+    files.texts = vec![forward("The north lot", false)];
+    let feed = [vec![new(forward("The north", true))]];
+    files::beside(&mut l, &files, feed, files.starts(1)).await;
+    drop(l);
+    sqlx::query("UPDATE messages SET raw_data=json_remove(raw_data,'$.forward_from_name')")
+        .execute(&p)
+        .await
+        .unwrap();
+    files.permits.add_permits(1);
+    let db = Database::Sqlite(p.clone());
+    let mut l = Listener::open(db.clone(), cfg.for_account(1).unwrap(), 100)
+        .await
+        .unwrap();
+    let mut rx = l.subscribe();
+    let shown = async {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
+        event.await.expect("an event").unwrap()
+    };
+    let event = files::beside(&mut l, &files, [], shown).await;
+    assert_eq!(
+        event,
+        json!({"type":"edit","account_id":1,"data":{"chat_id":7,"message_id":2,
+            "new_text":"The north lot","edit_date":null,"edit_hide":0,
+            "forward_from_name":"Hidden Sender","metadata_only":true}})
+    );
+    assert_eq!(
+        json!(stored(&db, 1).await),
+        json!([[2, null, "Hidden Sender", null]])
+    );
+    assert_eq!(versions(&db).await, 0);
+}
+
 macro_rules! on_both {
     ($($scenario:ident)*) => {
         mod sqlite {
@@ -353,4 +702,9 @@ on_both! {
     an_unnamed_forward_in_a_plain_private_chat
     only_the_own_chats_name_an_origin
     an_edit_keeps_and_completes_the_origin
+    a_duplicate_keeps_and_shows_the_first_origin
+    an_origin_alone_is_shown_but_is_no_edit
+    an_edit_shows_the_origin_it_adds
+    a_held_edit_still_shows_the_origin_it_adds
+    a_forward_without_a_source_is_no_plain_message
 }

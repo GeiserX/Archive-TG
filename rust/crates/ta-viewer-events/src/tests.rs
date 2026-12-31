@@ -810,6 +810,51 @@ async fn offline_polling_frames_and_redaction() {
     assert!(feed::changes(&chat, &after, &after).is_empty());
 }
 
+// A message that gets the source of its forward shows it. Alone, that is no
+// edit, and the frame says so.
+#[tokio::test]
+async fn polling_shows_the_source_that_a_forward_gets() {
+    let (app, pool) = fixture().await;
+    let chat = app.resolve("one").await.unwrap().unwrap();
+    let state = async || {
+        let source = shared(&app).await;
+        feed::snapshot(&app.db, &chat, None, source).await.unwrap()
+    };
+    let run = async |sql| sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    run(INSERT).await;
+    let bare = state().await;
+    run(r#"UPDATE messages SET forward_from_id=-9,
+        raw_data=json_set(raw_data,'$.forward_from_name','Test Group') WHERE account_id=1"#)
+    .await;
+    let named = state().await;
+    let expected = json!([{"type":"edit","chat_ref":"one","message_id":5,"new_text":"hello",
+        "edit_date":null,"edit_hide":null,"forward_from_id":-9,"forward_from_name":"Test Group",
+        "metadata_only":true}]);
+    assert_eq!(json!(feed::changes(&chat, &bare, &named)), expected);
+    assert!(feed::changes(&chat, &named, &named).is_empty());
+
+    run(r#"UPDATE messages SET text='new',
+        raw_data=json_set(raw_data,'$.forward_origin',json('{"chat_id":-9,"message_id":42}'))
+        WHERE account_id=1"#)
+    .await;
+    let edited = state().await;
+    let events = feed::changes(&chat, &named, &edited);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["new_text"], "new");
+    assert_eq!(events[0]["forward_from_name"], "Test Group");
+    assert_eq!(
+        events[0]["forward_origin"],
+        json!({"chat_id":-9,"message_id":42})
+    );
+    assert!(events[0].get("metadata_only").is_none());
+
+    // The source is there already, so the next edit does not repeat it.
+    run("UPDATE messages SET text='newer' WHERE account_id=1").await;
+    let events = feed::changes(&chat, &edited, &state().await);
+    assert_eq!(events.len(), 1);
+    assert!(events[0].get("forward_from_name").is_none());
+}
+
 // A downloaded media row wins over an older pending row, as on the
 // media route.
 #[tokio::test]
