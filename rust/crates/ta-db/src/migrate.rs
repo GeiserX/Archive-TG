@@ -573,7 +573,7 @@ fn not_owner(error: &sqlx::Error) -> bool {
 const V10_COLUMNS: &[(&str, &str)] = &[("chat_folders", "ref")];
 
 /// The tables of 045.
-const DRAFT_TABLES: [&str; 2] = ["drafts", "draft_versions"];
+const DRAFT_TABLES: [&str; 3] = ["drafts", "draft_versions", "draft_consumptions"];
 
 fn validate(schema: &Capabilities) -> Result<()> {
     for row in include_str!("../sql/columns.txt").lines() {

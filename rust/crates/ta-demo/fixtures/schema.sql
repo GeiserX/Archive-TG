@@ -543,6 +543,14 @@ CREATE TABLE draft_versions (
         REFERENCES drafts (account_id, chat_id, top_msg_id, saved_peer_id) ON DELETE CASCADE
 );
 
+CREATE TABLE draft_consumptions (
+    account_id INTEGER NOT NULL,
+    chat_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    consumed_at DATETIME NOT NULL,
+    PRIMARY KEY (account_id, chat_id, message_id)
+);
+
 CREATE INDEX ix_drafts_account_updated ON drafts (account_id, updated_at DESC);
 
 CREATE INDEX ix_drafts_expires_at ON drafts (expires_at);
@@ -550,5 +558,7 @@ CREATE INDEX ix_drafts_expires_at ON drafts (expires_at);
 CREATE INDEX ix_draft_versions_slot_captured ON draft_versions (account_id, chat_id, top_msg_id, saved_peer_id, captured_at DESC);
 
 CREATE INDEX ix_draft_versions_expires_at ON draft_versions (expires_at);
+
+CREATE INDEX ix_draft_consumptions_consumed_at ON draft_consumptions (consumed_at);
 
 INSERT INTO alembic_version VALUES ('045');

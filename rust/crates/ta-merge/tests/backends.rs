@@ -23,7 +23,9 @@ INSERT INTO avatar_history(account_id,chat_id,photo_id,seen_at)
 INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at)
  VALUES(1,-88,'active','Unsent',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
 INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at)
- VALUES(1,-88,'Unsent',6,'initial',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);";
+ VALUES(1,-88,'Unsent',6,'initial',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
+ VALUES(1,-77,1,CURRENT_TIMESTAMP);";
 
 async fn sqlite(path: &Path, seed: &'static str) -> SqliteConnection {
     let mut conn = SqliteConnectOptions::new()
@@ -66,6 +68,7 @@ async fn copy(source: &str, target: &str, media: &Path, dest: &Path) {
         "media_transcripts",
         "drafts",
         "draft_versions",
+        "draft_consumptions",
     ] {
         assert_eq!(report.rows[table], 1, "{table}");
     }

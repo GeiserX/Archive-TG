@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 V10_COLUMNS = (("chat_folders", "ref"),)
 
 # The tables of revision 045 (ta_db::migrate DRAFT_TABLES). 9.x ignores them.
-V10_TABLES = {"drafts", "draft_versions"}
+V10_TABLES = {"drafts", "draft_versions", "draft_consumptions"}
 
 
 def without_v10_additions(diff, rust_side, where):

@@ -111,7 +111,7 @@ Leave the source database closed. Copy only the stopped archive tree.
 ```bash
 compare_copy() {
 	local root=$1 step=$2
-	# Revision 045 adds two empty tables and changes nothing the inventory reads.
+	# Revision 045 adds three empty tables and changes nothing the inventory reads.
 	inventory "$root" | sed '2s/^045$/044/' > "$root.$step"
 	diff -u before "$root.$step"
 	cmp "source/$media/$photo" "$root/$media/$photo"

@@ -181,7 +181,7 @@ pub enum Error {
     FolderRefNotOwner,
     /// PostgreSQL 42501 when 045 creates the draft tables.
     #[error(
-        "cannot create the draft tables: the PostgreSQL role has no CREATE right on the schema of the archive. Run the upgrade once as the role that owns the tables, then grant this role SELECT, INSERT, UPDATE and DELETE on drafts and draft_versions, and USAGE, SELECT and UPDATE on draft_versions_id_seq. Or run GRANT CREATE ON SCHEMA <their schema> TO <this role>"
+        "cannot create the draft tables: the PostgreSQL role has no CREATE right on the schema of the archive. Run the upgrade once as the role that owns the tables, then grant this role SELECT, INSERT, UPDATE and DELETE on drafts, draft_versions and draft_consumptions, and USAGE, SELECT and UPDATE on draft_versions_id_seq. Or run GRANT CREATE ON SCHEMA <their schema> TO <this role>"
     )]
     DraftTablesDenied,
     /// A PostgreSQL archive below the head, with tables from other schemas

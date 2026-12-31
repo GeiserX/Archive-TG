@@ -154,6 +154,7 @@ async fn delete_rows(store: &Store, chat: ExactExclusion) -> Result<Option<Vec<S
             for statement in [
                 "DELETE FROM draft_versions WHERE account_id=$1 AND chat_id=$2",
                 "DELETE FROM drafts WHERE account_id=$1 AND chat_id=$2",
+                "DELETE FROM draft_consumptions WHERE account_id=$1 AND chat_id=$2",
             ] {
                 sqlx::query(statement)
                     .bind(store.account)
@@ -859,6 +860,8 @@ mod tests {
                 SELECT account_id,id,'active','x',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM chats;
             INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at)
                 SELECT account_id,id,'x',1,'initial',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM chats;
+            INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
+                SELECT account_id,id,1,CURRENT_TIMESTAMP FROM chats;
         ").await;
         for name in [
             "1/data",
@@ -914,8 +917,9 @@ mod tests {
             UNION ALL SELECT account_id FROM reactions UNION ALL SELECT account_id FROM sync_status
             UNION ALL SELECT account_id FROM forum_topics UNION ALL SELECT account_id FROM chat_folder_members
             UNION ALL SELECT account_id FROM drafts UNION ALL SELECT account_id FROM draft_versions
+            UNION ALL SELECT account_id FROM draft_consumptions
         ) AS remaining";
-        assert_eq!(count(&db, ROWS).await, 27);
+        assert_eq!(count(&db, ROWS).await, 29);
         assert_eq!(
             count(
                 &db,
@@ -953,7 +957,7 @@ mod tests {
             account: 1,
         };
         catalog(&scope).apply_exclusions(&first, &scope).await;
-        assert_eq!(count(&db, ROWS).await, 11);
+        assert_eq!(count(&db, ROWS).await, 12);
         assert_eq!(
             count(
                 &db,

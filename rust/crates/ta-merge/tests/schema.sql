@@ -19,6 +19,7 @@ CREATE TABLE avatar_history(id INTEGER PRIMARY KEY,account_id INTEGER,chat_id BI
 CREATE TABLE media_transcripts(id INTEGER PRIMARY KEY,account_id INTEGER,media_id TEXT,copied_from_id INTEGER,diarize BOOLEAN,confidence FLOAT);
 CREATE TABLE drafts(account_id INTEGER,chat_id BIGINT,top_msg_id BIGINT,saved_peer_id BIGINT,latest_text TEXT NOT NULL,PRIMARY KEY(account_id,chat_id,top_msg_id,saved_peer_id));
 CREATE TABLE draft_versions(id INTEGER PRIMARY KEY,account_id INTEGER,chat_id BIGINT,top_msg_id BIGINT,saved_peer_id BIGINT,text TEXT NOT NULL);
+CREATE TABLE draft_consumptions(account_id INTEGER,chat_id BIGINT,message_id BIGINT,consumed_at DATETIME NOT NULL,PRIMARY KEY(account_id,chat_id,message_id));
 CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE custom_emoji(document_id BIGINT PRIMARY KEY,file_name TEXT,alt TEXT,downloaded INTEGER,attempts INTEGER,download_date DATETIME);
 CREATE TABLE viewer_accounts(id INTEGER PRIMARY KEY,allowed_accounts TEXT);

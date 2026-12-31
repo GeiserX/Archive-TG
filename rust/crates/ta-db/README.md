@@ -1,7 +1,7 @@
 # ta-db
 
 SQLx storage and schema management for Telegram Archive. The head revision is
-`045`: Alembic head `044` of 9.14.2 and the two tables of unsent drafts. The library has no Python runtime dependency.
+`045`: Alembic head `044` of 9.14.2 and the three tables of unsent drafts. The library has no Python runtime dependency.
 
 ```rust,no_run
 use ta_db::{Database, Result};

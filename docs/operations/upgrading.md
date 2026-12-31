@@ -289,7 +289,7 @@ Check the Telegram login before you start 9.x:
 
 #### Revoke viewer logins
 
-The helper requires revision 044 or 045. It sets 045 back to 044, the last revision 9.x knows, and leaves the two draft tables in place, where 9.x ignores them. Use the helper from 10.4.0 or later, because an older one refuses revision 045. If your snapshot predates 044, use 9.x to migrate the restored copy to revision 044 before you revoke sessions. Never migrate the untouched backup.
+The helper requires revision 044 or 045. It sets 045 back to 044, the last revision 9.x knows, and leaves the three draft tables in place, where 9.x ignores them. Use the helper from 10.4.0 or later, because an older one refuses revision 045. If your snapshot predates 044, use 9.x to migrate the restored copy to revision 044 before you revoke sessions. Never migrate the untouched backup.
 
 Pin the restored viewer image to the exact 9.x release you ran before, 9.14.2 or later, for example `9.16.3` or `v9.16.3`. The script refuses an older release and a tag that can move, such as `9`, `9.16` or `latest`. A digest after the tag is fine, for example `9.16.3@sha256:<digest>`. A digest without such a tag is refused. In the restored project directory, download both helpers into the same folder. Stop if either download fails.
 
@@ -387,9 +387,9 @@ docker compose exec telegram-backup alembic current
 
 ### Revision 045 { #revision-045 }
 
-10.4 creates two empty tables, `drafts` and `draft_versions`, for [unsent drafts](../configuration/listener.md#drafts). It changes no existing table, so this step is quick. It runs on the first start, also while `LISTEN_DRAFTS` is off.
+10.4 creates three empty tables, `drafts`, `draft_versions` and `draft_consumptions`, for [unsent drafts](../configuration/listener.md#drafts). It changes no existing table, so this step is quick. It runs on the first start, also while `LISTEN_DRAFTS` is off.
 
-- **PostgreSQL.** The role that migrates must be able to create tables in the schema. If it cannot, startup stops with an error that says so, and the archive stays at 044. A viewer with a role of its own needs `SELECT` and `DELETE` on both tables, and `UPDATE` on `accounts`: a discard locks the account row, so that it never runs at the same time as a write of the listener. With a role that only reads, the owner can see drafts but cannot discard them.
+- **PostgreSQL.** The role that migrates must be able to create tables in the schema. If it cannot, startup stops with an error that says so, and the archive stays at 044. A viewer with a role of its own needs `SELECT` and `DELETE` on `drafts` and `draft_versions`, and `UPDATE` on `accounts`: a discard locks the account row, so that it never runs at the same time as a write of the listener. With a role that only reads, the owner can see drafts but cannot discard them.
 - **Back to 10.3.x or older 10.x.** These releases refuse an archive at revision 045. Restore the backup you took before the upgrade.
 - **Back to 9.x.** Follow [Roll back to 9.x](#rollback-100).
 

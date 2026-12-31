@@ -24,3 +24,4 @@ reaction_history id account_id chat_id message_id emoji count previous_count obs
 reactions id account_id message_id chat_id emoji user_id count created_at removed_at
 drafts account_id,chat_id,top_msg_id,saved_peer_id status latest_text entities_json reply_to_json no_webpage invert_media draft_date created_at updated_at cleared_at expires_at
 draft_versions id account_id chat_id top_msg_id saved_peer_id text char_count entities_json reply_to_json reason captured_at expires_at
+draft_consumptions account_id,chat_id,message_id consumed_at

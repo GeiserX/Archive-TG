@@ -384,12 +384,19 @@ async fn other_schemas_on_search_path(dir: &str) {
     };
     let found: Vec<String> = sqlx::query_scalar(
         "SELECT schemaname || '.' || tablename FROM pg_tables
-         WHERE tablename IN ('drafts','draft_versions') ORDER BY 1",
+         WHERE tablename IN ('drafts','draft_versions','draft_consumptions') ORDER BY 1",
     )
     .fetch_all(pool)
     .await
     .unwrap();
-    assert_eq!(found, ["public.draft_versions", "public.drafts"]);
+    assert_eq!(
+        found,
+        [
+            "public.draft_consumptions",
+            "public.draft_versions",
+            "public.drafts"
+        ]
+    );
     db.close().await;
 }
 

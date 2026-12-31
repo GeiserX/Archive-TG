@@ -92,7 +92,7 @@ def v10_columns(path: Path = V10_COLUMN_LIST) -> tuple[tuple[str, str], ...]:
 
 V10_COLUMNS = v10_columns()
 # Revision 045 only adds these tables, and an upgrade leaves them empty.
-V10_TABLES = ("draft_versions", "drafts")
+V10_TABLES = ("draft_consumptions", "draft_versions", "drafts")
 V9_REVISION, V10_REVISION = "044", "045"
 # Lines the 9.14.2 entrypoint prints once it has reached the archive. Without
 # one of them the image never ran against the copy, and an unchanged archive

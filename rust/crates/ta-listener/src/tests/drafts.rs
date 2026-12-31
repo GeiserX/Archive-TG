@@ -46,6 +46,10 @@ scenarios! {
     a_sent_message_takes_no_second_draft_that_is_emptied
     a_sent_message_takes_no_second_draft_that_the_list_lacks
     a_sent_message_that_comes_twice_takes_one_draft
+    a_sent_message_that_comes_again_takes_no_later_draft
+    a_sent_message_takes_no_second_draft_after_a_restart
+    a_message_takes_no_draft_that_was_just_discarded
+    a_sent_message_is_forgotten_after_the_retention
     a_message_older_than_the_draft_is_another_one
     a_draft_emptied_a_second_after_its_message_leaves_nothing
     an_answer_on_its_way_brings_no_sent_draft_back
@@ -215,6 +219,15 @@ async fn a_live_draft_is_kept_and_its_loss_too(db: Database) {
     let messages = "SELECT CAST(count(*) AS TEXT) FROM messages";
     assert_eq!(list(&db, messages).await, "0");
 }
+
+/// The messages of the archive that took a draft.
+async fn consumed(db: &Database) -> String {
+    let sql = "SELECT CAST(chat_id AS TEXT)||':'||CAST(message_id AS TEXT) FROM draft_consumptions
+        ORDER BY chat_id,message_id";
+    list(db, sql).await
+}
+
+const NOTHING: &str = "DELETE FROM drafts; DELETE FROM messages; DELETE FROM draft_consumptions";
 
 async fn off_by_default(db: Database) {
     let cfg = config(&[]);
@@ -503,11 +516,11 @@ async fn a_message_takes_only_the_draft_of_its_field(db: Database) {
         type_same(&mut l, &same).await;
         live(&mut l, vec![new(m.clone())]).await;
         assert_eq!(list(&db, FIELDS).await, live_left, "live {inner:?}");
-        run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+        run(&db, NOTHING).await;
         type_same(&mut l, &same).await;
         reconcile_after(&db, m).await;
         assert_eq!(list(&db, FIELDS).await, list_left, "list {inner:?}");
-        run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+        run(&db, NOTHING).await;
     }
 }
 
@@ -526,6 +539,7 @@ async fn a_comment_takes_one_draft(db: Database) {
     assert_eq!(list(&db, FIELDS).await, "");
     run(&db, "DELETE FROM messages").await;
     type_same(&mut l, &same).await;
+    m.id = 11;
     reconcile_after(&db, m).await;
     assert_eq!(list(&db, FIELDS).await, "100/0/0:cleared");
 }
@@ -618,6 +632,117 @@ async fn a_sent_message_that_comes_twice_takes_one_draft(db: Database) {
     }
 }
 
+async fn a_sent_message_that_comes_again_takes_no_later_draft(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    let mut m = sent(7, 1, DRAFT);
+    m.date -= 10;
+    type_at(&mut l, 7, DRAFT, -12).await;
+    live(&mut l, vec![new(m.clone())]).await;
+    assert_eq!(drafts(&db).await, "");
+    // The same words again, five seconds after the message. They are lost a
+    // second later, so near to the message that its date alone does not tell.
+    type_at(&mut l, 7, DRAFT, -5).await;
+    let gone = t::DraftMessageEmpty {
+        date: Some(m.date + 6),
+    };
+    live(&mut l, vec![update(7, gone.into()).into()]).await;
+    let lost = format!("cleared:{DRAFT}");
+    assert_eq!(drafts(&db).await, lost);
+    live(&mut l, vec![new(m.clone())]).await;
+    assert_eq!(drafts(&db).await, lost);
+    live(&mut open(&db, &cfg, 100).await, vec![new(m)]).await;
+    assert_eq!(drafts(&db).await, lost);
+    assert_eq!(versions(&db).await, format!("initial:{DRAFT}"));
+    assert_eq!(consumed(&db).await, "7:1");
+}
+
+async fn a_sent_message_takes_no_second_draft_after_a_restart(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    type_same(&mut l, &BOTH).await;
+    live(&mut l, vec![new(comment(10))]).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    drop(l);
+    let mut l = open(&db, &cfg, SAVED).await;
+    let at = Utc::now().naive_utc();
+    l.apply_drafts(&all(vec![]), at).await.unwrap();
+    main_field_is_lost(&db).await;
+    assert_eq!(consumed(&db).await, "100:10");
+}
+
+/// The owner discards the draft in the viewer while its message arrives. The
+/// viewer has the lock first.
+async fn a_message_takes_no_draft_that_was_just_discarded(db: Database) {
+    // A database in memory has one connection, so nobody can hold its lock.
+    let dir = tempfile::tempdir().unwrap();
+    let db = match db {
+        Database::Sqlite(_) => {
+            let url = format!("sqlite:///{}/archive.db", dir.path().display());
+            let db = Database::connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            db
+        }
+        db => db,
+    };
+    let (cfg, off) = (on(), config(&[]));
+    type_at(&mut open(&db, &cfg, 100).await, 7, DRAFT, -60).await;
+    let m = sent(7, 1, DRAFT);
+    live(&mut open(&db, &off, 100).await, vec![new(m.clone())]).await;
+    // The request goes out now, so no change counts yet.
+    let mut l = open(&db, &cfg, 100).await;
+    let then = Utc::now().timestamp() - 60;
+    let answer = all(vec![update(7, text(DRAFT, then))]);
+    let at = Utc::now().naive_utc();
+    macro_rules! discard {
+        ($tx:ident) => {{
+            let late = async {
+                // The listener now waits for the lock.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                for sql in ["DELETE FROM draft_versions", "DELETE FROM drafts"] {
+                    sqlx::query(sql).execute(&mut *$tx).await.unwrap();
+                }
+                $tx.commit().await.unwrap();
+            };
+            tokio::join!(l.draft_sent(&m, at), late).0.unwrap();
+        }};
+    }
+    match &db {
+        Database::Sqlite(p) => {
+            let mut tx = ta_db::begin_write(p).await.unwrap();
+            discard!(tx);
+        }
+        Database::Postgres(p) => {
+            let mut tx = p.begin().await.unwrap();
+            let lock = "SELECT id FROM accounts WHERE id=1 FOR UPDATE";
+            sqlx::query(lock).execute(&mut *tx).await.unwrap();
+            discard!(tx);
+        }
+    }
+    assert_eq!(drafts(&db).await, "");
+    // The message changed nothing, so the answer on its way is still news.
+    l.apply_drafts(&answer, at).await.unwrap();
+    assert_eq!(drafts(&db).await, format!("active:{DRAFT}"));
+    assert_eq!(consumed(&db).await, "");
+    // The next list lacks the draft, and the message can still take it.
+    l.drafts = crate::drafts::Lists::default();
+    l.apply_drafts(&all(vec![]), at).await.unwrap();
+    assert_eq!(drafts(&db).await, "");
+    assert_eq!(consumed(&db).await, "7:1");
+}
+
+async fn a_sent_message_is_forgotten_after_the_retention(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    type_at(&mut l, 7, DRAFT, 0).await;
+    live(&mut l, vec![new(sent(7, 1, DRAFT))]).await;
+    for (days, left) in [(6, "7:1"), (8, "")] {
+        let now = Utc::now().naive_utc() + TimeDelta::days(days);
+        l.draft_sweeper().sweep(now).await;
+        assert_eq!(consumed(&db).await, left, "{days}");
+    }
+}
+
 /// Telegram dates messages and drafts with one clock. Only a draft without a
 /// date is compared with ours, and then a minute of difference is allowed.
 async fn a_message_older_than_the_draft_is_another_one(db: Database) {
@@ -656,7 +781,7 @@ async fn a_message_older_than_the_draft_is_another_one(db: Database) {
             }
             let left = list(&db, "SELECT status FROM drafts").await;
             found.push(format!("{path} {second} {dated}: {left}"));
-            run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+            run(&db, NOTHING).await;
         }
     }
     let expected = [
@@ -687,9 +812,9 @@ async fn a_draft_emptied_a_second_after_its_message_leaves_nothing(db: Database)
     // update comes first. The draft then has the date at which it was emptied.
     let cfg = on();
     let mut l = open(&db, &cfg, 100).await;
-    for (second, left) in [(1, ""), (30, "cleared")] {
+    for (id, second, left) in [(1, 1, ""), (2, 30, "cleared")] {
         type_at(&mut l, 7, DRAFT, -5).await;
-        let m = sent(7, 1, DRAFT);
+        let m = sent(7, id, DRAFT);
         let gone = t::DraftMessageEmpty {
             date: Some(m.date + second),
         };
@@ -784,12 +909,17 @@ async fn nothing_touches_drafts_while_they_are_off(db: Database) {
     let at = Utc::now().naive_utc() - TimeDelta::seconds(month - 60);
     let gone = update(7, empty());
     l.draft(&gone, &Peers::new(&[], &[]), at).await.unwrap();
+    let took = "INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
+        VALUES(1,7,1,'2020-01-01 00:00:00.000000')";
+    run(&db, took).await;
     let kept = format!("cleared:{DRAFT}|initial:{DRAFT}");
     let off = config(&[]);
     assert_eq!(work(&db, &off, "").await, (kept, 0));
+    assert_eq!(consumed(&db).await, "7:1");
     // The same rows and the same work, with the setting on.
     let (left, calls) = work(&db, &cfg, "").await;
     assert_eq!((left.as_str(), calls), ("|", 1));
+    assert_eq!(consumed(&db).await, "");
 }
 
 async fn a_version_never_outlives_its_draft(db: Database) {

@@ -128,10 +128,12 @@ async fn all_tables_existing_rows_and_progress() {
     let mut f = Fixture::new().await;
     let report = f.dry_then_real().await;
     assert_eq!(report.account_ids, [(1, 2), (2, 3)].into());
-    assert_eq!(report.rows.len(), 20);
+    assert_eq!(report.rows.len(), 21);
     assert_eq!(
         report.rows.values().copied().collect::<Vec<_>>(),
-        [2, 4, 0, 2, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 2, 2, 4]
+        [
+            2, 4, 0, 2, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 4
+        ]
     );
     assert!(report.media.is_none());
     assert_eq!(
@@ -153,6 +155,14 @@ async fn all_tables_existing_rows_and_progress() {
         )
         .await,
         "2:unsent:unsent,3:unsent, chat not archived:earlier"
+    );
+    assert_eq!(
+        f.text(
+            "SELECT group_concat(account_id || ':' || chat_id || ':' || message_id) FROM
+             (SELECT * FROM draft_consumptions ORDER BY account_id,chat_id)"
+        )
+        .await,
+        "2:-7:1,3:14:1,3:99:8"
     );
     assert_eq!(
         f.text("SELECT text FROM message_versions WHERE id=2 AND account_id=2")

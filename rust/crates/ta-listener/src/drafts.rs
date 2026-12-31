@@ -5,7 +5,6 @@ use crate::{
     Listener, NotificationType, Result, delivery::Outlet, driver, store::expire_drafts, wire,
 };
 use chrono::{NaiveDateTime, TimeDelta};
-use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -260,30 +259,6 @@ fn common<'a>(a: impl Iterator<Item = &'a char>, b: impl Iterator<Item = &'a cha
     a.zip(b).take_while(|(a, b)| a == b).count()
 }
 
-/// The sent messages that took a draft, each with the field it took. One
-/// message is one draft. Its row stays in the archive, so without this it could
-/// take the same text in a second field later.
-#[derive(Default)]
-pub(crate) struct Taken(IndexMap<(i64, i64), Slot>);
-
-impl Taken {
-    const LIMIT: usize = 10_000;
-
-    pub fn add(&mut self, id: i64, field: Slot) {
-        self.0.insert((field.chat, id), field);
-        if self.0.len() > Self::LIMIT {
-            self.0.shift_remove_index(0);
-        }
-    }
-
-    /// Did this message take the draft of another field? The same field stays
-    /// open: Telegram can repeat a draft that was sent, and that one goes too.
-    pub fn elsewhere(&self, id: i64, field: Slot) -> bool {
-        let taken = self.0.get(&(field.chat, id));
-        taken.is_some_and(|taken| *taken != field)
-    }
-}
-
 type Changed = Arc<Mutex<HashSet<Slot>>>;
 
 fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -343,6 +318,7 @@ impl Lists {
 pub(crate) struct Sweeper {
     db: Database,
     account: i32,
+    retention: TimeDelta,
     outlet: Arc<Mutex<Outlet>>,
 }
 
@@ -356,7 +332,7 @@ impl Sweeper {
     }
 
     pub async fn sweep(&self, now: NaiveDateTime) {
-        match expire_drafts(&self.db, self.account, now).await {
+        match expire_drafts(&self.db, self.account, now, self.retention).await {
             Ok(chats) => {
                 for chat in chats {
                     let account = i64::from(self.account);
@@ -457,7 +433,7 @@ impl Listener<'_> {
         }
         // The list has every draft of the account, also those of topics and of
         // the chats inside Saved Messages. One that it lacks is gone.
-        let kept = TimeDelta::days(self.config.base.listener.draft_retention_days);
+        let kept = self.draft_retention();
         for slot in self.active_drafts().await? {
             if listed.contains(&slot) || locked(&self.drafts.changed).contains(&slot) {
                 continue;
@@ -492,8 +468,13 @@ impl Listener<'_> {
         Sweeper {
             db: self.db.clone(),
             account: self.account_id(),
+            retention: self.draft_retention(),
             outlet: self.outlet.clone(),
         }
+    }
+
+    pub(crate) fn draft_retention(&self) -> TimeDelta {
+        TimeDelta::days(self.config.base.listener.draft_retention_days)
     }
 
     fn tell_draft(&self, chat: i64, changed: bool) {
@@ -594,25 +575,6 @@ mod tests {
             assert_eq!(found, expected, "{topic:?} {reply:?} {peer:?}");
             assert!(fields.iter().all(|slot| slot.chat == 7));
         }
-    }
-
-    #[test]
-    fn a_message_takes_one_field_and_the_oldest_are_forgotten() {
-        let field = |chat, top| Slot { chat, top, peer: 0 };
-        let mut taken = Taken::default();
-        taken.add(1, field(7, 5));
-        assert!(taken.elsewhere(1, field(7, 0)));
-        assert!(!taken.elsewhere(1, field(7, 5)));
-        // Another message, and the same number in another chat.
-        assert!(!taken.elsewhere(2, field(7, 0)));
-        assert!(!taken.elsewhere(1, field(8, 0)));
-        for id in 2..=10_000 {
-            taken.add(id, field(7, 5));
-        }
-        assert!(taken.elsewhere(1, field(7, 0)));
-        taken.add(10_001, field(7, 5));
-        assert!(!taken.elsewhere(1, field(7, 0)));
-        assert!(taken.elsewhere(2, field(7, 0)));
     }
 
     #[test]
