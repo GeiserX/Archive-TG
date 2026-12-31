@@ -230,6 +230,128 @@ fn a_new_forward_with_long_raw_data_fits_a_postgres_notification() {
     }
 }
 
+fn new_message(message: Value) -> (usize, Value) {
+    let data = json!({"message":message});
+    let wire = Notification::new(NotificationType::NewMessage, -9, Some(1), data).to_json();
+    let mut sent: Value = serde_json::from_str(&wire).unwrap();
+    (wire.len(), sent["data"]["message"].take())
+}
+
+/// `message` without these fields of its raw data.
+fn without_raw(message: &Value, keys: &[&str]) -> Value {
+    let mut message = message.clone();
+    let raw = message["raw_data"].as_object_mut().unwrap();
+    raw.retain(|key, _| !keys.contains(&key.as_str()));
+    message
+}
+
+/// The viewer opens the source of a forward with `forward_origin`, so it goes
+/// after the other raw data, also when it is the longest part.
+#[test]
+fn a_new_forward_keeps_its_origin_over_other_raw_data() {
+    let forward = |reply: usize| {
+        json!({"id":5,"chat_id":-9,"text":"🎉".repeat(500),"forward_from_id":7,
+            "reply_to_text":"x".repeat(reply),
+            "raw_data":{"grouped_id":"12","post_author":"Ada",
+                "forward_origin":{"chat_id":-1_000_000_000_025_i64,"message_id":42}}})
+    };
+    let room = 7999 - new_message(forward(0)).0;
+    assert_eq!(new_message(forward(room)), (7999, forward(room)));
+
+    let over = forward(room + 1);
+    let (len, sent) = new_message(over.clone());
+    assert!(len < 8000, "{len} bytes");
+    assert_eq!(sent, without_raw(&over, &["post_author"]));
+
+    let over = forward(room + 30);
+    let (len, sent) = new_message(over.clone());
+    assert!(len < 8000, "{len} bytes");
+    assert_eq!(sent, without_raw(&over, &["post_author", "grouped_id"]));
+
+    // It goes only when the event is too long without all the others.
+    let over = forward(room + 60);
+    let (len, sent) = new_message(over.clone());
+    assert!(len < 8000, "{len} bytes");
+    let all = ["post_author", "grouped_id", "forward_origin"];
+    assert_eq!(sent, without_raw(&over, &all));
+}
+
+/// The current names of a sender go before any raw data, because the viewer
+/// names the message by `sender_name`.
+#[test]
+fn a_new_forward_with_long_sender_names_fits_a_postgres_notification() {
+    let part = "🎉".repeat(42);
+    let long = json!({"id":5,"chat_id":-9,"text":"🎉".repeat(500),"forward_from_id":7,
+        "sender_id":3,"sender_name":format!("{part} {part}"),
+        "first_name":part,"last_name":part,"username":"test_user",
+        "raw_data":{"entities":[],"grouped_id":"12",
+            "forward_origin":{"chat_id":7,"message_id":42}}});
+    let (len, sent) = new_message(long.clone());
+    assert!(len < 8000, "{len} bytes");
+    let mut expected = long.clone();
+    for key in ["first_name", "last_name", "username"] {
+        expected.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(sent, expected);
+
+    // An event with room for them keeps them.
+    let mut short = long.clone();
+    short["text"] = json!("passed on");
+    assert_eq!(new_message(short.clone()).1, short);
+
+    // Without `sender_name` they are the name that the viewer shows.
+    for none in [Value::Null, json!(" ")] {
+        let mut unnamed = long.clone();
+        unnamed["sender_name"] = none;
+        unnamed["raw_data"]["webpage"] = json!({"title":"x".repeat(2000)});
+        let (len, sent) = new_message(unnamed.clone());
+        assert!(len < 8000, "{len} bytes");
+        assert_eq!(sent, without_raw(&unnamed, &["entities", "webpage"]));
+    }
+}
+
+/// When nothing is left to leave out, the longest text is cut.
+#[test]
+fn a_new_message_with_long_texts_fits_a_postgres_notification() {
+    let text = "🎉".repeat(500);
+    let long = |name: String, quote: String| {
+        json!({"id":5,"chat_id":-9,"text":text,"forward_from_id":7,"sender_id":3,
+            "sender_name":name,"first_name":"Ada","reply_to_text":quote,
+            "media":{"type":"photo","file_name":"x".repeat(200)},
+            "raw_data":{"forward_origin":{"chat_id":7,"message_id":42}}})
+    };
+    let cut = |sent: &Value, key: &str, whole: &str| {
+        let sent = sent[key].as_str().unwrap();
+        let kept = sent.strip_suffix('…').unwrap();
+        assert!(!kept.is_empty() && whole.starts_with(kept), "{key}: {sent}");
+    };
+
+    // The text is cut by no more than one character too many.
+    let (name, quote) = ("🎉".repeat(129), "🎉".repeat(100));
+    let (len, sent) = new_message(long(name.clone(), quote.clone()));
+    assert!((7988..8000).contains(&len), "{len} bytes");
+    cut(&sent, "text", &text);
+    assert_eq!(sent["sender_name"], name);
+    assert_eq!(sent["reply_to_text"], quote);
+    assert_eq!(sent["forward_from_id"], 7);
+    assert!(sent.get("media").is_none() && sent.get("first_name").is_none());
+
+    // One huge field does not cost the others anything.
+    let name = "🎉\n\"é".repeat(50_000);
+    let (len, sent) = new_message(long(name.clone(), String::new()));
+    assert!((7988..8000).contains(&len), "{len} bytes");
+    cut(&sent, "sender_name", &name);
+    assert_eq!(sent["text"], text);
+    assert_eq!(sent["forward_from_id"], 7);
+
+    let (len, sent) = new_message(long(name.clone(), name.clone()));
+    assert!(len < 8000, "{len} bytes");
+    assert_eq!(sent["forward_from_id"], 7);
+
+    // Fields that cannot be cut do not keep it busy forever.
+    new_message(json!({"id":5,"text":text,"other":vec![7;9000]}));
+}
+
 #[cfg(unix)]
 #[test]
 fn sqlite_token_uses_the_decoded_database_directory() {
