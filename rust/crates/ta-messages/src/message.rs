@@ -222,6 +222,13 @@ pub fn message_snapshot(message: &Value) -> Value {
         raw["forward_origin"] = origin;
     }
     let reply = &message["reply_to"];
+    // The column is for forum topics. Another thread, such as the comments of a
+    // channel post, stays here, so that a draft in it finds its message too.
+    if reply["forum_topic"] != true
+        && let Some(top) = reply["reply_to_top_id"].as_i64()
+    {
+        raw["reply_to_top_id"] = top.into();
+    }
     let target = message["reply_to_msg_id"]
         .as_i64()
         .or_else(|| reply["reply_to_msg_id"].as_i64());

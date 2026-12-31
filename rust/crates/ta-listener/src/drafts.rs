@@ -5,6 +5,7 @@ use crate::{
     Listener, NotificationType, Result, delivery::Outlet, driver, store::expire_drafts, wire,
 };
 use chrono::{NaiveDateTime, TimeDelta};
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -27,7 +28,7 @@ const LARGE_CUT: usize = 80;
 const LARGE_GROWTH: usize = 250;
 const CHECKPOINT: TimeDelta = TimeDelta::seconds(60);
 /// A draft that Telegram empties was sent if its message is not older than this.
-const JUST_SENT: TimeDelta = TimeDelta::seconds(15);
+pub(crate) const JUST_SENT: TimeDelta = TimeDelta::seconds(15);
 /// The versions that one draft keeps.
 const VERSIONS: usize = 20;
 /// Telegram splits a long text into several messages. The first one has at
@@ -259,6 +260,30 @@ fn common<'a>(a: impl Iterator<Item = &'a char>, b: impl Iterator<Item = &'a cha
     a.zip(b).take_while(|(a, b)| a == b).count()
 }
 
+/// The sent messages that took a draft, each with the field it took. One
+/// message is one draft. Its row stays in the archive, so without this it could
+/// take the same text in a second field later.
+#[derive(Default)]
+pub(crate) struct Taken(IndexMap<(i64, i64), Slot>);
+
+impl Taken {
+    const LIMIT: usize = 10_000;
+
+    pub fn add(&mut self, id: i64, field: Slot) {
+        self.0.insert((field.chat, id), field);
+        if self.0.len() > Self::LIMIT {
+            self.0.shift_remove_index(0);
+        }
+    }
+
+    /// Did this message take the draft of another field? The same field stays
+    /// open: Telegram can repeat a draft that was sent, and that one goes too.
+    pub fn elsewhere(&self, id: i64, field: Slot) -> bool {
+        let taken = self.0.get(&(field.chat, id));
+        taken.is_some_and(|taken| *taken != field)
+    }
+}
+
 type Changed = Arc<Mutex<HashSet<Slot>>>;
 
 fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -403,11 +428,13 @@ impl Listener<'_> {
     pub(crate) async fn draft_sent(&mut self, m: &t::Message, at: NaiveDateTime) -> Result<()> {
         let chat = marked(&m.peer_id);
         let fields = Sent::of(m).fields(chat, self.owner);
-        self.drafts.touch(fields.iter().copied());
-        let changed = self
-            .drop_sent_draft(chat, &fields, &driver::plain(m), wire::date(m.date), at)
+        let message = (i64::from(m.id), wire::date(m.date));
+        let taken = self
+            .drop_sent_draft(chat, &fields, &driver::plain(m), message, at)
             .await?;
-        self.tell_draft(chat, changed);
+        // Only this field changed. A draft on its way for another one is news.
+        self.drafts.touch(taken);
+        self.tell_draft(chat, taken.is_some());
         Ok(())
     }
 
@@ -567,6 +594,25 @@ mod tests {
             assert_eq!(found, expected, "{topic:?} {reply:?} {peer:?}");
             assert!(fields.iter().all(|slot| slot.chat == 7));
         }
+    }
+
+    #[test]
+    fn a_message_takes_one_field_and_the_oldest_are_forgotten() {
+        let field = |chat, top| Slot { chat, top, peer: 0 };
+        let mut taken = Taken::default();
+        taken.add(1, field(7, 5));
+        assert!(taken.elsewhere(1, field(7, 0)));
+        assert!(!taken.elsewhere(1, field(7, 5)));
+        // Another message, and the same number in another chat.
+        assert!(!taken.elsewhere(2, field(7, 0)));
+        assert!(!taken.elsewhere(1, field(8, 0)));
+        for id in 2..=10_000 {
+            taken.add(id, field(7, 5));
+        }
+        assert!(taken.elsewhere(1, field(7, 0)));
+        taken.add(10_001, field(7, 5));
+        assert!(!taken.elsewhere(1, field(7, 0)));
+        assert!(taken.elsewhere(2, field(7, 0)));
     }
 
     #[test]

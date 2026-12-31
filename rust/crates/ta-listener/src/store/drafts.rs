@@ -2,13 +2,27 @@
 //! Drafts and their versions. They stay out of `messages`, so no search,
 //! export, statistic or share link can show them.
 use super::*;
-use crate::drafts::{Newest, Reason, Sent, Slot, Text, freeze, surplus, was_sent};
+use crate::drafts::{
+    JUST_SENT, Newest, Reason, Sent, Slot, Taken, Text, freeze, surplus, was_sent,
+};
 use chrono::TimeDelta;
 
 /// A draft can lose its text before its message arrives.
 const SENT_AFTER: TimeDelta = TimeDelta::seconds(60);
 /// Telegram's clock and ours can differ.
 const SKEW: TimeDelta = TimeDelta::seconds(60);
+
+/// The earliest date of a message that this draft can have become. Telegram
+/// dates both, so a message with an earlier date is another one. Two cases need
+/// a tolerance: a draft that Telegram emptied has the date of that, which can
+/// come after its message, and one without a date has only our own clock.
+fn sent_from(active: bool, draft_date: Option<Time>, updated_at: Time) -> Time {
+    match draft_date {
+        Some(saved) if active => saved,
+        Some(emptied) => emptied - JUST_SENT,
+        None => updated_at - SKEW,
+    }
+}
 
 struct Held {
     status: String,
@@ -22,6 +36,9 @@ struct Held {
 impl Held {
     fn active(&self) -> bool {
         self.status == "active"
+    }
+    fn sent_from(&self) -> Time {
+        sent_from(self.active(), self.draft_date, self.updated_at)
     }
     /// An update that Telegram sent before the stored one.
     fn newer_than(&self, date: Time) -> bool {
@@ -138,46 +155,52 @@ impl Tx {
         Ok(())
     }
 
-    /// Did the archive get this draft as a message that Telegram dates `since`
-    /// or later? The time at which a row came says nothing: an import or a
-    /// backup can add a message of last year today.
+    /// The message of the archive that this draft became, if Telegram dates one
+    /// `since` or later and it took no other draft. The time at which a row came
+    /// says nothing: an import or a backup can add a message of last year today.
     async fn sent_draft(
         &mut self,
         (a, owner): (i32, i64),
         s: Slot,
         text: &str,
         since: Time,
-    ) -> Result<bool> {
-        type Row = (String, Option<i64>, Option<i64>, Option<String>);
+        taken: &Taken,
+    ) -> Result<Option<i64>> {
+        type Row = (i64, Time, String, Option<i64>, Option<i64>, Option<String>);
         let rows: Vec<Row> = rows!(
             self,
             fetch_all,
-            "SELECT text,reply_to_top_id,reply_to_msg_id,raw_data FROM messages
+            "SELECT id,date,text,reply_to_top_id,reply_to_msg_id,raw_data FROM messages
              WHERE account_id=$1 AND chat_id=$2 AND is_outgoing=1 AND date>=$3 AND text IS NOT NULL",
             a,
             s.chat,
             Stamp(since)
         );
-        for (sent, topic, reply, raw) in rows {
-            if !was_sent(text, &sent) {
+        for (id, date, sent, topic, reply, raw) in rows {
+            if taken.elsewhere(id, s) || !was_sent(text, &sent) {
                 continue;
             }
             // A row that names no peer was written in no chat inside Saved Messages.
             let raw = raw.and_then(|raw| clean::read_json(&raw).ok());
-            let peer = raw.and_then(|raw| raw["saved_peer_id"].as_i64());
+            let raw = raw.unwrap_or_default();
+            let peer = raw["saved_peer_id"].as_i64();
+            // The thread names the field. The message it answers can be any in it.
+            let reply = raw["reply_to_top_id"].as_i64().or(reply);
             let from = Sent { topic, reply, peer };
             for field in from.fields(s.chat, owner) {
                 if field == s {
-                    return Ok(true);
+                    return Ok(Some(id));
                 }
                 // One message is one draft. A likelier field has this text too.
                 let other = self.draft(a, field).await?;
-                if other.is_some_and(|held| was_sent(&held.latest_text, &sent)) {
+                if other.is_some_and(|held| {
+                    date >= held.sent_from() && was_sent(&held.latest_text, &sent)
+                }) {
                     break;
                 }
             }
         }
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -256,7 +279,7 @@ impl Listener<'_> {
     /// that was sent after the draft was saved, and at most `within` before the
     /// draft disappeared, it goes away. Otherwise the text stays for the retention.
     pub(crate) async fn clear_draft(
-        &self,
+        &mut self,
         s: Slot,
         date: Option<Time>,
         within: TimeDelta,
@@ -271,11 +294,12 @@ impl Listener<'_> {
             return Ok(false);
         }
         let text = &held.latest_text;
-        let saved = held.draft_date.unwrap_or(held.updated_at);
-        let since = (saved - SKEW).max(date.unwrap_or(at) - within);
-        if tx.sent_draft((a, self.owner), s, text, since).await? {
+        let since = held.sent_from().max(date.unwrap_or(at) - within);
+        let place = (a, self.owner);
+        if let Some(id) = tx.sent_draft(place, s, text, since, &self.taken).await? {
             tx.drop_draft(a, s).await?;
             tx.commit().await?;
+            self.taken.add(id, s);
             return Ok(true);
         }
         let expires = self.draft_expiry(at);
@@ -316,21 +340,23 @@ impl Listener<'_> {
         Ok(true)
     }
 
-    /// Delete the draft of a chat that became the message `sent` at `date`: the
-    /// one in the first of these fields that has its text.
+    /// Delete the draft of a chat that became the message `id` with the text
+    /// `sent`: the one in the first of these fields that has this text. Returns
+    /// that field.
     pub(crate) async fn drop_sent_draft(
-        &self,
+        &mut self,
         chat: i64,
         fields: &[Slot],
         sent: &str,
-        date: Time,
+        (id, date): (i64, Time),
         at: Time,
-    ) -> Result<bool> {
+    ) -> Result<Option<Slot>> {
         let a = self.account_id();
-        let held: Vec<(i64, i64, String, Option<Time>)> = read!(
+        type Row = (i64, i64, String, String, Option<Time>, Time);
+        let held: Vec<Row> = read!(
             self.db,
             fetch_all,
-            "SELECT top_msg_id,saved_peer_id,latest_text,draft_date FROM drafts
+            "SELECT top_msg_id,saved_peer_id,status,latest_text,draft_date,updated_at FROM drafts
              WHERE account_id=$1 AND chat_id=$2 AND (status='active' OR cleared_at>=$3)",
             a,
             chat,
@@ -338,19 +364,22 @@ impl Listener<'_> {
         );
         // An old message that arrives again does not take a newer draft away.
         let has_text = |field: &&Slot| {
-            held.iter().any(|(top, peer, text, saved)| {
-                (field.top, field.peer) == (*top, *peer)
-                    && saved.is_none_or(|saved| date >= saved - SKEW)
-                    && was_sent(text, sent)
-            })
+            held.iter()
+                .any(|(top, peer, status, text, draft_date, updated_at)| {
+                    (field.top, field.peer) == (*top, *peer)
+                        && !self.taken.elsewhere(id, **field)
+                        && date >= sent_from(status == "active", *draft_date, *updated_at)
+                        && was_sent(text, sent)
+                })
         };
         let Some(&slot) = fields.iter().find(has_text) else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut tx = self.writer().await?;
         tx.drop_draft(a, slot).await?;
         tx.commit().await?;
-        Ok(true)
+        self.taken.add(id, slot);
+        Ok(Some(slot))
     }
 
     /// The main field of a chat comes before its threads: a message can fit both,

@@ -21,7 +21,8 @@ macro_rules! scenarios {
             let cluster = Cluster::new();
             $(
                 let db = cluster.database(stringify!($name)).await;
-                $name(db.clone()).await;
+                // Boxed: all scenarios together are too large for the stack.
+                Box::pin($name(db.clone())).await;
                 db.close().await;
             )*
         }
@@ -41,7 +42,14 @@ scenarios! {
     each_account_has_its_own_draft
     a_message_takes_only_the_draft_of_its_field
     a_comment_takes_one_draft
+    a_reply_in_a_thread_takes_the_draft_of_the_thread
+    a_sent_message_takes_no_second_draft_that_is_emptied
+    a_sent_message_takes_no_second_draft_that_the_list_lacks
+    a_sent_message_that_comes_twice_takes_one_draft
+    a_message_older_than_the_draft_is_another_one
+    a_draft_emptied_a_second_after_its_message_leaves_nothing
     an_answer_on_its_way_brings_no_sent_draft_back
+    an_unrelated_message_hides_no_draft_on_its_way
     an_imported_message_takes_no_newer_draft
     nothing_touches_drafts_while_they_are_off
     a_version_never_outlives_its_draft
@@ -319,7 +327,7 @@ async fn a_draft_emptied_after_its_message_leaves_nothing(db: Database) {
     let cfg = on();
     let mut l = open(&db, &cfg, 100).await;
     live(&mut l, vec![new(sent(7, 1, DRAFT))]).await;
-    type_at(&mut l, 7, DRAFT, 0).await;
+    type_at(&mut l, 7, DRAFT, -5).await;
     live(&mut l, vec![update(7, empty()).into()]).await;
     assert_eq!(drafts(&db).await, "");
     // A message of last week does not take the draft of today away.
@@ -520,6 +528,188 @@ async fn a_comment_takes_one_draft(db: Database) {
     type_same(&mut l, &same).await;
     reconcile_after(&db, m).await;
     assert_eq!(list(&db, FIELDS).await, "100/0/0:cleared");
+}
+
+/// The main field and a comment thread, with the same text in both.
+const BOTH: [(i64, Option<i32>, Option<i64>); 2] = [(SAVED, None, None), (SAVED, Some(5), None)];
+
+/// A message in comment thread 5 that answers message 9 of that thread.
+fn comment(id: i32) -> t::Message {
+    let mut m = sent(SAVED, id, DRAFT);
+    let mut header = answer(9, false);
+    if let e::MessageReplyHeader::Header(header) = &mut header {
+        header.reply_to_top_id = Some(5);
+    }
+    m.reply_to = Some(header);
+    m
+}
+
+async fn empty_field(l: &mut Listener<'_>, top: Option<i32>) {
+    live(l, vec![in_topic(SAVED, top, empty()).into()]).await;
+}
+
+async fn a_reply_in_a_thread_takes_the_draft_of_the_thread(db: Database) {
+    let (cfg, off) = (on(), config(&[]));
+    let mut l = open(&db, &cfg, SAVED).await;
+    type_same(&mut l, &BOTH).await;
+    live(&mut l, vec![new(comment(10))]).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+    // From here on only the stored message tells where it was written.
+    type_same(&mut l, &BOTH).await;
+    reconcile_after(&db, comment(11)).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:cleared");
+    run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+    type_same(&mut l, &BOTH).await;
+    live(&mut open(&db, &off, SAVED).await, vec![new(comment(12))]).await;
+    empty_field(&mut l, None).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:cleared,100/5/0:active");
+    empty_field(&mut l, Some(5)).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:cleared");
+}
+
+/// The draft of the main field is lost, with its version, and both expire.
+async fn main_field_is_lost(db: &Database) {
+    assert_eq!(list(db, FIELDS).await, "100/0/0:cleared");
+    let kept = "SELECT v.reason||':'||v.text FROM drafts d JOIN draft_versions v
+        ON v.chat_id=d.chat_id AND v.top_msg_id=d.top_msg_id AND v.expires_at=d.expires_at";
+    assert_eq!(list(db, kept).await, format!("initial:{DRAFT}"));
+}
+
+async fn a_sent_message_takes_no_second_draft_that_is_emptied(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    type_same(&mut l, &BOTH).await;
+    live(&mut l, vec![new(comment(10))]).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    empty_field(&mut l, None).await;
+    main_field_is_lost(&db).await;
+    // The same when an emptied field finds the message first.
+    run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+    type_same(&mut l, &BOTH).await;
+    let off = config(&[]);
+    live(&mut open(&db, &off, SAVED).await, vec![new(comment(11))]).await;
+    empty_field(&mut l, Some(5)).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    empty_field(&mut l, None).await;
+    main_field_is_lost(&db).await;
+}
+
+async fn a_sent_message_takes_no_second_draft_that_the_list_lacks(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    type_same(&mut l, &BOTH).await;
+    live(&mut l, vec![new(comment(10))]).await;
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    // The next request goes out, so no change counts any more.
+    l.drafts = crate::drafts::Lists::default();
+    let at = Utc::now().naive_utc();
+    l.apply_drafts(&all(vec![]), at).await.unwrap();
+    main_field_is_lost(&db).await;
+}
+
+async fn a_sent_message_that_comes_twice_takes_one_draft(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    type_same(&mut l, &BOTH).await;
+    for _ in 0..2 {
+        live(&mut l, vec![new(comment(10))]).await;
+        assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    }
+}
+
+/// Telegram dates messages and drafts with one clock. Only a draft without a
+/// date is compared with ours, and then a minute of difference is allowed.
+async fn a_message_older_than_the_draft_is_another_one(db: Database) {
+    let (cfg, off) = (on(), config(&[]));
+    let mut found = vec![];
+    for path in ["list", "empty", "live"] {
+        for (second, dated) in [
+            (-30, true),
+            (-10, true),
+            (-1, true),
+            (0, true),
+            (1, true),
+            (-10, false),
+        ] {
+            type_at(&mut open(&db, &cfg, SAVED).await, 7, DRAFT, 0).await;
+            let saved = "SELECT CAST(draft_date AS TEXT) FROM drafts";
+            let saved = list(&db, saved).await;
+            let saved = chrono::NaiveDateTime::parse_from_str(&saved, "%F %T%.f").unwrap();
+            if !dated {
+                run(&db, "UPDATE drafts SET draft_date=NULL").await;
+            }
+            let mut m = sent(7, 1, DRAFT);
+            m.date = i32::try_from(saved.and_utc().timestamp() + second).unwrap();
+            let mut l = open(&db, &cfg, SAVED).await;
+            let at = Utc::now().naive_utc();
+            if path == "live" {
+                live(&mut l, vec![new(m)]).await;
+            } else {
+                live(&mut open(&db, &off, SAVED).await, vec![new(m)]).await;
+            }
+            if path == "list" {
+                l.apply_drafts(&all(vec![]), at).await.unwrap();
+            } else if path == "empty" {
+                let gone = update(7, empty());
+                l.draft(&gone, &Peers::new(&[], &[]), at).await.unwrap();
+            }
+            let left = list(&db, "SELECT status FROM drafts").await;
+            found.push(format!("{path} {second} {dated}: {left}"));
+            run(&db, "DELETE FROM drafts; DELETE FROM messages").await;
+        }
+    }
+    let expected = [
+        "list -30 true: cleared",
+        "list -10 true: cleared",
+        "list -1 true: cleared",
+        "list 0 true: ",
+        "list 1 true: ",
+        "list -10 false: ",
+        "empty -30 true: cleared",
+        "empty -10 true: cleared",
+        "empty -1 true: cleared",
+        "empty 0 true: ",
+        "empty 1 true: ",
+        "empty -10 false: ",
+        "live -30 true: active",
+        "live -10 true: active",
+        "live -1 true: active",
+        "live 0 true: ",
+        "live 1 true: ",
+        "live -10 false: ",
+    ];
+    assert_eq!(found, expected);
+}
+
+async fn a_draft_emptied_a_second_after_its_message_leaves_nothing(db: Database) {
+    // Telegram empties the draft of a message that it just dated, and this
+    // update comes first. The draft then has the date at which it was emptied.
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    for (second, left) in [(1, ""), (30, "cleared")] {
+        type_at(&mut l, 7, DRAFT, -5).await;
+        let m = sent(7, 1, DRAFT);
+        let gone = t::DraftMessageEmpty {
+            date: Some(m.date + second),
+        };
+        live(&mut l, vec![update(7, gone.into()).into(), new(m)]).await;
+        let status = "SELECT status FROM drafts";
+        assert_eq!(list(&db, status).await, left, "{second}");
+    }
+}
+
+async fn an_unrelated_message_hides_no_draft_on_its_way(db: Database) {
+    let cfg = on();
+    // The request goes out now. The archive does not have the draft yet.
+    let mut l = open(&db, &cfg, 100).await;
+    let then = Utc::now().timestamp() - 60;
+    let answer = all(vec![update(7, text(DRAFT, then))]);
+    live(&mut l, vec![new(sent(7, 1, "ok"))]).await;
+    let at = Utc::now().naive_utc();
+    l.apply_drafts(&answer, at).await.unwrap();
+    assert_eq!(drafts(&db).await, format!("active:{DRAFT}"));
+    assert_eq!(versions(&db).await, format!("initial:{DRAFT}"));
 }
 
 async fn an_answer_on_its_way_brings_no_sent_draft_back(db: Database) {
