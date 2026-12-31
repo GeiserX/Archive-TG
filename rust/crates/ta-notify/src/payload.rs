@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, ser::Formatter};
+use serde_json::{Map, Value, ser::Formatter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +25,20 @@ pub struct Notification {
     pub data: Value,
 }
 
+/// PostgreSQL refuses a notification of this many bytes or more.
+pub(crate) const POSTGRES_LIMIT: usize = 8000;
+
+/// The texts of a new message that people read. Only these can be cut: a part
+/// of a date or of an identifier is wrong.
+const TEXTS: [&str; 6] = [
+    "text",
+    "sender_name",
+    "first_name",
+    "last_name",
+    "username",
+    "reply_to_text",
+];
+
 impl Notification {
     /// Take ownership so truncation never modifies the caller's copy.
     pub fn new(
@@ -38,18 +52,92 @@ impl Notification {
             if shorten(fields.get_mut("new_text")) {
                 fields.remove("entities");
             }
-            for key in ["entities", "media"] {
+            for key in ["entities", "media", "forward_from_name"] {
                 if fields.get(key).is_some_and(nonempty) && wire_json(fields).len() > 6000 {
                     fields.remove(key);
                 }
             }
+            // A new message has the name of a forward's source in its raw data.
+            let name = "/message/raw_data/forward_from_name";
+            if data.pointer(name).is_some_and(nonempty)
+                && wire_json(&data).len() > 6000
+                && let Some(raw) = data.pointer_mut("/message/raw_data")
+                && let Some(raw) = raw.as_object_mut()
+            {
+                raw.remove("forward_from_name");
+            }
         }
-        Self {
+        let mut new = Self {
             kind,
             chat_id,
             account_id,
             data,
+        };
+        if kind == NotificationType::NewMessage {
+            new.fit();
         }
+        new
+    }
+
+    /// Shorten a new message that PostgreSQL would still refuse, one step at a
+    /// time. The page soon reads the whole message.
+    fn fit(&mut self) {
+        // The viewer names the sender by `sender_name`. The current names go
+        // together, or it would show the username as a newer name.
+        if self.excess() > 0
+            && let Some(message) = self.message()
+            && matches!(message.get("sender_name"), Some(Value::String(s)) if !s.trim().is_empty())
+        {
+            for key in ["first_name", "last_name", "username"] {
+                message.remove(key);
+            }
+        }
+        // The formatting goes next, then the longest other part of the raw
+        // data. The origin of a forward goes last.
+        while self.excess() > 0
+            && let Some(message) = self.message()
+            && let Some(Value::Object(raw)) = message.get_mut("raw_data")
+            && let Some(key) = raw
+                .iter()
+                .max_by_key(|(key, value)| {
+                    let (first, last) = (*key == "entities", *key == "forward_origin");
+                    (first, !last, wire_json(value).len())
+                })
+                .map(|(key, _)| key.clone())
+        {
+            raw.remove(&key);
+        }
+        if self.excess() > 0
+            && let Some(message) = self.message()
+        {
+            message.remove("media");
+        }
+        // Only the texts are left. The longest one is cut.
+        loop {
+            let excess = self.excess();
+            if excess > 0
+                && let Some(message) = self.message()
+                && let Some((len, Value::String(text))) = message
+                    .iter_mut()
+                    .filter(|(key, value)| TEXTS.contains(&key.as_str()) && value.is_string())
+                    .map(|(_, value)| (wire_json(value).len(), value))
+                    .max_by_key(|(len, _)| *len)
+                && len > wire_json(&'…').len()
+            {
+                cut(text, excess);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// The number of bytes that PostgreSQL would refuse.
+    fn excess(&self) -> usize {
+        (self.to_json().len() + 1).saturating_sub(POSTGRES_LIMIT)
+    }
+
+    fn message(&mut self) -> Option<&mut Map<String, Value>> {
+        self.data.get_mut("message")?.as_object_mut()
     }
 
     pub fn to_json(&self) -> String {
@@ -66,6 +154,18 @@ fn shorten(field: Option<&mut Value>) -> bool {
         return true;
     }
     false
+}
+
+/// Make the text at least this many bytes shorter on the wire, if it can be.
+fn cut(text: &mut String, bytes: usize) {
+    let wire = |c: char| wire_json(&c).len() - 2;
+    let mut left = bytes + wire('…');
+    while left > 0
+        && let Some(c) = text.pop()
+    {
+        left = left.saturating_sub(wire(c));
+    }
+    text.push('…');
 }
 
 fn nonempty(value: &Value) -> bool {

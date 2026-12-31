@@ -15297,6 +15297,15 @@
                                 for (const row of editRows) row.sender_name = data.sender_name
                                 break
                             }
+                            // The source of a forward that the archive lacked until now.
+                            for (const row of editRows) {
+                                if (data.forward_from_id != null) row.forward_from_id = data.forward_from_id
+                                for (const key of ['forward_from_name', 'forward_origin']) {
+                                    if (data[key] != null) row.raw_data = { ...row.raw_data, [key]: data[key] }
+                                }
+                            }
+                            // Nothing else changed, so the message was not edited.
+                            if (data.metadata_only) break
                             for (const editMsg of editRows) {
                                 editMsg.text = data.new_text
                                 editMsg.edit_date = data.edit_date

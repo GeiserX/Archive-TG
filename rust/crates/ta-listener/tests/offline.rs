@@ -1219,6 +1219,8 @@ async fn topic_creation_and_channel_deletion_use_separate_gates() {
 mod delivery;
 #[path = "offline/files.rs"]
 mod files;
+#[path = "offline/forwards.rs"]
+mod forwards;
 #[path = "offline/names.rs"]
 mod names;
 #[path = "offline/new_message.rs"]
@@ -3777,8 +3779,14 @@ async fn stored_texts_name_only_whom_the_update_names(db: Database) {
         .await
         .unwrap();
 
-    type Row = (i64, Option<String>, Option<String>, Option<String>);
-    const ROWS: &str = "SELECT id,sender_name,text,raw_data FROM messages
+    type Row = (
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    );
+    const ROWS: &str = "SELECT id,sender_name,text,raw_data,forward_from_id FROM messages
         WHERE account_id=$1 ORDER BY id";
     let rows = async |account: i32| -> Vec<Row> {
         match &db {
@@ -3810,6 +3818,10 @@ async fn stored_texts_name_only_whom_the_update_names(db: Database) {
             (4, None, "Known Person was removed from the group".into()),
         ]
     );
+    // The edit without a name keeps the one that came with the message.
+    let raw: Value = serde_json::from_str(stored[1].3.as_deref().unwrap()).unwrap();
+    assert_eq!(raw["forward_from_name"], "Known Person");
+    assert_eq!(stored[1].4, Some(7));
     let stored = rows(plain.account_id()).await;
     let expected = [1, 11].map(|first| {
         [
@@ -3820,7 +3832,8 @@ async fn stored_texts_name_only_whom_the_update_names(db: Database) {
         ]
     });
     assert_eq!(texts(&stored), expected.concat());
-    for (id, _, _, raw) in stored {
+    for (id, _, _, raw, from) in stored {
+        assert_eq!(from, [2, 12].contains(&id).then_some(7), "{id}");
         let raw = raw.unwrap_or_default();
         assert!(
             !raw.contains("Known") && !raw.contains("forward_from_name"),

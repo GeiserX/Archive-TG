@@ -88,6 +88,16 @@ impl<'a> Peers<'a> {
             _ => Value::Null,
         }
     }
+    /// The name of a person or chat. A closed chat still sends its title.
+    fn name(&self, id: i64) -> Option<String> {
+        let closed = self.chats.iter().find_map(|c| match c {
+            e::Chat::Forbidden(c) if -c.id == id => Some(&c.title),
+            e::Chat::ChannelForbidden(c) if -1_000_000_000_000 - c.id == id => Some(&c.title),
+            _ => None,
+        });
+        let identity = closed.map_or_else(|| self.identity(id), |title| json!({"title":title}));
+        ta_messages::sender_display_name(&identity)
+    }
 }
 
 pub fn counts(r: &e::MessageReactions) -> Option<Counts> {
@@ -308,7 +318,10 @@ impl Message<'_> {
                 input["media"] = m.media.as_ref().map(media).into();
                 input["rich_message"] = ta_capture::message_tree(m).into();
                 if let Some(e::MessageFwdHeader::Header(f)) = &m.fwd_from {
-                    input["fwd_from"] = json!({"from_id":f.from_id.as_ref().map(marked),"channel_post":f.channel_post,
+                    let from = f.from_id.as_ref().map(marked);
+                    let hidden = f.from_name.clone().filter(|s| !s.trim().is_empty());
+                    let name = hidden.or_else(|| peers.name(from?));
+                    input["fwd_from"] = json!({"from_id":from,"from_name":name,"channel_post":f.channel_post,
                         "saved_from_peer":f.saved_from_peer.as_ref().map(marked),"saved_from_msg_id":f.saved_from_msg_id});
                 }
             }
@@ -325,7 +338,6 @@ impl Message<'_> {
             }
         }
         let mut row = ta_messages::message_snapshot(&input);
-        row["forward_from_id"] = Value::Null;
         // As in 9.x, a live service message has no formatting list. The next
         // backup that reads it adds one.
         if let (Self::Service(_), Some(raw)) = (self, row["raw_data"].as_object_mut()) {

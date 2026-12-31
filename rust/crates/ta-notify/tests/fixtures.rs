@@ -153,9 +153,244 @@ fn json_byte_budget_drops_entities_before_media() {
     assert_eq!(edit(oversized), json!({"new_text":"x","media":{"id":1}}));
     let both = json!({"new_text":"x", "entities":[1], "media":{"name":"é".repeat(1000)}});
     assert_eq!(edit(both), json!({"new_text":"x"}));
+    // The name of a forward's source goes last. The text always stays.
+    let text = "🎉".repeat(500);
+    let forward = json!({"new_text":text, "media":{"id":1}, "forward_from_id":7,
+        "forward_from_name":"🎉".repeat(255)});
+    assert_eq!(edit(forward), json!({"new_text":text,"forward_from_id":7}));
     let wire =
         Notification::new(NotificationType::Edit, -1, Some(2), json!({"v":"🎉\u{7f}"})).to_json();
     assert!(wire.contains(r#""v": "\ud83c\udf89\u007f""#));
+}
+
+/// PostgreSQL refuses a payload of 8000 bytes or more.
+#[test]
+fn a_new_forward_fits_a_postgres_notification() {
+    let text = "🎉".repeat(500);
+    let forward = |name: &str| {
+        json!({"message":{"id":5,"chat_id":-1_000_000_000_025_i64,"text":text,
+            "forward_from_id":7,"raw_data":{"entities":[],"forward_from_name":name,
+            "forward_origin":{"chat_id":7,"message_id":42}}}})
+    };
+    let body = |data| Notification::new(NotificationType::NewMessage, -1, Some(1), data).to_json();
+    let wire = body(forward(&"🎉".repeat(255)));
+    assert!(wire.len() < 8000, "{} bytes", wire.len());
+    let mut expected = forward("");
+    let raw = expected["message"]["raw_data"].as_object_mut().unwrap();
+    raw.remove("forward_from_name");
+    let sent: Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(sent["data"], expected);
+
+    // The longest name stays when the event has room for it.
+    let mut short = forward(&"🎉".repeat(255));
+    short["message"]["text"] = json!("passed on");
+    let sent: Value = serde_json::from_str(&body(short.clone())).unwrap();
+    assert_eq!(sent["data"], short);
+}
+
+/// Without the name of its source the event can still be too long. Then the
+/// formatting goes too, and after it the other long parts of the raw data.
+#[test]
+fn a_new_forward_with_long_raw_data_fits_a_postgres_notification() {
+    let link = |url: usize| {
+        json!([{"type":"text_link","offset":0,"length":1000,
+        "url":format!("https://example.org/{}", "x".repeat(url))}])
+    };
+    let forward = |raw: Value| {
+        let mut raw_data = json!({"grouped_id":"12",
+            "forward_origin":{"chat_id":-1_000_000_000_025_i64,"message_id":42}});
+        let fields = raw_data.as_object_mut().unwrap();
+        fields.extend(raw.as_object().unwrap().clone());
+        json!({"message":{"id":5,"chat_id":-9,"text":"🎉".repeat(500),
+            "forward_from_id":-1_000_000_000_025_i64,"raw_data":raw_data}})
+    };
+    let wire = |raw| {
+        let data = forward(raw);
+        Notification::new(NotificationType::NewMessage, -9, Some(1), data).to_json()
+    };
+    let sent = |wire: &str| serde_json::from_str::<Value>(wire).unwrap()["data"].take();
+    let name = "Test Channel";
+
+    let long = wire(json!({"entities":link(2500),"forward_from_name":name}));
+    assert!(long.len() < 8000, "{} bytes", long.len());
+    assert_eq!(sent(&long), forward(json!({})));
+
+    // The formatting stays as long as the event fits.
+    let room = 7999 - wire(json!({"entities":link(0)})).len();
+    let full = wire(json!({"entities":link(room),"forward_from_name":name}));
+    assert_eq!(full.len(), 7999);
+    assert_eq!(sent(&full), forward(json!({"entities":link(room)})));
+    let over = wire(json!({"entities":link(room + 1),"forward_from_name":name}));
+    assert_eq!(sent(&over), forward(json!({})));
+
+    for key in ["rich_message", "webpage", "poll", "contact"] {
+        let long = wire(json!({"entities":link(9),key:{"text":"é".repeat(400)}}));
+        assert!(long.len() < 8000, "{key}: {} bytes", long.len());
+        assert_eq!(sent(&long), forward(json!({})), "{key}");
+    }
+}
+
+fn new_message(message: Value) -> (usize, Value) {
+    let data = json!({"message":message});
+    let wire = Notification::new(NotificationType::NewMessage, -9, Some(1), data).to_json();
+    let mut sent: Value = serde_json::from_str(&wire).unwrap();
+    (wire.len(), sent["data"]["message"].take())
+}
+
+/// `message` without these fields of its raw data.
+fn without_raw(message: &Value, keys: &[&str]) -> Value {
+    let mut message = message.clone();
+    let raw = message["raw_data"].as_object_mut().unwrap();
+    raw.retain(|key, _| !keys.contains(&key.as_str()));
+    message
+}
+
+/// The viewer opens the source of a forward with `forward_origin`, so it goes
+/// after the other raw data, also when it is the longest part.
+#[test]
+fn a_new_forward_keeps_its_origin_over_other_raw_data() {
+    let forward = |reply: usize| {
+        json!({"id":5,"chat_id":-9,"text":"🎉".repeat(500),"forward_from_id":7,
+            "reply_to_text":"x".repeat(reply),
+            "raw_data":{"grouped_id":"12","post_author":"Ada",
+                "forward_origin":{"chat_id":-1_000_000_000_025_i64,"message_id":42}}})
+    };
+    let room = 7999 - new_message(forward(0)).0;
+    assert_eq!(new_message(forward(room)), (7999, forward(room)));
+
+    let over = forward(room + 1);
+    let (len, sent) = new_message(over.clone());
+    assert!(len < 8000, "{len} bytes");
+    assert_eq!(sent, without_raw(&over, &["post_author"]));
+
+    let over = forward(room + 30);
+    let (len, sent) = new_message(over.clone());
+    assert!(len < 8000, "{len} bytes");
+    assert_eq!(sent, without_raw(&over, &["post_author", "grouped_id"]));
+
+    // It goes only when the event is too long without all the others.
+    let over = forward(room + 60);
+    let (len, sent) = new_message(over.clone());
+    assert!(len < 8000, "{len} bytes");
+    let all = ["post_author", "grouped_id", "forward_origin"];
+    assert_eq!(sent, without_raw(&over, &all));
+}
+
+/// The current names of a sender go before any raw data, because the viewer
+/// names the message by `sender_name`.
+#[test]
+fn a_new_forward_with_long_sender_names_fits_a_postgres_notification() {
+    let part = "🎉".repeat(42);
+    let long = json!({"id":5,"chat_id":-9,"text":"🎉".repeat(500),"forward_from_id":7,
+        "sender_id":3,"sender_name":format!("{part} {part}"),
+        "first_name":part,"last_name":part,"username":"test_user",
+        "raw_data":{"entities":[],"grouped_id":"12",
+            "forward_origin":{"chat_id":7,"message_id":42}}});
+    let (len, sent) = new_message(long.clone());
+    assert!(len < 8000, "{len} bytes");
+    let mut expected = long.clone();
+    for key in ["first_name", "last_name", "username"] {
+        expected.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(sent, expected);
+
+    // An event with room for them keeps them.
+    let mut short = long.clone();
+    short["text"] = json!("passed on");
+    assert_eq!(new_message(short.clone()).1, short);
+
+    // Without `sender_name` they are the name that the viewer shows.
+    for none in [Value::Null, json!(" ")] {
+        let mut unnamed = long.clone();
+        unnamed["sender_name"] = none;
+        unnamed["raw_data"]["webpage"] = json!({"title":"x".repeat(2000)});
+        let (len, sent) = new_message(unnamed.clone());
+        assert!(len < 8000, "{len} bytes");
+        assert_eq!(sent, without_raw(&unnamed, &["entities", "webpage"]));
+    }
+}
+
+/// When nothing is left to leave out, the longest text is cut.
+#[test]
+fn a_new_message_with_long_texts_fits_a_postgres_notification() {
+    let text = "🎉".repeat(500);
+    let long = |name: String, quote: String| {
+        json!({"id":5,"chat_id":-9,"text":text,"forward_from_id":7,"sender_id":3,
+            "sender_name":name,"first_name":"Ada","reply_to_text":quote,
+            "media":{"type":"photo","file_name":"x".repeat(200)},
+            "raw_data":{"forward_origin":{"chat_id":7,"message_id":42}}})
+    };
+    let cut = |sent: &Value, key: &str, whole: &str| {
+        let sent = sent[key].as_str().unwrap();
+        let kept = sent.strip_suffix('…').unwrap();
+        assert!(!kept.is_empty() && whole.starts_with(kept), "{key}: {sent}");
+    };
+
+    // The text is cut by no more than one character too many.
+    let (name, quote) = ("🎉".repeat(129), "🎉".repeat(100));
+    let (len, sent) = new_message(long(name.clone(), quote.clone()));
+    assert!((7988..8000).contains(&len), "{len} bytes");
+    cut(&sent, "text", &text);
+    assert_eq!(sent["sender_name"], name);
+    assert_eq!(sent["reply_to_text"], quote);
+    assert_eq!(sent["forward_from_id"], 7);
+    assert!(sent.get("media").is_none() && sent.get("first_name").is_none());
+
+    // One huge field does not cost the others anything.
+    let name = "🎉\n\"é".repeat(50_000);
+    let (len, sent) = new_message(long(name.clone(), String::new()));
+    assert!((7988..8000).contains(&len), "{len} bytes");
+    cut(&sent, "sender_name", &name);
+    assert_eq!(sent["text"], text);
+    assert_eq!(sent["forward_from_id"], 7);
+
+    let (len, sent) = new_message(long(name.clone(), name.clone()));
+    assert!(len < 8000, "{len} bytes");
+    assert_eq!(sent["forward_from_id"], 7);
+
+    // Fields that cannot be cut do not keep it busy forever.
+    new_message(json!({"id":5,"text":text,"other":vec![7;9000]}));
+}
+
+/// A part of a date or of an identifier is wrong, so these stay whole even in
+/// an event that cannot fit. Only the texts that people read are cut.
+#[test]
+fn a_new_message_that_cannot_fit_keeps_its_dates_and_identifiers() {
+    let long = "🎉".repeat(500);
+    let named = ["text", "sender_name", "reply_to_text"];
+    let unnamed = [
+        "text",
+        "reply_to_text",
+        "first_name",
+        "last_name",
+        "username",
+    ];
+    for texts in [&named[..], &unnamed[..]] {
+        let mut message = json!({"id":5,"chat_id":-9,"date":"2024-01-03T12:00:00",
+            "edit_date":"2024-01-03T12:30:00","version_source":"listener",
+            "document_id":"5000000000000000001","sender_name":null,"other":vec![7;9000]});
+        let mut expected = message.clone();
+        for key in texts {
+            message[key] = json!(long);
+            expected[key] = json!("…");
+        }
+        let (len, sent) = new_message(message);
+        assert!(len >= 8000, "{len} bytes");
+        assert_eq!(sent, expected);
+    }
+}
+
+/// The text is cut even when an identifier is longer.
+#[test]
+fn a_new_message_is_cut_in_its_text_and_not_in_a_longer_identifier() {
+    let (text, id) = ("x".repeat(400), "7".repeat(7700));
+    let message = json!({"id":5,"date":"2024-01-03T12:00:00","document_id":id,"text":text});
+    let (len, sent) = new_message(message);
+    assert!((7988..8000).contains(&len), "{len} bytes");
+    assert_eq!(sent["document_id"], id);
+    assert_eq!(sent["date"], "2024-01-03T12:00:00");
+    let kept = sent["text"].as_str().unwrap().strip_suffix('…').unwrap();
+    assert!(!kept.is_empty() && text.starts_with(kept), "{kept}");
 }
 
 #[cfg(unix)]

@@ -254,7 +254,16 @@ pub struct State {
     transcripts: BTreeMap<i32, String>,
 }
 
+/// Where a forward came from, in the order of [State::source].
+const FORWARD: [&str; 3] = ["forward_from_id", "forward_from_name", "forward_origin"];
+
 impl State {
+    fn source(&self) -> [&Value; 3] {
+        let [id, name, origin] = FORWARD;
+        let raw = &self.message["raw_data"];
+        [&self.message[id], &raw[name], &raw[origin]]
+    }
+
     fn edited_since(&self, previous: &Self) -> bool {
         fn spans(raw: &Value) -> &[Value] {
             raw["entities"].as_array().map_or(&[], Vec::as_slice)
@@ -444,15 +453,27 @@ fn diff(chat: &Chat, old: &Snapshot, new: &Snapshot, gone: &Gone) -> Vec<Value> 
         }
         let msg = &row.message;
         if let Some(prev) = before.filter(|r| !r.deleted) {
-            if row.edited_since(prev) {
+            let edited = row.edited_since(prev);
+            let source = row.source();
+            let added = source != prev.source();
+            if edited || added {
                 let mut edit = json!({"type":"edit","chat_ref":name,"message_id":id,
                     "new_text":msg["text"],"edit_date":msg["edit_date"],"edit_hide":msg["edit_hide"]});
-                if msg["raw_data"].get("entities").is_some()
+                if added {
+                    for (key, value) in FORWARD.iter().zip(source).filter(|(_, v)| !v.is_null()) {
+                        edit[*key] = value.clone();
+                    }
+                }
+                if !edited {
+                    edit["metadata_only"] = true.into();
+                } else if msg["raw_data"].get("entities").is_some()
                     || prev.message["raw_data"].get("entities").is_some()
                 {
                     edit["entities"] = msg["raw_data"]["entities"].clone();
                 }
-                if msg["media"] != prev.message["media"] || row.media_id != prev.media_id {
+                if edited
+                    && (msg["media"] != prev.message["media"] || row.media_id != prev.media_id)
+                {
                     edit["media"] = msg["media"].clone();
                 }
                 out.push(edit);
@@ -591,6 +612,13 @@ pub fn incoming(chat: &Chat, payload: &Value) -> Option<Value> {
                     event[key] = value.clone();
                 }
             }
+            // The source of a forward that the archive lacked. Without an
+            // edit beside it, `metadata_only` says so.
+            for key in FORWARD.iter().chain(&["metadata_only"]) {
+                if let Some(value) = data.get(key) {
+                    event[*key] = value.clone();
+                }
+            }
             // The name of a sender that the first event could not name.
             if data["sender_name"].is_string() {
                 event["sender_name"] = data["sender_name"].clone();
@@ -675,5 +703,35 @@ mod incoming_tests {
             json!({"type":"pin","chat_ref":"opaque","message_ids":[],"pinned":true})
         );
         assert_eq!(incoming(&chat, &json!({"type":"other"})), None);
+    }
+
+    // The source of a forward that an edit added reaches the page, alone or
+    // with a new text. Without one, the frame says nothing about it.
+    #[test]
+    fn an_edit_carries_the_source_of_a_forward() {
+        let chat = Chat {
+            account_id: 1,
+            id: 7,
+            chat_ref: "opaque".into(),
+        };
+        let mut data = json!({"message_id":3,"new_text":"hello","edit_date":null,"edit_hide":0});
+        let frame = |data: &Value| incoming(&chat, &json!({"type":"edit","data":data})).unwrap();
+        let mut expected = data.clone();
+        expected["type"] = json!("edit");
+        expected["chat_ref"] = json!("opaque");
+        assert_eq!(frame(&data), expected);
+        for (key, value) in [
+            ("forward_from_id", json!(-1_000_000_000_025_i64)),
+            ("forward_from_name", json!("Test Channel")),
+            (
+                "forward_origin",
+                json!({"chat_id":-1_000_000_000_025_i64,"message_id":42}),
+            ),
+            ("metadata_only", json!(true)),
+        ] {
+            data[key] = value.clone();
+            expected[key] = value;
+            assert_eq!(frame(&data), expected, "{key}");
+        }
     }
 }

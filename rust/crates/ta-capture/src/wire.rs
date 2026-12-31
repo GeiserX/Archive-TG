@@ -506,7 +506,7 @@ pub fn regular(m: &t::Message, names: &Names) -> Result<Value> {
         let name = f
             .from_name
             .as_ref()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
             .or_else(|| from.and_then(|id| names.get(&id)));
         input["fwd_from"] = json!({"from_id":from,"from_name":name,"channel_post":f.channel_post,
             "saved_from_peer":f.saved_from_peer.as_ref().map(marked).transpose()?,"saved_from_msg_id":f.saved_from_msg_id});

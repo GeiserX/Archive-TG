@@ -702,6 +702,7 @@ impl<'a> Listener<'a> {
         let id = msg.id();
         let pg = self.db.is_postgres();
         let mut row = msg.snapshot(peers, self.owner);
+        self.name_origin(&mut row).await?;
         clean::json(pg, &mut row);
         self.fit(&mut row).await?;
         if !service
@@ -737,7 +738,7 @@ impl<'a> Listener<'a> {
             }
         }
         let mut lost: Option<Vec<store::Lost>> = None;
-        let (outcome, storage, stored) = loop {
+        let (outcome, storage, stored, forward) = loop {
             let replacing = own.as_deref().unwrap_or(&self.replacing);
             let media = file.as_ref().map(|f| (f, replacing));
             let first = lost.is_none();
@@ -776,6 +777,16 @@ impl<'a> Listener<'a> {
         }
         if let Some(name) = stored.as_ref().and_then(|s| s.sender_name.as_ref()) {
             row["sender_name"] = json!(name);
+        }
+        if let Some(forward) = &forward {
+            forward.show(&mut row);
+        }
+        let mut added = forward.filter(|forward| forward.added);
+        if !edit {
+            // A page ignores a new message that it shows already, so the source
+            // that a duplicate adds goes out alone too. It goes out now: if
+            // something fails below, the next try finds nothing to add.
+            self.sourced(chat, added.take());
         }
         let stored = stored.as_ref();
         let mut unnamed = stored.map_or_else(Vec::new, |s| self.unnamed(msg, peers, &row, s));
@@ -840,11 +851,24 @@ impl<'a> Listener<'a> {
         if let Some(storage) = &shown {
             own.unwrap_or(&mut self.replacing).insert(storage.clone());
         }
-        if let (Some(file), Some(storage)) = (file, storage)
-            && file.wanted(&self.config, chat)
-            // The row waits for the retry of a backup.
-            && !self.archive.offline().await?
-        {
+        let mut wanted = file
+            .zip(storage)
+            .filter(|(file, _)| file.wanted(&self.config, chat));
+        if wanted.is_some() {
+            match self.archive.offline().await {
+                Ok(false) => {}
+                // The row waits for the retry of a backup.
+                Ok(true) => wanted = None,
+                // The edit is committed. Deliver it now: the next try finds
+                // nothing to change or to add, and would deliver nothing.
+                Err(e) if edit => {
+                    wanted = None;
+                    failure = Some(e.into());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some((file, storage)) = wanted {
             if self.files.worker.is_none() {
                 self.files
                     .push((chat, id), storage.clone(), Work::File(Box::new(file)));
@@ -951,10 +975,13 @@ impl<'a> Listener<'a> {
                 prior.unannounced = unannounced;
                 prior.cut = cut.as_ref().map(|cut| cut.request((chat, id)));
                 let kind = kind.or_else(|| msg.metadata_kind());
-                self.edited(msg, &mut row, kind, preserved, Some(prior))
+                self.edited(msg, &mut row, kind, preserved, Some(prior), added)
                     .await;
             }
-            _ => self.stats.edits_skipped += 1,
+            _ => {
+                self.stats.edits_skipped += 1;
+                self.sourced(chat, added);
+            }
         }
         // Only now, so that the message's own event waits for its text.
         if let Some(cut) = cut {
@@ -970,6 +997,25 @@ impl<'a> Listener<'a> {
         failure.map_or(Ok(()), Err)
     }
 
+    /// Name a forward's origin as this account's own chat with it does, if the
+    /// update has no name for it.
+    async fn name_origin(&self, row: &mut Value) -> Result<()> {
+        if let Some(origin) = row["forward_from_id"].as_i64()
+            && row["raw_data"]["forward_from_name"].is_null()
+            && let Some(name) = self.origin_name(origin).await?
+        {
+            row["raw_data"]["forward_from_name"] = name.into();
+        }
+        Ok(())
+    }
+
+    /// Tell the viewer the source that a forward got without an edit.
+    fn sourced(&self, chat: i64, added: Option<store::Forward>) {
+        if let Some(forward) = added {
+            self.emit(NotificationType::Edit, chat, forward.alone);
+        }
+    }
+
     /// Tell the viewer and the webhook about an applied edit.
     async fn edited(
         &mut self,
@@ -978,6 +1024,7 @@ impl<'a> Listener<'a> {
         kind: Option<&str>,
         preserved: Option<String>,
         prior: Option<delivery::Before>,
+        added: Option<store::Forward>,
     ) {
         let (chat, id) = (msg.chat(), msg.id());
         let media = row.get_mut("media").map(Value::take).unwrap_or_default();
@@ -991,6 +1038,9 @@ impl<'a> Listener<'a> {
         }
         if !media.is_null() {
             data["media"] = media;
+        }
+        if let Some(forward) = added {
+            data.as_object_mut().unwrap().extend(forward.source);
         }
         self.emit(NotificationType::Edit, chat, data);
         let Some(mut prior) = prior else { return };
@@ -1028,6 +1078,7 @@ impl<'a> Listener<'a> {
         let mut row = msg.map_or(Value::Null, |m| {
             m.snapshot(&Peers::new(&[], &[]), self.owner)
         });
+        self.name_origin(&mut row).await?;
         clean::json(self.db.is_postgres(), &mut row);
         self.fit(&mut row).await?;
         let mut filled = self.fill_text(message, cut, msg, &row).await;
@@ -1038,7 +1089,8 @@ impl<'a> Listener<'a> {
             filled = self.fill_text(message, cut, None, &Value::Null).await;
         }
         // After any other error the held webhook waits for the next try.
-        let outcome = filled?;
+        let (outcome, forward) = filled?;
+        let added = forward.filter(|forward| forward.added);
         // It gets the whole text, also when a newer edit has replaced that text
         // in the archive since. A refused text stays out, and so does the rest
         // of one that an edit has removed.
@@ -1055,9 +1107,12 @@ impl<'a> Listener<'a> {
             // The event of this edit had the cut text. That of a new message
             // needs none: the viewer reads its newest messages again.
             store::Outcome::Completed if cut.edit => (None, None),
-            _ => return Ok(()),
+            _ => {
+                self.sourced(message.0, added);
+                return Ok(());
+            }
         };
-        self.edited(msg, &mut row, msg.metadata_kind(), preserved, prior)
+        self.edited(msg, &mut row, msg.metadata_kind(), preserved, prior, added)
             .await;
         Ok(())
     }

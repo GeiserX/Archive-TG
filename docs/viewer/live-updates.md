@@ -22,7 +22,7 @@ The viewer forwards these event types to open tabs:
 | Event | Sent when |
 |-------|-----------|
 | `new_message` | The listener saves a new message. |
-| `edit` | The listener applies an edit of the text, the formatting or the media. Needs `LISTEN_EDITS=true`, the default. The same event, with `sender_name`, brings the name of a sender the listener had to look up. The page adds the name and does not mark the message as edited. |
+| `edit` | The listener applies an edit of the text, the formatting or the media. Needs `LISTEN_EDITS=true`, the default. The same event, with `sender_name`, brings the name of a sender the listener had to look up. The page adds the name and does not mark the message as edited. An edit can also bring the source of a forwarded message that the archive lacked. So can a message that Telegram delivers again: the page ignores a `new_message` that it already shows, so this event brings the source. If it changes nothing else, the event has `metadata_only`, and the page adds the source without marking the message as edited. |
 | `delete` | The listener applies a deletion. Needs `LISTEN_DELETIONS=true`, off by default. |
 | `pin` | The listener sees a message pinned or unpinned. |
 | `reaction` | Reaction counts on a message change. Needs `LISTEN_REACTIONS=true`, the default. |
@@ -30,7 +30,7 @@ The viewer forwards these event types to open tabs:
 
 The text of a new message or an edit is cut to 500 characters in the event. The full text is always in the database.
 
-An edit updates the open chat wherever the message shows: among the newest messages, further up, in a search or filter result, in a jump to a pinned message and in the pinned messages list. An edit that replaced the photo or file brings the new one, so the bubble swaps it in at once. When the new file is not downloaded yet, the bubble shows it as pending, as the chat would after a reload. An event that would pass PostgreSQL's size limit goes without the formatting first, then without the media, and the chat keeps what it shows until it reloads.
+An edit updates the open chat wherever the message shows: among the newest messages, further up, in a search or filter result, in a jump to a pinned message and in the pinned messages list. An edit that replaced the photo or file brings the new one, so the bubble swaps it in at once. When the new file is not downloaded yet, the bubble shows it as pending, as the chat would after a reload. An event that would pass PostgreSQL's size limit goes without the formatting first, then without the media, then without the name of a forward's source, and the chat keeps what it shows until it reloads. A `new_message` event that is too large goes without the name of a forward's source, then without the sender's current name if the event also has the name from when the message was sent, then without the formatting, then without the longest other details, such as a link preview or a poll. The link to the original of a forward goes after those details, and the media after that link. If the event is still too large, its longest text is cut further. The page adds what is missing when it next reads the newest messages.
 
 ## How updates reach the viewer
 

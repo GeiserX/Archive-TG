@@ -87,8 +87,12 @@ impl Edit {
 
 impl PendingEdits {
     pub(super) fn should_send(&mut self, source: Source, frame: &Value) -> bool {
-        // A late sender name repeats the edit fields but is no edit.
-        if frame["type"] != "edit" || !frame["sender_name"].is_null() {
+        // A late sender name, or the source of a forward alone, repeats the
+        // edit fields but is no edit.
+        if frame["type"] != "edit"
+            || !frame["sender_name"].is_null()
+            || frame["metadata_only"] == true
+        {
             return true;
         }
         let Some(edit) = Edit::from_frame(source, frame) else {
@@ -161,6 +165,23 @@ mod tests {
         assert!(pending.should_send(Notification, &name));
         // The edit's own notification still finds its pair.
         assert!(!pending.should_send(Notification, &edit));
+    }
+
+    #[test]
+    fn the_source_of_a_forward_alone_is_no_edit_to_pair() {
+        let mut pending = PendingEdits::default();
+        let edit =
+            json!({"type":"edit","message_id":5,"new_text":"a","edit_date":"2024-01-03T12:00:00"});
+        let mut source = edit.clone();
+        source["forward_from_name"] = json!("Test Channel");
+        source["metadata_only"] = json!(true);
+        assert!(pending.should_send(Poll, &edit));
+        assert!(pending.should_send(Notification, &source));
+        // The edit's own notification still finds its pair.
+        assert!(!pending.should_send(Notification, &edit));
+        // And the source is never taken for the pair of an edit.
+        assert!(pending.should_send(Notification, &edit));
+        assert!(pending.should_send(Poll, &source));
     }
 
     #[test]
