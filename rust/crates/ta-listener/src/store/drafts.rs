@@ -7,7 +7,7 @@ use crate::drafts::{
     freeze, surplus, was_sent,
 };
 use chrono::TimeDelta;
-use std::ops::RangeInclusive;
+use std::{ops::RangeInclusive, slice};
 use ta_config::ChatKind;
 
 /// A draft can lose its text before its message arrives.
@@ -220,16 +220,22 @@ impl Tx {
         if deleted == 0 {
             return Ok(false);
         }
+        self.spend(a, s.chat, (id, date), at).await?;
+        Ok(true)
+    }
+
+    /// Remember that this message takes no draft from now on.
+    async fn spend(&mut self, a: i32, chat: i64, (id, date): (i64, Time), at: Time) -> Result<()> {
         write!(
             self,
             "INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
              VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
             a,
-            s.chat,
+            chat,
             id,
             Stamp(at.max(date))
         );
-        Ok(true)
+        Ok(())
     }
 
     /// The message of the archive that this draft became, if Telegram dates one
@@ -470,7 +476,7 @@ impl Listener<'_> {
         // at the same moment.
         let mut tx = self.writer().await?;
         if date < self.sent_cutoff(&mut tx, at).await? {
-            return Ok(Taken::Nothing);
+            return self.took_nothing(tx, sent).await;
         }
         let held: Vec<Row> = rows!(
             &mut tx,
@@ -494,8 +500,9 @@ impl Listener<'_> {
                         && was_sent(text, &sent.text)
                 })
         };
-        let Some(&slot) = sent.fields.iter().find(has_text) else {
-            return Ok(Taken::Nothing);
+        let fields = sent.bound.as_ref().map_or(&*sent.fields, slice::from_ref);
+        let Some(&slot) = fields.iter().find(has_text) else {
+            return self.took_nothing(tx, sent).await;
         };
         if self.unreconciled.slots.contains(&slot) {
             return Ok(Taken::Waits(slot));
@@ -507,6 +514,28 @@ impl Listener<'_> {
         } else {
             Taken::Nothing
         })
+    }
+
+    /// No draft fits this message. If it waited for one, it goes on waiting while
+    /// that draft is there and has no known state. After that, nothing in memory
+    /// tells which field it waited for, and Telegram can send it again. So the
+    /// archive remembers it, or it would take the draft of another field. A
+    /// message with only one field has no other.
+    async fn took_nothing(&self, mut tx: Tx, sent: &Outgoing) -> Result<Taken> {
+        let a = self.account_id();
+        let Some(slot) = sent.bound else {
+            return Ok(Taken::Nothing);
+        };
+        if self.unreconciled.slots.contains(&slot) && tx.draft(a, slot).await?.is_some() {
+            return Ok(Taken::Waits(slot));
+        }
+        if sent.fields.len() > 1 {
+            // It can have waited for days.
+            let now = sent.at.max(ta_clock::now().naive_utc());
+            tx.spend(a, sent.chat, (sent.id, sent.date), now).await?;
+            tx.commit().await?;
+        }
+        Ok(Taken::Nothing)
     }
 
     /// The types that a chat can have. An update does not always tell the type,

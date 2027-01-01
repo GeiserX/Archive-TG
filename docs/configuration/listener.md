@@ -170,7 +170,7 @@ DRAFT_RETENTION_DAYS=7
 
 Only the owner sees drafts in the viewer, that is, the master login or a proxy admin. Viewer accounts, share links and anonymous visitors get nothing. Drafts are not messages: they are in no search result, statistic, message export, share link, webhook or notification. See [Unsent drafts in the viewer](../viewer/using-the-viewer.md#drafts).
 
-Drafts are in the archive database, in two tables of their own, `drafts` and `draft_versions`. So a full copy of the database, such as a SQLite file copy or a `pg_dump`, holds every draft that was not discarded or deleted before the copy. [Merging two archives](../operations/maintenance.md#merge-two-archives) copies the drafts too. A third table, `draft_consumptions`, holds the ids of the messages that already deleted a draft, and no text. The listener forgets an id soon after `DRAFT_RETENTION_DAYS` days, and keeps only the date up to which it forgot them. A copy you made earlier keeps its drafts, also after the archive deletes them.
+Drafts are in the archive database, in two tables of their own, `drafts` and `draft_versions`. So a full copy of the database, such as a SQLite file copy or a `pg_dump`, holds every draft that was not discarded or deleted before the copy. [Merging two archives](../operations/maintenance.md#merge-two-archives) copies the drafts too. A third table, `draft_consumptions`, holds the ids of the messages that already deleted a draft or can no longer delete one, and no text. The listener forgets an id soon after `DRAFT_RETENTION_DAYS` days, and keeps only the date up to which it forgot them. A copy you made earlier keeps its drafts, also after the archive deletes them.
 
 ### Which versions are kept { #draft-versions }
 

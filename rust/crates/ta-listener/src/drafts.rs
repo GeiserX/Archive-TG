@@ -266,9 +266,10 @@ fn common<'a>(a: impl Iterator<Item = &'a char>, b: impl Iterator<Item = &'a cha
 #[derive(Clone)]
 pub(crate) struct Outgoing {
     pub chat: i64,
-    /// The fields it can come from, the likeliest first. Once it waits for a
-    /// draft, only the field of that draft.
+    /// The fields it can come from, the likeliest first.
     pub fields: Vec<Slot>,
+    /// Once it waits for a draft, the field of that draft. It takes no other.
+    pub bound: Option<Slot>,
     pub text: String,
     pub id: i64,
     /// When Telegram says it was sent.
@@ -311,7 +312,7 @@ impl Unreconciled {
     /// The one field whose draft this message waits for.
     pub fn bound(&self, chat: i64, id: i64) -> Option<Slot> {
         let sent = self.waiting.iter().find(|m| (m.chat, m.id) == (chat, id));
-        sent.and_then(|m| m.fields.first().copied())
+        sent.and_then(|m| m.bound)
     }
 
     /// Over the limit, the oldest message leaves and its draft stays for now. When
@@ -329,7 +330,7 @@ impl Unreconciled {
             self.waiting.pop_front();
         }
         self.waiting.push_back(Outgoing {
-            fields: vec![slot],
+            bound: Some(slot),
             ..sent.clone()
         });
     }
@@ -532,11 +533,7 @@ impl Listener<'_> {
         at: NaiveDateTime,
     ) -> Result<()> {
         let (chat, id) = (marked(&m.peer_id), i64::from(m.id));
-        // Telegram can send a message again while it waits for one draft.
-        let fields = match self.unreconciled.bound(chat, id) {
-            Some(slot) => vec![slot],
-            None => Sent::of(m).fields(chat, self.owner),
-        };
+        let fields = Sent::of(m).fields(chat, self.owner);
         for field in &fields {
             if !self.follows_draft(*field, true, peers).await? {
                 return Ok(());
@@ -545,6 +542,8 @@ impl Listener<'_> {
         let sent = Outgoing {
             chat,
             fields,
+            // Telegram can send a message again while it waits for one draft.
+            bound: self.unreconciled.bound(chat, id),
             text: driver::plain(m),
             id,
             date: wire::date(m.date),

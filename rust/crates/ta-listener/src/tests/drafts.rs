@@ -84,6 +84,8 @@ scenarios! {
     a_waiting_message_takes_only_the_draft_it_waits_for
     a_waiting_message_that_comes_again_takes_no_other_draft
     a_waiting_message_explains_no_other_draft_that_is_emptied
+    a_message_that_waited_in_vain_takes_no_other_draft
+    a_message_waits_as_long_as_the_state_of_its_draft_is_unknown
     a_stale_update_tells_nothing_about_a_stored_draft
     only_the_drafts_of_an_earlier_run_are_tracked
     an_excluded_draft_has_no_known_state
@@ -1642,9 +1644,8 @@ async fn a_waiting_message_takes_only_the_draft_it_waits_for(db: Database) {
             let fields = list(&db, FIELDS).await;
             let kept = list(&db, MAIN_VERSIONS).await;
             found.push(format!("{name}: {fields}|{kept}|{}", consumed(&db).await));
-            let took = if discarded { "" } else { "100:10" };
             expected.push(format!(
-                "{name}: 100/0/0:active|initial:old,checkpoint:{DRAFT}|{took}"
+                "{name}: 100/0/0:active|initial:old,checkpoint:{DRAFT}|100:10"
             ));
             run(&db, NOTHING).await;
         }
@@ -1670,7 +1671,7 @@ async fn a_waiting_message_that_comes_again_takes_no_other_draft(db: Database) {
     assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
     let kept = format!("initial:old,checkpoint:{DRAFT}");
     assert_eq!(list(&db, MAIN_VERSIONS).await, kept);
-    assert_eq!(consumed(&db).await, "");
+    assert_eq!(consumed(&db).await, "100:10");
     assert!(l.unreconciled.waiting.is_empty());
 }
 
@@ -1700,11 +1701,112 @@ async fn a_waiting_message_explains_no_other_draft_that_is_emptied(db: Database)
         let kept = list(&db, MAIN_VERSIONS).await;
         found.push(format!("{path}: {fields}|{kept}|{}", consumed(&db).await));
         expected.push(format!(
-            "{path}: 100/0/0:cleared|initial:old,checkpoint:{DRAFT}|"
+            "{path}: 100/0/0:cleared|initial:old,checkpoint:{DRAFT}|100:10"
         ));
         run(&db, NOTHING).await;
     }
     assert_eq!(found, expected);
+}
+
+/// The same start. The draft of the thread is gone when its state is known: the
+/// owner discarded it, or Telegram emptied it before the message was sent. So the
+/// message waits no more. Whatever comes then, the main field keeps its draft.
+async fn a_message_that_waited_in_vain_takes_no_other_draft(db: Database) {
+    let cfg = on();
+    let (mut found, mut expected) = (vec![], vec![]);
+    for (gone, told) in [
+        ("discarded", "live"),
+        ("discarded", "list"),
+        ("discarded", "message again"),
+        ("emptied", "live"),
+        ("emptied", "list"),
+    ] {
+        for then in ["message again", "live", "list", "restart"] {
+            let name = format!("{gone}, {told}, {then}");
+            let mut l = open(&db, &cfg, SAVED).await;
+            type_at(&mut l, SAVED, "old", -200).await;
+            type_same(&mut l, &BOTH).await;
+            let mut l = open(&db, &cfg, SAVED).await;
+            let m = comment(10);
+            live(&mut l, vec![new(m.clone())]).await;
+            let main = update(SAVED, text(DRAFT, i64::from(m.date) - 30));
+            let mut states = vec![main.clone()];
+            if gone == "emptied" {
+                states.push(in_topic(SAVED, Some(5), emptied(m.date - 20)));
+            }
+            if told == "message again" {
+                live(&mut l, vec![main.clone().into()]).await;
+            }
+            assert_eq!(l.unreconciled.waiting.len(), 1, "{name}");
+            if gone == "discarded" {
+                run(&db, "DELETE FROM drafts WHERE top_msg_id=5").await;
+            }
+            let at = Utc::now().naive_utc();
+            match told {
+                "live" => live(&mut l, states.into_iter().map(Into::into).collect()).await,
+                "list" => l.apply_drafts(&all(states), at).await.unwrap(),
+                _ => live(&mut l, vec![new(m.clone())]).await,
+            }
+            assert!(l.unreconciled.waiting.is_empty(), "{name}");
+
+            // The next request goes out, so no change counts any more.
+            l.drafts = crate::drafts::Lists::default();
+            let ends = update(SAVED, emptied(m.date));
+            match then {
+                "message again" => live(&mut l, vec![new(m)]).await,
+                "live" => live(&mut l, vec![ends.into()]).await,
+                "list" => l.apply_drafts(&all(vec![ends]), at).await.unwrap(),
+                _ => {
+                    l = open(&db, &cfg, SAVED).await;
+                    live(&mut l, vec![new(m)]).await;
+                    l.apply_drafts(&all(vec![main]), at).await.unwrap();
+                }
+            }
+            let fields = list(&db, FIELDS).await;
+            let kept = list(&db, MAIN_VERSIONS).await;
+            found.push(format!("{name}: {fields}|{kept}|{}", consumed(&db).await));
+            let main = match then {
+                "live" | "list" => "cleared",
+                _ => "active",
+            };
+            let thread = match gone {
+                "emptied" => ",100/5/0:cleared",
+                _ => "",
+            };
+            expected.push(format!(
+                "{name}: 100/0/0:{main}{thread}|initial:old,checkpoint:{DRAFT}|100:10"
+            ));
+            run(&db, NOTHING).await;
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// The draft of the thread was emptied just before the start. The message comes
+/// again so late that it no longer fits, but the state of the draft is still not
+/// known. So it goes on waiting, and takes that draft in the end.
+async fn a_message_waits_as_long_as_the_state_of_its_draft_is_unknown(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    type_same(&mut l, &BOTH).await;
+    empty_field(&mut l, Some(5)).await;
+    let mut l = open(&db, &cfg, SAVED).await;
+    let m = comment(10);
+    live(&mut l, vec![new(m.clone())]).await;
+    let main = update(SAVED, text(DRAFT, i64::from(m.date) - 30));
+    live(&mut l, vec![main.into()]).await;
+    let late = Utc::now().naive_utc() + TimeDelta::seconds(90);
+    for _ in 0..2 {
+        let peers = Peers::new(&[], &[]);
+        l.draft_sent(&m, &peers, late).await.unwrap();
+        assert_eq!(l.unreconciled.waiting.len(), 1);
+        assert_eq!(list(&db, FIELDS).await, "100/0/0:active,100/5/0:cleared");
+        assert_eq!(consumed(&db).await, "");
+    }
+    empty_field(&mut l, Some(5)).await;
+    assert!(l.unreconciled.waiting.is_empty());
+    assert_eq!(list(&db, FIELDS).await, "100/0/0:active");
+    assert_eq!(consumed(&db).await, "100:10");
 }
 
 /// Telegram saved the stored draft at `SAVED_AT`. An update with an earlier date
