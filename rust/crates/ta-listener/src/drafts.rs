@@ -266,7 +266,8 @@ fn common<'a>(a: impl Iterator<Item = &'a char>, b: impl Iterator<Item = &'a cha
 #[derive(Clone)]
 pub(crate) struct Outgoing {
     pub chat: i64,
-    /// The fields it can come from, the likeliest first.
+    /// The fields it can come from, the likeliest first. Once it waits for a
+    /// draft, only the field of that draft.
     pub fields: Vec<Slot>,
     pub text: String,
     pub id: i64,
@@ -280,7 +281,7 @@ pub(crate) struct Outgoing {
 pub(crate) enum Taken {
     Nothing,
     /// Its draft is there, but Telegram did not tell its state yet.
-    Waits,
+    Waits(Slot),
     Draft(Slot),
 }
 
@@ -310,7 +311,10 @@ impl Unreconciled {
     /// Over the limit, the oldest message leaves and its draft stays for now. When
     /// Telegram tells that this draft is gone, the archive can still have the
     /// message.
-    fn wait(&mut self, sent: &Outgoing) {
+    ///
+    /// The message waits for the draft in `slot` only. The owner can discard that one
+    /// meanwhile, and a draft with the same text in another field is not this message.
+    fn wait(&mut self, sent: &Outgoing, slot: Slot) {
         // Telegram can send a message again.
         let same = |m: &Outgoing| (m.chat, m.id) == (sent.chat, sent.id);
         if self.waiting.iter().any(same) {
@@ -319,7 +323,10 @@ impl Unreconciled {
         if self.waiting.len() >= WAITING {
             self.waiting.pop_front();
         }
-        self.waiting.push_back(sent.clone());
+        self.waiting.push_back(Outgoing {
+            fields: vec![slot],
+            ..sent.clone()
+        });
     }
 }
 
@@ -535,7 +542,7 @@ impl Listener<'_> {
     async fn take_draft(&mut self, sent: &Outgoing) -> Result<()> {
         match self.drop_sent_draft(sent).await? {
             Taken::Nothing => {}
-            Taken::Waits => self.unreconciled.wait(sent),
+            Taken::Waits(slot) => self.unreconciled.wait(sent, slot),
             Taken::Draft(slot) => {
                 // Only this field changed. A draft on its way for another one is news.
                 self.drafts.touch([slot]);

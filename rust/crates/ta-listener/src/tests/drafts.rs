@@ -81,6 +81,7 @@ scenarios! {
     a_date_from_the_list_limits_the_message
     a_dated_clear_takes_only_a_message_just_before_it
     a_stored_draft_waits_until_its_state_is_known
+    a_waiting_message_takes_only_the_draft_it_waits_for
     a_stale_update_tells_nothing_about_a_stored_draft
     only_the_drafts_of_an_earlier_run_are_tracked
     an_excluded_draft_has_no_known_state
@@ -1593,6 +1594,55 @@ async fn a_stored_draft_waits_until_its_state_is_known(db: Database) {
                 true => format!("{name}: cleared:{DRAFT}|initial:{DRAFT} "),
                 false => format!("{name}: | 7:1"),
             });
+            run(&db, NOTHING).await;
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// The listener starts again with the same text in thread 5 and in the main field.
+/// A message waits for the draft of the thread, and the owner can discard that one
+/// in the viewer. Telegram then tells that the draft of the main field is still
+/// there, so the message takes the draft of the thread or none.
+async fn a_waiting_message_takes_only_the_draft_it_waits_for(db: Database) {
+    let cfg = on();
+    let main_versions = "SELECT reason||':'||text FROM draft_versions
+        WHERE top_msg_id=0 ORDER BY captured_at,id";
+    let (mut found, mut expected) = (vec![], vec![]);
+    for path in ["list", "live"] {
+        for discarded in [true, false] {
+            let name = format!("{path}, discarded: {discarded}");
+            let mut l = open(&db, &cfg, SAVED).await;
+            type_at(&mut l, SAVED, "old", -200).await;
+            type_same(&mut l, &BOTH).await;
+            let mut l = open(&db, &cfg, SAVED).await;
+            live(&mut l, vec![new(comment(10))]).await;
+            assert_eq!(l.unreconciled.waiting.len(), 1, "{name}");
+            let both = "100/0/0:active,100/5/0:active";
+            assert_eq!(list(&db, FIELDS).await, both, "{name}");
+            if discarded {
+                run(&db, "DELETE FROM drafts WHERE top_msg_id=5").await;
+            }
+            let then = Utc::now().timestamp() - 30;
+            let main = update(SAVED, text(DRAFT, then));
+            if path == "list" {
+                let at = Utc::now().naive_utc();
+                l.apply_drafts(&all(vec![main]), at).await.unwrap();
+            } else {
+                live(&mut l, vec![main.into()]).await;
+                // The draft of the thread still has no known state.
+                let waits = usize::from(!discarded);
+                assert_eq!(l.unreconciled.waiting.len(), waits, "{name}");
+                empty_field(&mut l, Some(5)).await;
+            }
+            assert!(l.unreconciled.waiting.is_empty(), "{name}");
+            let fields = list(&db, FIELDS).await;
+            let kept = list(&db, main_versions).await;
+            found.push(format!("{name}: {fields}|{kept}|{}", consumed(&db).await));
+            let took = if discarded { "" } else { "100:10" };
+            expected.push(format!(
+                "{name}: 100/0/0:active|initial:old,checkpoint:{DRAFT}|{took}"
+            ));
             run(&db, NOTHING).await;
         }
     }

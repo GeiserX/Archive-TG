@@ -456,9 +456,9 @@ impl Listener<'_> {
 
     /// Delete the draft of a chat that became this message: the one in the first
     /// of its fields that has its text. If the state of that field is not known
-    /// yet, the message waits. A message that already took a draft deletes
-    /// nothing, and neither does one that is older than the retention or than what
-    /// the sweep forgot.
+    /// yet, the message waits for that field. A message that already took a draft
+    /// deletes nothing, and neither does one that is older than the retention or
+    /// than what the sweep forgot.
     pub(crate) async fn drop_sent_draft(&self, sent: &Outgoing) -> Result<Taken> {
         let (a, at, date) = (self.account_id(), sent.at, sent.date);
         type Row = (i64, i64, String, Option<Time>, Option<Time>, Time);
@@ -494,7 +494,7 @@ impl Listener<'_> {
             return Ok(Taken::Nothing);
         };
         if self.unreconciled.slots.contains(&slot) {
-            return Ok(Taken::Waits);
+            return Ok(Taken::Waits(slot));
         }
         let deleted = tx.consume_draft(a, slot, (sent.id, date), at).await?;
         tx.commit().await?;
