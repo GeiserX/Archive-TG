@@ -2,6 +2,8 @@
 //! Run programs in a clean environment, and prove that none of them is left running.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -200,18 +202,36 @@ pub fn python() -> Result<&'static Path> {
         .context("this check needs Python 3 on PATH")
 }
 
+/// `bytes` random bytes as hexadecimal text.
+pub fn random_hex(bytes: usize) -> Result<String> {
+    let mut data = vec![0; bytes];
+    getrandom::fill(&mut data).map_err(|error| anyhow::anyhow!("no random bytes: {error}"))?;
+    Ok(data.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// One process of this POSIX host that has not ended yet.
 #[cfg(unix)]
 struct Running {
     pid: u32,
+    parent: u32,
     group: u32,
+    user: u32,
+    /// Stopped by a signal, so it runs nothing until it is continued or killed.
+    frozen: bool,
     command: String,
+}
+
+#[cfg(unix)]
+impl Running {
+    fn line(&self) -> String {
+        format!("{} {}", self.pid, self.command)
+    }
 }
 
 /// Every process on this POSIX host that is not a zombie.
 #[cfg(unix)]
 fn ps() -> Result<Vec<Running>> {
-    let columns = ["pid=", "pgid=", "stat=", "args="];
+    let columns = ["pid=", "ppid=", "pgid=", "uid=", "stat=", "args="];
     let mut command = Command::new("ps");
     command.args(["-A", "-ww"]);
     command.args(columns.iter().flat_map(|column| ["-o", column]));
@@ -225,8 +245,9 @@ fn ps() -> Result<Vec<Running>> {
             rest = after.trim_start();
             word
         };
-        let (pid, group, state) = (field(), field(), field());
-        let (Ok(pid), Ok(group)) = (pid.parse(), group.parse()) else {
+        let [pid, parent, group, user] = std::array::from_fn(|_| field().parse().ok());
+        let state = field();
+        let (Some(pid), Some(parent), Some(group), Some(user)) = (pid, parent, group, user) else {
             continue;
         };
         this_process |= pid == std::process::id();
@@ -234,7 +255,10 @@ fn ps() -> Result<Vec<Running>> {
             let command = rest.to_owned();
             rows.push(Running {
                 pid,
+                parent,
                 group,
+                user,
+                frozen: state.starts_with(['T', 't']),
                 command,
             });
         }
@@ -243,6 +267,47 @@ fn ps() -> Result<Vec<Running>> {
         bail!("ps did not list this process, so it cannot prove which processes are left");
     }
     Ok(rows)
+}
+
+/// The variable that marks every process of one [`ProcessTree`] on POSIX.
+#[cfg(unix)]
+const TREE_TOKEN: &str = "TA_XTASK_TREE_TOKEN";
+
+/// The environment that `pid` started with, as `NAME=value` entries that end with a NUL.
+/// Empty if the process has ended or the system does not show it.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn environment(pid: u32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn environment(pid: u32) -> Vec<u8> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.cast_signed()];
+    // The system limits the arguments and the environment to 1 MiB together.
+    let mut data = vec![0_u8; 1 << 20];
+    let mut size = data.len();
+    // SAFETY: both buffers are live locals of the sizes given with them.
+    let status = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as libc::c_uint,
+            data.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    data.truncate(if status == 0 { size } else { 0 });
+    // The number of arguments, the program, NUL padding, the arguments, the environment.
+    let Some((count, rest)) = data.split_first_chunk() else {
+        return Vec::new();
+    };
+    let count = usize::try_from(i32::from_ne_bytes(*count)).unwrap_or(0);
+    let program = rest.iter().position(|byte| *byte == 0).unwrap_or(0);
+    let padding = rest[program..].iter().take_while(|byte| **byte == 0);
+    let arguments = &rest[program + padding.count()..];
+    let mut entries = arguments.splitn(count + 1, |byte| *byte == 0);
+    entries.nth(count).unwrap_or_default().to_vec()
 }
 
 /// What holds every process of a tree together when its process group does not.
@@ -272,10 +337,14 @@ fn wait_until_empty(
 /// On Windows each console script is a launcher that starts Python, which starts the
 /// program, so stopping the launcher alone leaves the program running with its executable
 /// locked. The launcher starts suspended and joins a job object before it runs, so no
-/// descendant can escape the job. On POSIX the program gets its own process group, and
-/// the group is the tree.
+/// descendant can escape the job. On POSIX the program gets its own process group and a
+/// random token in its environment. The token finds what has left the group: Playwright
+/// starts each browser in a group of its own, and a browser that hangs outlives it.
 pub struct ProcessTree {
     pub process: Child,
+    /// The entry `NAME=token` in the environment of this tree and of no other process.
+    #[cfg(unix)]
+    marker: String,
     job: Option<Box<dyn Job>>,
     stopped: bool,
     closed: bool,
@@ -297,15 +366,19 @@ impl ProcessTree {
 
     fn start(command: &mut Command) -> Result<Self> {
         #[cfg(unix)]
-        {
+        let marker = {
             use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
+            let token = random_hex(16)?;
+            command.process_group(0).env(TREE_TOKEN, &token);
+            format!("{TREE_TOKEN}={token}")
+        };
         let process = command
             .spawn()
             .with_context(|| format!("cannot start {}", shown(command)))?;
         Ok(Self {
             process,
+            #[cfg(unix)]
+            marker,
             job: None,
             stopped: false,
             closed: false,
@@ -339,16 +412,83 @@ impl ProcessTree {
         }
         #[cfg(unix)]
         {
+            let rows = ps()?;
+            let owned = self.owned(&rows);
             let group = self.process.id();
-            let mut left = ps()?;
-            left.retain(|row| row.group == group);
-            Ok(left
+            let left = rows
                 .iter()
-                .map(|row| format!("{} {}", row.pid, row.command))
-                .collect())
+                .filter(|row| row.group == group || owned.contains(&row.pid));
+            Ok(left.map(Running::line).collect())
         }
         #[cfg(not(unix))]
         bail!("the process is in no job object")
+    }
+
+    /// Processes that are still in the process group of this tree.
+    #[cfg(unix)]
+    fn group_members(&self) -> Result<Vec<String>> {
+        let group = self.process.id();
+        let rows = ps()?;
+        let left = rows.iter().filter(|row| row.group == group);
+        Ok(left.map(Running::line).collect())
+    }
+
+    /// The processes of this user in `rows` that provably belong to this tree: each one that
+    /// carries its token, and everything that those started. Chromium blanks the environment
+    /// of its helper processes, so only their parent shows whose they are.
+    #[cfg(unix)]
+    fn owned(&self, rows: &[Running]) -> BTreeSet<u32> {
+        // SAFETY: geteuid takes nothing, touches no memory and cannot fail.
+        let user = unsafe { libc::geteuid() };
+        let ours = |row: &&Running| row.user == user && row.pid != std::process::id();
+        let marked = |row: &&Running| {
+            let environment = environment(row.pid);
+            let mut entries = environment.split(|byte| *byte == 0);
+            entries.any(|entry| entry == self.marker.as_bytes())
+        };
+        let pids = rows.iter().filter(ours).filter(marked).map(|row| row.pid);
+        let mut owned: BTreeSet<u32> = pids.collect();
+        loop {
+            let children = rows
+                .iter()
+                .filter(ours)
+                .filter(|row| owned.contains(&row.parent) && !owned.contains(&row.pid));
+            let children: Vec<u32> = children.map(|row| row.pid).collect();
+            if children.is_empty() {
+                return owned;
+            }
+            owned.extend(children);
+        }
+    }
+
+    /// Kill what has left the process group, one proven process at a time.
+    ///
+    /// All of them are frozen first. A frozen process starts nothing and stays the parent of
+    /// its children, so none of them can get away while the others are killed.
+    #[cfg(unix)]
+    fn kill_owned(&self, limit: Duration) -> Result<()> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let rows = ps()?;
+            let owned = self.owned(&rows);
+            if owned.is_empty() {
+                return Ok(());
+            }
+            let late = Instant::now() >= deadline;
+            let frozen = |row: &Running| row.frozen || !owned.contains(&row.pid);
+            let signal = if late || rows.iter().all(frozen) {
+                libc::SIGKILL
+            } else {
+                libc::SIGSTOP
+            };
+            for pid in owned {
+                signal_process(pid, signal)?;
+            }
+            if late {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[cfg(unix)]
@@ -363,7 +503,8 @@ impl ProcessTree {
     /// Stop every process of the tree and wait until none is left; fail if one survives.
     ///
     /// POSIX gets SIGTERM, then SIGKILL for whatever is still in the group after `grace`,
-    /// even when the launcher itself has already exited.
+    /// even when the launcher itself has already exited. What has left the group gets
+    /// SIGKILL after that.
     pub fn stop_within(&mut self, limit: Duration, grace: Duration) -> Result<()> {
         if let Some(job) = &self.job {
             job.terminate()?;
@@ -372,9 +513,10 @@ impl ProcessTree {
             {
                 self.signal(libc::SIGTERM)?;
                 wait_for(&mut self.process, grace)?;
-                if !wait_until_empty(|| self.survivors(), grace)?.is_empty() {
+                if !wait_until_empty(|| self.group_members(), grace)?.is_empty() {
                     self.signal(libc::SIGKILL)?;
                 }
+                self.kill_owned(grace)?;
             }
             #[cfg(not(unix))]
             let _ = grace;
@@ -432,6 +574,19 @@ fn signal_group(group: u32, signal: libc::c_int) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn signal_process(pid: u32, signal: libc::c_int) -> Result<()> {
+    let pid = libc::pid_t::try_from(pid)?;
+    // SAFETY: kill takes two integers and touches no memory of this process.
+    if unsafe { libc::kill(pid, signal) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error).context(format!("cannot signal process {pid}"));
+        }
+    }
+    Ok(())
+}
+
 /// The form in which two paths of one file compare equal.
 fn same_case(text: &str) -> String {
     if cfg!(windows) {
@@ -461,11 +616,7 @@ pub fn resolved(path: &Path) -> PathBuf {
 /// Running processes as lines that start with the process id.
 #[cfg(unix)]
 fn listing() -> Result<Vec<String>> {
-    let rows = ps()?;
-    Ok(rows
-        .iter()
-        .map(|row| format!("{} {}", row.pid, row.command))
-        .collect())
+    Ok(ps()?.iter().map(Running::line).collect())
 }
 
 #[cfg(windows)]
@@ -489,20 +640,6 @@ fn listing() -> Result<Vec<String>> {
 fn names(root: &Path) -> impl Fn(&str) -> bool {
     let roots = [root.to_owned(), resolved(root)].map(|r| same_case(&r.to_string_lossy()));
     move |line| roots.iter().any(|root| same_case(line).contains(root))
-}
-
-/// Kill the process group of everything that runs from `root`, and wait until nothing does.
-///
-/// A program that leaves the group of its [`ProcessTree`] stays out of reach of that tree on
-/// POSIX. Playwright starts each browser in a group of its own, and a browser that hangs
-/// outlives it. On Windows the job object holds such a program.
-#[cfg(unix)]
-pub fn stop_running_from(root: &Path) -> Result<()> {
-    let under_root = names(root);
-    for row in ps()?.iter().filter(|row| under_root(&row.command)) {
-        signal_group(row.group, libc::SIGKILL)?;
-    }
-    assert_none_running(root, Duration::from_secs(10))
 }
 
 /// Running processes whose program or command line lies under `root`, one line each.

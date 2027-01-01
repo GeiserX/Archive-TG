@@ -14,9 +14,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 
 use crate::files::{repo_root, walk};
-#[cfg(unix)]
-use crate::process::stop_running_from;
-use crate::process::{ProcessTree, resolved, wait_for};
+use crate::process::{ProcessTree, random_hex, resolved, wait_for};
 
 /// Copy a folder, with the files that its links point to.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
@@ -74,14 +72,12 @@ fn start_viewer(command: &mut Command, port: u16, limit: Duration) -> Result<Pro
 }
 
 /// Run the browser checks, then stop them and every browser, whatever the result.
-/// `folder` is for the checks alone: a browser is known by its profile in there.
+/// `folder` takes their temporary files, such as the profile of a browser.
 fn run_checks(command: &mut Command, folder: &Path, limit: Duration) -> Result<()> {
     command.env("TMPDIR", folder);
     let mut checks = ProcessTree::spawn(command)?;
     let ended = wait_for(&mut checks.process, limit);
     let stopped = checks.stop();
-    #[cfg(unix)]
-    let stopped = stop_running_from(folder).and(stopped);
     checks.close()?;
     match ended? {
         Some(status) if status.success() => stopped,
@@ -106,9 +102,7 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
         .port();
-    let mut secret = [0; 24];
-    getrandom::fill(&mut secret).map_err(|error| anyhow::anyhow!("no random bytes: {error}"))?;
-    let password: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    let password = random_hex(24)?;
     let username = "demo-admin";
     let path = std::env::var_os("PATH").context("PATH is not set")?;
 
@@ -162,8 +156,8 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::assert_none_running;
-    use crate::process::tests::{PROGRAM, folder, python_with};
+    use crate::process::tests::{PROGRAM, folder, python_with, wait_until_ready};
+    use crate::process::{assert_none_running, running_from};
 
     /// Starts PROGRAM twice, once in a session of its own like a browser, and waits for both.
     /// Then it ends with the status it was given, or never.
@@ -223,6 +217,23 @@ sys.exit(int(sys.argv[2]))
                 run_checks(command, folder, Duration::from_secs(60))
             });
         }
+    }
+
+    /// Another program may name the same folder: it is not ours, so it must keep running.
+    #[test]
+    fn checks_leave_a_program_alone_that_only_names_their_folder() {
+        let tmp = folder(&[("program.py", PROGRAM), ("parent.py", PARENT)]);
+        let args = ["program.py", "ready-other"].map(|name| tmp.path().join(name));
+        let mut other = ProcessTree::spawn(&mut python_with(&args)).unwrap();
+        wait_until_ready(&args[1], &mut other.process);
+        let before = running_from(tmp.path()).unwrap();
+        assert!(!before.is_empty(), "the other program names the folder");
+        let parent = tmp.path().join("parent.py");
+        let mut command = python_with([parent.as_os_str(), "session".as_ref(), "0".as_ref()]);
+        run_checks(&mut command, tmp.path(), Duration::from_secs(60)).unwrap();
+        assert!(tmp.path().join("ready-session").exists(), "never started");
+        assert_eq!(running_from(tmp.path()).unwrap(), before);
+        other.stop().unwrap();
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub fn folder(files: &[(&str, &str)]) -> TempDir {
 }
 
 /// Wait until the program has written its file, which it does once it handles its signals.
-fn wait_until_ready(ready: &Path, process: &mut Child) {
+pub fn wait_until_ready(ready: &Path, process: &mut Child) {
     for _ in 0..600 {
         if ready.exists() || process.try_wait().expect("a status").is_some() {
             break;
@@ -241,6 +241,68 @@ mod process_cleanup {
         assert!(args[2].exists(), "the program never started");
         assert!(!running_from(tmp.path()).unwrap().is_empty());
         drop(tree);
+        assert_none_running(tmp.path(), Duration::ZERO).unwrap();
+    }
+
+    /// The launcher starts a program in a session of its own and ends. That program starts
+    /// another one without any environment, as Chromium has for its helper processes.
+    #[cfg(unix)]
+    #[test]
+    fn stop_reaches_programs_that_left_the_process_group() {
+        let launcher = "import subprocess, sys\n\
+                        subprocess.Popen([sys.executable, *sys.argv[1:]], start_new_session=True)";
+        let detached = "import subprocess, sys\n\
+                        subprocess.Popen([sys.executable, *sys.argv[1:]], env={}).wait()";
+        let tmp = folder(&[
+            ("launcher.py", launcher),
+            ("detached.py", detached),
+            ("program.py", PROGRAM),
+        ]);
+        let names = ["launcher.py", "detached.py", "program.py", "ready"];
+        let args = names.map(|name| tmp.path().join(name));
+        let mut tree = ProcessTree::spawn(&mut python_with(&args)).unwrap();
+        let ended = wait_for(&mut tree.process, Duration::from_secs(30)).unwrap();
+        assert!(ended.is_some(), "the launcher still runs");
+        for _ in 0..600 {
+            if args[3].exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(args[3].exists(), "the program never started");
+        assert_eq!(tree.group_members().unwrap(), [""; 0]);
+        let left = tree.survivors().unwrap();
+        assert_eq!(left.len(), 2, "{left:?}");
+        tree.stop().unwrap();
+        assert_eq!(tree.survivors().unwrap(), [""; 0]);
+        assert_none_running(tmp.path(), Duration::ZERO).unwrap();
+    }
+
+    /// Neither the folder nor the token on a command line makes a process ours.
+    #[cfg(unix)]
+    #[test]
+    fn stop_leaves_an_unrelated_process_group_alone() {
+        let tmp = folder(&[("program.py", PROGRAM), ("launcher.py", LAUNCHER)]);
+        let args = ["launcher.py", "program.py", "ready"].map(|name| tmp.path().join(name));
+        let mut tree = ProcessTree::spawn(&mut python_with(&args)).unwrap();
+        wait_until_ready(&args[2], &mut tree.process);
+        let ready = tmp.path().join("ready-other");
+        let mut other = python_with([&args[0], &args[1], &ready]);
+        let mut other = ProcessTree::spawn(other.arg(&tree.marker)).unwrap();
+        wait_until_ready(&ready, &mut other.process);
+        let group = || {
+            let mut rows = ps().unwrap();
+            rows.retain(|row| row.group == other.process.id());
+            let rows = rows.iter().map(|row| (row.pid, row.frozen));
+            rows.collect::<Vec<_>>()
+        };
+        let before = group();
+        assert!(before.len() >= 2, "{before:?}");
+        assert!(before.iter().all(|(_, frozen)| !frozen), "{before:?}");
+        tree.stop().unwrap();
+        assert_eq!(tree.survivors().unwrap(), [""; 0]);
+        assert_eq!(group(), before);
+        other.stop().unwrap();
         assert_none_running(tmp.path(), Duration::ZERO).unwrap();
     }
 
