@@ -215,6 +215,8 @@ fn ps() -> Result<Vec<Running>> {
     let mut command = Command::new("ps");
     command.args(["-A", "-ww"]);
     command.args(columns.iter().flat_map(|column| ["-o", column]));
+    // Ctrl+C must not end the listing that the cleanup after it needs.
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let listing = run(&mut command)?;
     let mut rows = Vec::new();
     let mut this_process = false;
@@ -256,11 +258,22 @@ mod interrupt {
     static GROUPS: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
 
     fn stop(group: i32) {
-        // SAFETY: killpg takes two integers, and a signal handler may call it.
-        unsafe { libc::killpg(group, libc::SIGTERM) };
+        // SAFETY: kill takes two integers, and a signal handler may call it.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+    }
+
+    fn errno() -> *mut libc::c_int {
+        // SAFETY: both functions only return the address of this thread's errno.
+        #[cfg(target_os = "linux")]
+        return unsafe { libc::__errno_location() };
+        #[cfg(not(target_os = "linux"))]
+        return unsafe { libc::__error() };
     }
 
     extern "C" fn handle(_: libc::c_int) {
+        // The code that was interrupted may be about to read its own error.
+        // SAFETY: the address stays valid as long as this thread runs.
+        let before = unsafe { *errno() };
         INTERRUPTED.store(true, SeqCst);
         for group in &GROUPS {
             match group.load(SeqCst) {
@@ -268,10 +281,12 @@ mod interrupt {
                 group => stop(group),
             }
         }
+        // SAFETY: as above.
+        unsafe { *errno() = before };
     }
 
     pub fn install() {
-        // SAFETY: an all-zero sigaction is valid, and the handler only uses atomics and killpg.
+        // SAFETY: an all-zero sigaction is valid, and the handler only uses atomics, errno and kill.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = handle as extern "C" fn(libc::c_int) as usize;
