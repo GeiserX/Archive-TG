@@ -5,6 +5,7 @@ use super::*;
 use crate::drafts::{JUST_SENT, Newest, Reason, Sent, Slot, Text, freeze, surplus, was_sent};
 use chrono::TimeDelta;
 use std::ops::RangeInclusive;
+use ta_config::ChatKind;
 
 /// A draft can lose its text before its message arrives.
 const SENT_AFTER: TimeDelta = TimeDelta::seconds(60);
@@ -24,20 +25,23 @@ const NEVER: Time = chrono::NaiveDate::from_ymd_opt(9999, 12, 31)
     .and_time(chrono::NaiveTime::MIN);
 
 /// The dates of a message that this draft can have become. Telegram dates both,
-/// so a message with an earlier date is another one. A draft that Telegram
-/// emptied, and dated that, has this date twice. Its message came at that moment
-/// or just before, and a later one is another message too. Without that date,
-/// only the time at which the message arrives limits this. A draft without any
-/// date has only our own clock.
+/// so a message with an earlier date is another one. `cleared_at` is the moment
+/// at which Telegram says it emptied the draft. The message came then or just
+/// before, and a later one is another message too. Without that moment, only the
+/// time at which the message arrives limits this. A draft without any date has
+/// only our own clock.
 fn sent_between(
     draft_date: Option<Time>,
     cleared_at: Option<Time>,
     updated_at: Time,
 ) -> RangeInclusive<Time> {
-    match draft_date {
-        Some(emptied) if cleared_at == draft_date => emptied - JUST_SENT..=emptied,
-        Some(saved) => saved..=NEVER,
-        None => updated_at - SKEW..=NEVER,
+    match (draft_date, cleared_at) {
+        (saved, Some(emptied)) => {
+            let just_before = emptied - JUST_SENT;
+            saved.map_or(just_before, |saved| saved.max(just_before))..=emptied
+        }
+        (Some(saved), None) => saved..=NEVER,
+        (None, None) => updated_at - SKEW..=NEVER,
     }
 }
 
@@ -48,7 +52,10 @@ struct Held {
     reply_to_json: Option<String>,
     no_webpage: bool,
     invert_media: bool,
+    /// When Telegram saved the draft. It stays when the draft is emptied.
     draft_date: Option<Time>,
+    /// When Telegram says it emptied the draft. None if it gave no date: then
+    /// `updated_at` is when the listener heard of it.
     cleared_at: Option<Time>,
     updated_at: Time,
 }
@@ -62,7 +69,8 @@ impl Held {
     }
     /// An update that Telegram sent before the stored one.
     fn newer_than(&self, date: Time) -> bool {
-        self.draft_date.is_some_and(|held| date < held)
+        let held = self.draft_date.max(self.cleared_at);
+        held.is_some_and(|held| date < held)
     }
 }
 
@@ -359,6 +367,7 @@ impl Listener<'_> {
     /// that was sent after the draft was saved, and at most `within` before the
     /// draft disappeared, it goes away. Otherwise the text stays for the retention.
     /// `date` is when Telegram says it disappeared. No later message counts then.
+    /// It can come after the draft is already cleared, and is still noted.
     pub(crate) async fn clear_draft(
         &self,
         s: Slot,
@@ -368,11 +377,29 @@ impl Listener<'_> {
     ) -> Result<bool> {
         let a = self.account_id();
         let mut tx = self.writer().await?;
-        let Some(held) = tx.draft(a, s).await?.filter(Held::active) else {
+        let Some(held) = tx.draft(a, s).await? else {
             return Ok(false);
         };
-        if date.is_some_and(|date| held.newer_than(date)) {
+        if date.is_some_and(|date| held.draft_date.is_some_and(|saved| date < saved)) {
             return Ok(false);
+        }
+        if !held.active() {
+            let earlier = |date: &Time| held.cleared_at.is_none_or(|known| *date < known);
+            let Some(date) = date.filter(earlier) else {
+                return Ok(false);
+            };
+            write!(
+                &mut tx,
+                "UPDATE drafts SET cleared_at=$5
+                 WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
+                a,
+                s.chat,
+                s.top,
+                s.peer,
+                Stamp(date)
+            );
+            tx.commit().await?;
+            return Ok(true);
         }
         let text = &held.latest_text;
         let since = (*held.sent_between().start())
@@ -398,8 +425,7 @@ impl Listener<'_> {
         }
         write!(
             &mut tx,
-            "UPDATE drafts SET status='cleared',cleared_at=COALESCE($7,$5),updated_at=$5,expires_at=$6,
-                draft_date=COALESCE($7,draft_date)
+            "UPDATE drafts SET status='cleared',cleared_at=$7,updated_at=$5,expires_at=$6
              WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
             a,
             s.chat,
@@ -474,14 +500,47 @@ impl Listener<'_> {
         Ok(deleted.then_some(slot))
     }
 
-    /// The main field of a chat comes before its threads: a message can fit both,
-    /// and the thread it took must still be there to tell.
-    pub(crate) async fn active_drafts(&self) -> Result<Vec<Slot>> {
+    /// The types that a chat can have. An update does not always tell the type,
+    /// and a chat that only has a draft has no row. The row of a message that came
+    /// without the type does not know it either. Only a supergroup or a channel
+    /// needs the update to tell its type.
+    pub(crate) async fn draft_kinds(
+        &self,
+        chat: i64,
+        told: Option<ChatKind>,
+    ) -> Result<Vec<ChatKind>> {
+        if let Some(kind) = told {
+            return Ok(vec![kind]);
+        }
+        let row: Option<(String,)> = read!(
+            self.db,
+            fetch_optional,
+            "SELECT type FROM chats WHERE account_id=$1 AND id=$2",
+            self.account_id(),
+            chat
+        );
+        let stored = row.map(|(kind,)| ChatKind::archived(&kind, false));
+        Ok(
+            match stored.filter(|kind| kind.is_group || kind.is_channel) {
+                Some(kind) => vec![kind],
+                None => ["supergroup", "channel"]
+                    .map(|kind| ChatKind::archived(kind, false))
+                    .to_vec(),
+            },
+        )
+    }
+
+    /// The drafts that Telegram's list can change: the active ones, and the
+    /// cleared ones without the date at which Telegram emptied them. The main
+    /// field of a chat comes before its threads: a message can fit both, and the
+    /// thread it took must still be there to tell.
+    pub(crate) async fn open_drafts(&self) -> Result<Vec<Slot>> {
         let rows: Vec<(i64, i64, i64)> = read!(
             self.db,
             fetch_all,
             "SELECT chat_id,top_msg_id,saved_peer_id FROM drafts
-             WHERE account_id=$1 AND status='active' ORDER BY chat_id,top_msg_id,saved_peer_id",
+             WHERE account_id=$1 AND (status='active' OR cleared_at IS NULL)
+             ORDER BY chat_id,top_msg_id,saved_peer_id",
             self.account_id()
         );
         let slot = |(chat, top, peer)| Slot { chat, top, peer };

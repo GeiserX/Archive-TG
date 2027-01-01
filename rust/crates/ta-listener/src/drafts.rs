@@ -11,7 +11,7 @@ use std::{
     hash::Hash,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use ta_config::{CaptureDecision, ChatKind};
+use ta_config::CaptureDecision;
 use ta_db::{Database, clean};
 use ta_telegram::{Backup, Drafts, tl::enums as e, tl::types as t};
 use tokio::{
@@ -373,8 +373,7 @@ impl Listener<'_> {
         peers: &Peers<'_>,
         at: NaiveDateTime,
     ) -> Result<()> {
-        let kinds = [peers.kind(slot.chat)];
-        if !self.follows_draft(slot, &kinds, peers).await? {
+        if !self.follows_draft(slot, true, peers).await? {
             return Ok(());
         }
         let changed = match draft {
@@ -392,24 +391,28 @@ impl Listener<'_> {
     }
 
     /// Whether the chat and topic rules let the archive follow this field. What
-    /// it holds of any other field stays as it is. `kinds` has every type that
-    /// the chat can have, and an exclusion of one of them counts.
-    async fn follows_draft(
-        &mut self,
-        slot: Slot,
-        kinds: &[Option<ChatKind>],
-        peers: &Peers<'_>,
-    ) -> Result<bool> {
+    /// it holds of any other field stays as it is. If nothing tells the type of
+    /// the chat, an exclusion of any type that it can have counts. An update is
+    /// then admitted only as its message is. The list (`live` is false) describes
+    /// no chat without a draft, so there one possible type is enough.
+    async fn follows_draft(&mut self, slot: Slot, live: bool, peers: &Peers<'_>) -> Result<bool> {
         let chat = slot.chat;
         let title = self.note_title(chat, None, peers).await?;
         self.reconcile_pending(chat).await?;
         let title = title.as_deref();
+        let told = peers.kind(chat);
+        let kinds = self.draft_kinds(chat, told).await?;
         let filters = &self.config.filters;
-        let excluded = |kind: &ChatKind| {
-            filters.capture_decision(chat, *kind, title) == CaptureDecision::Excluded
+        let excluded =
+            |kind| filters.capture_decision(chat, kind, title) == CaptureDecision::Excluded;
+        let admitted = if live {
+            self.admits(chat, told, title)
+        } else {
+            let mut kinds = kinds.iter();
+            kinds.any(|kind| self.admits(chat, Some(*kind), title))
         };
-        Ok(kinds.iter().any(|kind| self.admits(chat, *kind, title))
-            && !kinds.iter().flatten().any(excluded)
+        Ok(admitted
+            && !kinds.into_iter().any(excluded)
             && !self.skip(chat, Some(slot.top).filter(|top| *top != 0)))
     }
 
@@ -425,10 +428,7 @@ impl Listener<'_> {
         let chat = marked(&m.peer_id);
         let fields = Sent::of(m).fields(chat, self.owner);
         for field in &fields {
-            if !self
-                .follows_draft(*field, &[peers.kind(chat)], peers)
-                .await?
-            {
+            if !self.follows_draft(*field, true, peers).await? {
                 return Ok(());
             }
         }
@@ -447,9 +447,11 @@ impl Listener<'_> {
     pub(crate) async fn apply_drafts(&mut self, list: &Drafts, at: NaiveDateTime) -> Result<()> {
         let peers = Peers::new(&list.users, &list.chats);
         let mut listed = HashSet::new();
+        let mut emptied = HashMap::new();
         for update in &list.drafts {
             let slot = Slot::of(update);
-            if matches!(update.draft, e::DraftMessage::Empty(_)) {
+            if let e::DraftMessage::Empty(m) = &update.draft {
+                emptied.insert(slot, m.date.map(wire::date));
                 continue;
             }
             listed.insert(slot);
@@ -460,35 +462,30 @@ impl Listener<'_> {
             self.draft_refused(kept)?;
         }
         // The list has every draft of the account, also those of topics and of
-        // the chats inside Saved Messages. One that it lacks is gone.
-        for slot in self.active_drafts().await? {
+        // the chats inside Saved Messages. One that it lacks is gone, and so is
+        // one that it lists as empty, mostly with the date of that.
+        for slot in self.open_drafts().await? {
             if listed.contains(&slot) || locked(&self.drafts.changed).contains(&slot) {
                 continue;
             }
-            let cleared = self.draft_missing(slot, &peers, at).await;
+            let date = emptied.get(&slot).copied().flatten();
+            let cleared = self.draft_missing(slot, date, &peers, at).await;
             self.draft_refused(cleared)?;
         }
         Ok(())
     }
 
-    /// Telegram's list lacks this draft.
+    /// Telegram's list has no text for this draft, and maybe says since when.
     async fn draft_missing(
         &mut self,
         slot: Slot,
+        date: Option<NaiveDateTime>,
         peers: &Peers<'_>,
         at: NaiveDateTime,
     ) -> Result<()> {
-        let kinds = match peers.kind(slot.chat) {
-            // The list describes only chats that have a draft. Without a row in
-            // the archive either, this one can be a supergroup or a channel.
-            None if !self.tracked.contains(&slot.chat) => ["supergroup", "channel"]
-                .map(|kind| Some(ChatKind::archived(kind, false)))
-                .to_vec(),
-            kind => vec![kind],
-        };
-        if self.follows_draft(slot, &kinds, peers).await? {
+        if self.follows_draft(slot, false, peers).await? {
             let kept = self.draft_retention();
-            let changed = self.clear_draft(slot, None, kept, at).await?;
+            let changed = self.clear_draft(slot, date, kept, at).await?;
             self.tell_draft(slot.chat, changed);
         }
         Ok(())

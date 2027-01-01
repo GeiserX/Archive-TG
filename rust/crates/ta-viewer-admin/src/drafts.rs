@@ -40,6 +40,10 @@ fn parsed(json: Option<&str>) -> Value {
 
 impl Draft {
     fn response(self) -> Value {
+        // Without a date from Telegram, a draft was cleared when the listener
+        // heard of it.
+        let heard = (self.status == "cleared").then_some(self.updated_at);
+        let cleared_at = self.cleared_at.or(heard);
         let name = display_title(
             self.title.as_deref(),
             self.first_name.as_deref(),
@@ -52,7 +56,7 @@ impl Draft {
             "status":self.status,"char_count":self.latest_text.chars().count(),
             "latest_text":self.latest_text,"version_count":self.version_count,
             "reply_to_json":parsed(self.reply_to_json.as_deref()),
-            "updated_at":timestamp(self.updated_at),"cleared_at":self.cleared_at.map(timestamp),
+            "updated_at":timestamp(self.updated_at),"cleared_at":cleared_at.map(timestamp),
             "expires_at":self.expires_at.map(timestamp)})
     }
 }
@@ -136,12 +140,13 @@ async fn read(db: &Database, user: &Principal, find: [Option<i64>; 4]) -> Result
     Ok(rows.into_iter().filter(shown).collect())
 }
 
+fn not_found() -> Error {
+    Error::new(StatusCode::NOT_FOUND, json!("Draft not found"))
+}
+
 async fn one(db: &Database, user: &Principal, s: Slot) -> Result<Draft> {
     let find = [s.account, s.chat, s.top, s.peer].map(Some);
-    read(db, user, find)
-        .await?
-        .pop()
-        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, json!("Draft not found")))
+    read(db, user, find).await?.pop().ok_or_else(not_found)
 }
 
 pub async fn list(
@@ -210,17 +215,24 @@ pub async fn discard(
     one(&admin.db, &user, s).await?;
     macro_rules! remove {
         ($tx:ident) => {{
+            let mut deleted = 0;
             for sql in [
                 "DELETE FROM draft_versions WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
                 "DELETE FROM drafts WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
             ] {
-                sqlx::query(sql)
+                deleted = sqlx::query(sql)
                     .bind(s.account)
                     .bind(s.chat)
                     .bind(s.top)
                     .bind(s.peer)
                     .execute(&mut *$tx)
-                    .await?;
+                    .await?
+                    .rows_affected();
+            }
+            // The draft went away after the check above: another discard or its
+            // message took it. This request then did nothing to record.
+            if deleted == 0 {
+                return Err(not_found());
             }
             // The draft and its audit row commit together, or both stay.
             audit!(admin, "draft_discarded", "/api/drafts")

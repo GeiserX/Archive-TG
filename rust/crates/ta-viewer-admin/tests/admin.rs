@@ -1846,7 +1846,7 @@ async fn drafts_are_listed_read_and_discarded(db: Database) {
         INSERT INTO drafts(account_id,chat_id,top_msg_id,saved_peer_id,status,latest_text,reply_to_json,
             created_at,updated_at,cleared_at,expires_at) VALUES
             (1,7,0,0,'active','héllo <b>','{\"reply_to_msg_id\":5}','2026-01-01 00:00:00','2026-01-04 00:00:00',NULL,NULL),
-            (1,7,3,0,'cleared','topic',NULL,'2026-01-01 00:00:00','2026-01-03 00:00:00','2026-01-03 00:00:00','2026-01-10 00:00:00'),
+            (1,7,3,0,'cleared','topic',NULL,'2026-01-01 00:00:00','2026-01-03 00:00:00','2026-01-02 23:59:58','2026-01-10 00:00:00'),
             (2,7,0,0,'active','second account',NULL,'2026-01-01 00:00:00','2026-01-02 00:00:00',NULL,NULL),
             (1,8,0,0,'active','no chat row',NULL,'2026-01-01 00:00:00','2026-01-01 00:00:00',NULL,NULL),
             (1,9,0,0,'active','not displayed',NULL,'2026-01-01 00:00:00','2026-01-05 00:00:00',NULL,NULL);
@@ -1888,6 +1888,16 @@ async fn drafts_are_listed_read_and_discarded(db: Database) {
         "updated_at":"2026-01-04T00:00:00","cleared_at":null,"expires_at":null,
         "reply_to_json":{"reply_to_msg_id":5}});
     assert_eq!(get(&app, "/api/drafts").await["drafts"][0], header);
+    // Telegram says when it emptied a draft, or else the listener heard of it.
+    let cleared = async || get(&app, "/api/drafts").await["drafts"][1]["cleared_at"].clone();
+    assert_eq!(cleared().await, "2026-01-02T23:59:58");
+    let undated = "UPDATE drafts SET cleared_at=NULL WHERE top_msg_id=3";
+    match &db {
+        Database::Sqlite(pool) => sqlx::query(undated).execute(pool).await.map(drop),
+        Database::Postgres(pool) => sqlx::query(undated).execute(pool).await.map(drop),
+    }
+    .unwrap();
+    assert_eq!(cleared().await, "2026-01-03T00:00:00");
 
     let slot = "account_id=1&chat_id=7";
     let answer = get(&app, &format!("/api/drafts/versions?{slot}")).await;
@@ -2013,8 +2023,68 @@ async fn postgres_drafts_are_listed_read_and_discarded() {
     let db = Database::Postgres(pool.clone());
     db.migrate().await.unwrap();
     drafts_are_listed_read_and_discarded(db.clone()).await;
-    a_discard_waits_for_the_listener(db, &pool).await;
+    a_discard_waits_for_the_listener(db.clone(), &pool).await;
+    two_discards_at_once_are_logged_once(db).await;
     pool.close().await;
+}
+
+/// Two discards of one draft find it, and then both wait to write. Only the one
+/// that deletes it is in the activity log.
+async fn two_discards_at_once_are_logged_once(db: Database) {
+    let fill = "DELETE FROM viewer_audit_log;
+        INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at) VALUES
+            (1,70,'active','twice','2026-01-01 00:00:00','2026-01-01 00:00:00')";
+    match &db {
+        Database::Sqlite(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+        Database::Postgres(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+    }
+    .unwrap();
+    let app = router(db.clone()).layer(Extension(master()));
+    let discard = async || {
+        let request = Request::builder()
+            .method("DELETE")
+            .uri("/api/drafts?account_id=1&chat_id=70")
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    };
+    let both = async { tokio::join!(discard(), discard()) };
+    tokio::pin!(both);
+    let wait = std::time::Duration::from_millis(500);
+    match &db {
+        // A database in memory has one connection. Whoever asks for it waits in
+        // line, so both read before one of them writes.
+        Database::Sqlite(pool) => {
+            let held = pool.acquire().await.unwrap();
+            assert!(tokio::time::timeout(wait, &mut both).await.is_err());
+            drop(held);
+        }
+        Database::Postgres(pool) => {
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query("SELECT id FROM accounts WHERE id=1 FOR UPDATE")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            assert!(tokio::time::timeout(wait, &mut both).await.is_err());
+            held.commit().await.unwrap();
+        }
+    }
+    let (first, second) = both.await;
+    let mut statuses = [first.as_u16(), second.as_u16()];
+    statuses.sort_unstable();
+    let count = "SELECT COUNT(*) FROM viewer_audit_log WHERE action='draft_discarded'";
+    let logged: i64 = match &db {
+        Database::Sqlite(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+        Database::Postgres(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+    }
+    .unwrap();
+    assert_eq!((statuses, logged), ([200, 404], 1));
+}
+
+#[tokio::test]
+async fn sqlite_two_discards_at_once_are_logged_once() {
+    let (pool, _) = setup().await;
+    two_discards_at_once_are_logged_once(Database::Sqlite(pool)).await;
 }
 
 /// The listener holds the lock of the account while it writes a draft and its
