@@ -464,11 +464,15 @@ impl Listener<'_> {
         // The list has every draft of the account, also those of topics and of
         // the chats inside Saved Messages. One that it lacks is gone, and so is
         // one that it lists as empty, mostly with the date of that.
-        for slot in self.open_drafts().await? {
+        for (slot, known) in self.stored_drafts().await? {
             if listed.contains(&slot) || locked(&self.drafts.changed).contains(&slot) {
                 continue;
             }
             let date = emptied.get(&slot).copied().flatten();
+            // Only an earlier date says more about a draft with a known end.
+            if known.is_some_and(|known| date.is_none_or(|date| date >= known)) {
+                continue;
+            }
             let cleared = self.draft_missing(slot, date, &peers, at).await;
             self.draft_refused(cleared)?;
         }

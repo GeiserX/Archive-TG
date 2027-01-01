@@ -8,6 +8,13 @@ use ta_telegram::Drafts;
 const DRAFT: &str = "A long thought that nobody has sent yet";
 const GROUP: i64 = -1_000_000_000_009;
 
+/// All scenarios together are too large for the stack. So each one is boxed, and
+/// here, because the caller's frame would have room for every one of them.
+#[cfg(unix)]
+fn boxed<F: Future>(scenario: fn(Database) -> F, db: Database) -> std::pin::Pin<Box<F>> {
+    Box::pin(scenario(db))
+}
+
 /// Each scenario runs on both databases.
 macro_rules! scenarios {
     ($($name:ident)*) => {
@@ -21,8 +28,7 @@ macro_rules! scenarios {
             let cluster = Cluster::new();
             $(
                 let db = cluster.database(stringify!($name)).await;
-                // Boxed: all scenarios together are too large for the stack.
-                Box::pin($name(db.clone())).await;
+                boxed($name, db.clone()).await;
                 db.close().await;
             )*
         }
@@ -72,6 +78,7 @@ scenarios! {
     a_dated_clear_keeps_the_date_of_its_draft
     a_late_draft_does_not_undo_a_dated_clear
     a_date_from_the_list_limits_the_message
+    an_earlier_date_from_the_list_corrects_a_known_one
     a_sent_message_of_an_unknown_type_obeys_the_exclusions
     a_sent_message_takes_no_draft_after_its_chat_was_removed
 }
@@ -1513,6 +1520,88 @@ async fn a_date_from_the_list_limits_the_message(db: Database) {
         }
     }
     assert_eq!(found, expected);
+}
+
+/// The archive has a date for the end of the draft, and the list has another one.
+/// Only an earlier one counts. It changes neither the expiry nor the versions.
+async fn an_earlier_date_from_the_list_corrects_a_known_one(db: Database) {
+    const KNOWN: i32 = 20;
+    let (cfg, excluded) = (
+        on(),
+        config(&[("LISTEN_DRAFTS", "true"), ("GLOBAL_EXCLUDE_CHAT_IDS", "7")]),
+    );
+    let kept =
+        "SELECT CAST(d.expires_at AS TEXT)||CAST(d.updated_at AS TEXT)||CAST(v.expires_at AS TEXT)
+        FROM drafts d JOIN draft_versions v ON v.chat_id=d.chat_id";
+    for (case, listed, end) in [
+        ("list", Some(EMPTIED_AT), EMPTIED_AT),
+        ("list", Some(KNOWN), KNOWN),
+        ("list", Some(KNOWN + 1), KNOWN),
+        ("list", None, KNOWN),
+        // Before the draft was saved, so it is the end of another one.
+        ("list", Some(SAVED_AT - 1), KNOWN),
+        ("changed since the request", Some(EMPTIED_AT), KNOWN),
+        ("excluded", Some(EMPTIED_AT), KNOWN),
+    ] {
+        let name = format!("{case} {listed:?}");
+        let noon = noon();
+        let mut l = open(&db, &cfg, 100).await;
+        let draft = text(DRAFT, (noon + SAVED_AT).into());
+        live(&mut l, vec![update(7, draft).into()]).await;
+        live(&mut l, vec![update(7, emptied(noon + KNOWN)).into()]).await;
+        let before = list(&db, kept).await;
+        assert_ne!(before, "", "{name}");
+
+        let date = listed.map(|second| noon + second);
+        let gone = update(7, t::DraftMessageEmpty { date }.into());
+        let later = Utc::now().naive_utc() + TimeDelta::seconds(600);
+        // Only the first listener saw a change after the last request.
+        let other = if case == "excluded" { &excluded } else { &cfg };
+        let mut other = open(&db, other, 100).await;
+        let reader = match case {
+            "changed since the request" => &mut l,
+            _ => &mut other,
+        };
+        reader.apply_drafts(&all(vec![gone]), later).await.unwrap();
+        let stored = wire::date(noon + end).format("%F %T%.6f");
+        let dated = format!("SELECT status FROM drafts WHERE cleared_at='{stored}'");
+        assert_eq!(list(&db, &dated).await, "cleared", "{name}");
+        assert_eq!(list(&db, kept).await, before, "{name}");
+
+        // Sent after the earlier date, and before the later one.
+        live(&mut l, vec![new(sent_at(noon + 15))]).await;
+        let (draft, version) = if end == EMPTIED_AT {
+            (format!("cleared:{DRAFT}"), format!("initial:{DRAFT}"))
+        } else {
+            Default::default()
+        };
+        assert_eq!(drafts(&db).await, draft, "{name}");
+        assert_eq!(versions(&db).await, version, "{name}");
+        run(&db, NOTHING).await;
+    }
+    // The same date again is no news for the viewer, and neither is a later one.
+    let noon = noon();
+    let mut l = open(&db, &cfg, 100).await;
+    let draft = text(DRAFT, (noon + SAVED_AT).into());
+    live(&mut l, vec![update(7, draft).into()]).await;
+    live(&mut l, vec![update(7, emptied(noon + KNOWN)).into()]).await;
+    let slot = crate::drafts::Slot {
+        chat: 7,
+        top: 0,
+        peer: 0,
+    };
+    for (second, changed) in [
+        (KNOWN, false),
+        (EMPTIED_AT, true),
+        (EMPTIED_AT, false),
+        (KNOWN, false),
+    ] {
+        let (date, at) = (wire::date(noon + second), Utc::now().naive_utc());
+        let told = l
+            .clear_draft(slot, Some(date), TimeDelta::days(7), at)
+            .await;
+        assert_eq!(told.unwrap(), changed, "{second}");
+    }
 }
 
 /// A supergroup that only has a draft has no row, and an update does not always

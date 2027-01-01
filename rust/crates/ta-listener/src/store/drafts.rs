@@ -530,20 +530,18 @@ impl Listener<'_> {
         )
     }
 
-    /// The drafts that Telegram's list can change: the active ones, and the
-    /// cleared ones without the date at which Telegram emptied them. The main
-    /// field of a chat comes before its threads: a message can fit both, and the
-    /// thread it took must still be there to tell.
-    pub(crate) async fn open_drafts(&self) -> Result<Vec<Slot>> {
-        let rows: Vec<(i64, i64, i64)> = read!(
+    /// The drafts of the archive, each with the date at which Telegram emptied it
+    /// if that is known. The main field of a chat comes before its threads: a
+    /// message can fit both, and the thread it took must still be there to tell.
+    pub(crate) async fn stored_drafts(&self) -> Result<Vec<(Slot, Option<Time>)>> {
+        let rows: Vec<(i64, i64, i64, Option<Time>)> = read!(
             self.db,
             fetch_all,
-            "SELECT chat_id,top_msg_id,saved_peer_id FROM drafts
-             WHERE account_id=$1 AND (status='active' OR cleared_at IS NULL)
-             ORDER BY chat_id,top_msg_id,saved_peer_id",
+            "SELECT chat_id,top_msg_id,saved_peer_id,cleared_at FROM drafts
+             WHERE account_id=$1 ORDER BY chat_id,top_msg_id,saved_peer_id",
             self.account_id()
         );
-        let slot = |(chat, top, peer)| Slot { chat, top, peer };
+        let slot = |(chat, top, peer, cleared_at)| (Slot { chat, top, peer }, cleared_at);
         Ok(rows.into_iter().map(slot).collect())
     }
 }
