@@ -54,7 +54,7 @@ fn media_urls(database: &Path) -> Result<Value> {
     Ok(urls.into())
 }
 
-/// Start the viewer and wait for its port. After an error nothing that it started is left.
+/// Start the viewer and wait for its port. An error also stops its process tree.
 fn start_viewer(command: &mut Command, port: u16, limit: Duration) -> Result<ProcessTree> {
     let mut viewer = ProcessTree::spawn(command)?;
     let address = (Ipv4Addr::LOCALHOST, port).into();

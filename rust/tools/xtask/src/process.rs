@@ -267,7 +267,8 @@ fn wait_until_empty(
     }
 }
 
-/// A program started so that it and every process it starts can be stopped and proven gone.
+/// A program started so that its process group, or its job object on Windows, can be stopped
+/// and proven gone.
 ///
 /// On Windows each console script is a launcher that starts Python, which starts the
 /// program, so stopping the launcher alone leaves the program running with its executable
@@ -417,8 +418,8 @@ impl ProcessTree {
 }
 
 impl Drop for ProcessTree {
-    /// A failure between the start and the stop leaves no program behind, also when the
-    /// first program has already ended and only what it started still runs.
+    /// After a failure between the start and the stop, try to stop what is left of the tree,
+    /// also when the first program has already ended. An error here is not reported.
     fn drop(&mut self) {
         if !self.stopped {
             let _ = self.stop();
