@@ -38,6 +38,8 @@
 //! - a "Copy as Markdown" button (data-md-copy-url) whose Markdown copy does not exist in the
 //!   site: the llmstxt plugin writes the copies, and only for pages its `sections` globs match;
 //! - a link that cannot be resolved to a file (a %00 in its path);
+//! - a page, redirect stub, llms.txt or link target that is no regular file inside the site:
+//!   a file system link that leads out of it, or nowhere, is never read or accepted;
 //! - an index.html that is not a content page (no md-content block, or a redirect stub);
 //! - a site_url, or the canonical link standing in for it, that is not an absolute http(s) URL.
 //!
@@ -64,12 +66,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde_json::{Map, Value, json};
 
 use crate::files::{self, lf, slashed, walk};
 use crate::html::Page;
-use crate::process::resolved;
+use crate::process::{canonical, resolved};
 use crate::py;
 use crate::url::{self, Url, unquote};
 
@@ -236,7 +238,8 @@ enum Target {
     /// A rooted path outside the site's prefix.
     Rooted,
     Invalid,
-    File(PathBuf),
+    /// What [`Site::file`] says about it.
+    File(Result<PathBuf, String>),
 }
 
 /// The built site, with each page parsed once.
@@ -249,6 +252,25 @@ struct Site {
 }
 
 impl Site {
+    /// The canonical path of a regular file inside the site, or what is wrong with `path`, to
+    /// follow its name in a message. Every file that is read or accepted comes through here.
+    fn file(&self, path: &Path) -> Result<PathBuf, String> {
+        // A file that is missing has no canonical path, but it can still lie outside.
+        let target = real(path);
+        let found = canonical(&target);
+        let shown = found.as_ref().unwrap_or(&target);
+        if !shown.starts_with(&self.root) {
+            // ../LICENSE from the top page: the file exists in the checkout, not on Pages.
+            let shown = shown.display();
+            return Err(format!("leaves the built site (resolves to {shown})"));
+        }
+        match found {
+            Ok(found) if found.is_file() => Ok(found),
+            _ => Err(format!("-> missing {}", self.relative(&target))),
+        }
+    }
+
+    /// The page in a file that [`Site::file`] returned.
     fn parse(&self, path: &Path) -> Result<Rc<Page>> {
         if let Some(page) = self.parsed.borrow().get(path) {
             return Ok(Rc::clone(page));
@@ -304,12 +326,12 @@ impl Site {
         } else if !url.scheme.is_empty() {
             return Target::Outside;
         } else if path.is_empty() {
-            return Target::File(page.to_owned()); // "", "#x", "?q#x": the page itself
+            return Target::File(self.file(page)); // "", "#x", "?q#x": the page itself
         }
         if path.contains('\0') {
             return Target::Invalid;
         }
-        let mut target = if path.starts_with('/') {
+        let target = if path.starts_with('/') {
             if !self.inside(&path) {
                 return Target::Rooted;
             }
@@ -318,10 +340,11 @@ impl Site {
         } else {
             page.parent().unwrap_or(page).join(&path)
         };
+        let mut target = real(&target);
         if path.ends_with('/') || target.is_dir() {
             target.push("index.html");
         }
-        Target::File(real(&target))
+        Target::File(self.file(&target))
     }
 }
 
@@ -338,7 +361,6 @@ pub fn check(root: &Path, config: &Path) -> Result<Report> {
         errors.insert(error);
     };
     let root = resolved(root);
-    let index = root.join("index.html");
     let mut found = Errors::new();
     let config = read_config(config, &mut found);
     let plugins = Plugins::read(&config["plugins"], &mut found);
@@ -356,7 +378,8 @@ pub fn check(root: &Path, config: &Path) -> Result<Report> {
         prefix: "/".into(),
         parsed: RefCell::default(),
     };
-    let home = site.parse(&index)?;
+    let index = site.file(&site.root.join("index.html"));
+    let home = site.parse(&index.map_err(|problem| anyhow!("index.html {problem}"))?)?;
     let from_canonical = !py::truthy(&config["site_url"]);
     let site_url = match &config["site_url"] {
         _ if from_canonical => home.canonical.clone().unwrap_or_default(),
@@ -430,12 +453,19 @@ pub fn check(root: &Path, config: &Path) -> Result<Report> {
         if relative
             .extension()
             .is_none_or(|extension| extension != "html")
-            || !path.is_file()
+            || (path.is_dir() && !path.is_symlink())
         {
             continue;
         }
         let rel = slashed(relative);
-        let doc = site.parse(&path)?;
+        let file = match site.file(&path) {
+            Ok(file) => file,
+            Err(problem) => {
+                add(format!("{rel} {problem}"));
+                continue;
+            }
+        };
+        let doc = site.parse(&file)?;
         let named = if directory_urls {
             relative
                 .file_name()
@@ -475,23 +505,12 @@ pub fn check(root: &Path, config: &Path) -> Result<Report> {
                     ));
                     continue;
                 }
-                Target::File(target) => target,
+                Target::File(Ok(target)) => target,
+                Target::File(Err(problem)) => {
+                    add(format!("{rel}: {url} {problem}"));
+                    continue;
+                }
             };
-            if !target.starts_with(&site.root) {
-                // ../LICENSE from the top page: the file exists in the checkout, not on Pages.
-                add(format!(
-                    "{rel}: {url} leaves the built site (resolves to {})",
-                    target.display()
-                ));
-                continue;
-            }
-            if !target.exists() {
-                add(format!(
-                    "{rel}: {url} -> missing {}",
-                    site.relative(&target)
-                ));
-                continue;
-            }
             let Some(parts) = url::parse(url) else {
                 continue;
             };
@@ -525,13 +544,9 @@ pub fn check(root: &Path, config: &Path) -> Result<Report> {
         }
         for url in &doc.copies {
             let copy = match site.resolve(&path, url) {
-                Target::File(target) => {
-                    target.starts_with(&site.root)
-                        && target
-                            .extension()
-                            .is_some_and(|extension| extension == "md")
-                        && target.is_file()
-                }
+                Target::File(Ok(target)) => target
+                    .extension()
+                    .is_some_and(|extension| extension == "md"),
                 _ => false,
             };
             if !copy {
@@ -547,20 +562,20 @@ pub fn check(root: &Path, config: &Path) -> Result<Report> {
             ));
         }
         for url in &doc.nav {
-            if let Target::File(target) = site.resolve(&path, url) {
+            if let Target::File(Ok(target)) = site.resolve(&path, url) {
                 nav_targets.insert(target);
             }
         }
         if is_page {
-            pages.push((rel, path));
+            pages.push((rel, file));
         }
     }
 
     if !pages.iter().any(|(rel, _)| rel == "index.html") {
         add("index.html is not a content page (no md-content block, or a redirect stub)".into());
     }
-    for (rel, path) in &pages {
-        if !nav_targets.contains(&real(path)) {
+    for (rel, file) in &pages {
+        if !nav_targets.contains(file) {
             add(format!(
                 "{rel}: page is in no navigation entry (stray page)"
             ));
@@ -616,18 +631,26 @@ pub fn check(root: &Path, config: &Path) -> Result<Report> {
                 ));
             }
             for source in maps.as_object().into_iter().flat_map(Map::keys) {
-                let stub = real(&site.root.join(stub_path(source, directory_urls)));
-                if !stub.is_file() || !site.parse(&stub)?.stub {
+                let stub = stub_path(source, directory_urls);
+                let redirects = match site.file(&site.root.join(&stub)) {
+                    Ok(file) => site.parse(&file)?.stub,
+                    Err(_) => false,
+                };
+                if !redirects {
                     add(format!(
-                        "redirect_maps {}: no redirect stub at {}",
-                        py::string(source),
-                        site.relative(&stub)
+                        "redirect_maps {}: no redirect stub at {stub}",
+                        py::string(source)
                     ));
                 }
             }
         }
-        if plugins.on("llmstxt") && !site.root.join("llms.txt").is_file() {
-            add("llmstxt plugin is configured but site/llms.txt was not written".into());
+        let llms = site.root.join("llms.txt");
+        if plugins.on("llmstxt") {
+            if !llms.is_file() {
+                add("llmstxt plugin is configured but site/llms.txt was not written".into());
+            } else if let Err(problem) = site.file(&llms) {
+                add(format!("llms.txt {problem}"));
+            }
         }
     }
     Ok(Report {

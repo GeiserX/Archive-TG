@@ -5,16 +5,18 @@ use std::ffi::OsString;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 
 use crate::files::{repo_root, walk};
-use crate::process::{resolved, wait_for};
+#[cfg(unix)]
+use crate::process::stop_running_from;
+use crate::process::{ProcessTree, resolved, wait_for};
 
 /// Copy a folder, with the files that its links point to.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
@@ -54,36 +56,41 @@ fn media_urls(database: &Path) -> Result<Value> {
     Ok(urls.into())
 }
 
-/// A program that is stopped with its owner, whatever happened before.
-struct Viewer(Child);
-
-impl Drop for Viewer {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let (Ok(None), Ok(pid)) = (self.0.try_wait(), libc::pid_t::try_from(self.0.id())) {
-            // SAFETY: kill takes two integers, and the child was not reaped yet.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-            if matches!(wait_for(&mut self.0, Duration::from_secs(5)), Ok(Some(_))) {
-                return;
-            }
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn wait_until_ready(viewer: &mut Viewer, port: u16) -> Result<()> {
+/// Start the viewer and wait for its port. After an error nothing that it started is left.
+fn start_viewer(command: &mut Command, port: u16, limit: Duration) -> Result<ProcessTree> {
+    let mut viewer = ProcessTree::spawn(command)?;
     let address = (Ipv4Addr::LOCALHOST, port).into();
-    for _ in 0..180 {
-        if viewer.0.try_wait()?.is_some() {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if viewer.process.try_wait()?.is_some() {
             bail!("viewer failed to start");
         }
         if TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok() {
-            return Ok(());
+            return Ok(viewer);
         }
         sleep(Duration::from_millis(250));
     }
     bail!("the viewer did not open its port in time")
+}
+
+/// Run the browser checks, then stop them and every browser, whatever the result.
+/// `folder` is for the checks alone: a browser is known by its profile in there.
+fn run_checks(command: &mut Command, folder: &Path, limit: Duration) -> Result<()> {
+    command.env("TMPDIR", folder);
+    let mut checks = ProcessTree::spawn(command)?;
+    let ended = wait_for(&mut checks.process, limit);
+    let stopped = checks.stop();
+    #[cfg(unix)]
+    let stopped = stop_running_from(folder).and(stopped);
+    checks.close()?;
+    match ended? {
+        Some(status) if status.success() => stopped,
+        Some(status) => bail!("the browser checks failed: {status}"),
+        None => bail!(
+            "the browser checks did not finish in {} seconds",
+            limit.as_secs()
+        ),
+    }
 }
 
 pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> {
@@ -122,13 +129,17 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
         .env("PUSH_NOTIFICATIONS", "off")
         .env("TZ", "UTC")
         .env("PYTHON_DOTENV_DISABLED", "1");
-    let child = command.spawn();
-    let mut viewer = Viewer(child.with_context(|| format!("cannot start {}", program.display()))?);
-    wait_until_ready(&mut viewer, port)?;
+    let mut viewer = start_viewer(&mut command, port, Duration::from_secs(90))?;
 
     let optional = |name| std::env::var_os(name).unwrap_or_default();
-    let mut node = Command::new("node")
-        .arg(repo_root().join("rust/parity/browser/demo.mjs"))
+    // A short path: a browser puts a socket in there, and the address of one is limited.
+    let browsers = if cfg!(unix) {
+        tempfile::tempdir_in("/tmp")?
+    } else {
+        tempfile::tempdir()?
+    };
+    let mut node = Command::new("node");
+    node.arg(repo_root().join("rust/parity/browser/demo.mjs"))
         .env_clear()
         .env("PATH", &path)
         .env("HOME", home)
@@ -141,23 +152,90 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
         .env("USERNAME", username)
         .env("PASSWORD", &password)
         .env("OUTPUT", &screenshots)
-        .env("MEDIA", media.to_string())
-        .spawn()
-        .context("cannot start node")?;
-    match wait_for(&mut node, Duration::from_secs(200))? {
-        Some(status) if status.success() => Ok(()),
-        Some(status) => bail!("the browser checks failed: {status}"),
-        None => {
-            let _ = node.kill();
-            let _ = node.wait();
-            bail!("the browser checks did not finish in 200 seconds")
-        }
-    }
+        .env("MEDIA", media.to_string());
+    let checked = run_checks(&mut node, browsers.path(), Duration::from_secs(200));
+    let stopped = viewer.stop();
+    viewer.close()?;
+    checked.and(stopped)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::assert_none_running;
+    use crate::process::tests::{PROGRAM, folder, python_with};
+
+    /// Starts PROGRAM twice, once in a session of its own like a browser, and waits for both.
+    /// Then it ends with the status it was given, or never.
+    const PARENT: &str = r#"
+import pathlib, subprocess, sys, time
+here = pathlib.Path(__file__).parent
+ready = [here / "ready-group", here / "ready-session"]
+for path in ready:
+    alone = path == ready[1] and sys.argv[1] != "group"
+    subprocess.Popen([sys.executable, here / "program.py", path], start_new_session=alone)
+while not all(path.exists() for path in ready):
+    time.sleep(0.05)
+if sys.argv[2] == "hang":
+    time.sleep(120)
+sys.exit(int(sys.argv[2]))
+"#;
+
+    fn free_port() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    /// Run `start` on a parent of two programs that ignore SIGTERM, and require `message`
+    /// and no program after it. The limit is long enough for both to start.
+    fn leaves_nothing(
+        children: &str,
+        end: &str,
+        message: &str,
+        start: impl FnOnce(&mut Command, &Path) -> Result<()>,
+    ) {
+        let tmp = folder(&[("program.py", PROGRAM), ("parent.py", PARENT)]);
+        let parent = tmp.path().join("parent.py");
+        let mut command = python_with([parent.as_os_str(), children.as_ref(), end.as_ref()]);
+        let result = start(&mut command, tmp.path());
+        for name in ["ready-group", "ready-session"] {
+            assert!(tmp.path().join(name).exists(), "{name}: never started");
+        }
+        assert_none_running(tmp.path(), Duration::ZERO).unwrap();
+        let shown = result.map_or_else(|error| format!("{error:#}"), |()| "passed".into());
+        assert!(shown.contains(message), "{shown:?} is not {message:?}");
+    }
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn checks_that_hang_leave_no_browser() {
+        let message = "did not finish in 10 seconds";
+        leaves_nothing("session", "hang", message, |command, folder| {
+            run_checks(command, folder, LIMIT)
+        });
+    }
+
+    #[test]
+    fn checks_that_fail_or_pass_early_leave_no_browser() {
+        for (end, message) in [("3", "the browser checks failed"), ("0", "passed")] {
+            leaves_nothing("session", end, message, |command, folder| {
+                run_checks(command, folder, Duration::from_secs(60))
+            });
+        }
+    }
+
+    #[test]
+    fn a_viewer_that_hangs_or_fails_leaves_no_program() {
+        for (end, limit, message) in [
+            ("hang", LIMIT, "did not open its port in time"),
+            ("3", Duration::from_secs(60), "viewer failed to start"),
+        ] {
+            leaves_nothing("group", end, message, |command, _| {
+                start_viewer(command, free_port(), limit).map(drop)
+            });
+        }
+    }
 
     #[test]
     fn media_addresses_name_the_first_downloaded_files() {

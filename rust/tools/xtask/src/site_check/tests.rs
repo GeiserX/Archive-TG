@@ -271,6 +271,11 @@ mod links {
     }
 
     #[test]
+    fn a_link_through_a_parent_folder_finds_its_page() {
+        home_fails(r#"<a href="no-folder/../guide">x</a>"#, &[]);
+    }
+
+    #[test]
     fn an_address_that_names_no_file_is_refused() {
         home_fails(
             r#"<a href="a%00b">x</a><a href="http://[::1/">x</a><a href="https://example.org:x/">x</a>"#,
@@ -657,5 +662,123 @@ mod config {
         let demo = Demo::configured(&project("plugins = [\"llmstxt\"]"));
         demo.fails(&["llmstxt plugin is configured but site/llms.txt was not written"]);
         demo.write("llms.txt", "").passes();
+    }
+}
+
+/// A link of the file system must not bring a file from outside the site into the check.
+#[cfg(unix)]
+mod escapes {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    impl Demo {
+        /// Write a file beside the site and put a link to it at `name`. Returns its path.
+        fn link_out(&self, name: &str, text: &str) -> String {
+            let outside = resolved(self.folder.path()).join("outside");
+            fs::write(&outside, text).unwrap();
+            let link = self.root().join(name);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let _ = fs::remove_file(&link);
+            symlink(&outside, link).unwrap();
+            format!("leaves the built site (resolves to {})", outside.display())
+        }
+
+        fn link(&self, target: &str, name: &str) -> &Self {
+            symlink(target, self.root().join(name)).unwrap();
+            self
+        }
+    }
+
+    #[test]
+    fn a_page_from_outside_is_not_read() {
+        let demo = Demo::new();
+        // Its own problem would show if it were read.
+        let leaves = demo.link_out("other.html", &page("<title>x"));
+        demo.fails(&[&format!("other.html {leaves}")]);
+    }
+
+    #[test]
+    fn a_page_link_that_leads_nowhere_is_refused() {
+        let demo = Demo::new();
+        demo.link("gone", "dangling.html")
+            .link("loop.html", "loop.html")
+            .link("guide", "folder.html");
+        demo.fails(&[
+            "dangling.html -> missing dangling.html",
+            "folder.html -> missing guide",
+            "loop.html -> missing loop.html",
+        ]);
+    }
+
+    #[test]
+    fn a_link_to_a_page_of_the_site_is_read() {
+        let demo = Demo::home(r#"<a href="same.html">x</a>"#);
+        demo.link("guide/index.html", "same.html").passes();
+        // A browser resolves its links from its own address, not from the file behind it.
+        fs::create_dir(demo.root().join("sub")).unwrap();
+        demo.link("../guide/index.html", "sub/same.html")
+            .fails(&["sub/same.html: ./index.md -> missing sub/index.md"]);
+    }
+
+    #[test]
+    fn the_home_page_from_outside_stops_the_check() {
+        let demo = Demo::new();
+        demo.report(); // Writes the configuration.
+        let leaves = demo.link_out("index.html", &page("x"));
+        let config = demo.folder.path().join("zensical.toml");
+        let error = main(&demo.root(), &config).unwrap_err().to_string();
+        assert_eq!(error, format!("index.html {leaves}"));
+    }
+
+    #[test]
+    fn a_redirect_stub_from_outside_is_refused() {
+        let redirects = |source: &str| {
+            project(&format!(
+                "plugins = [{{ redirects = {{ redirect_maps = {{ \"{source}\" = \"guide.md\" }} }} }}]"
+            ))
+        };
+        let demo = Demo::configured(&redirects("old.md"));
+        let leaves = demo.link_out("old/index.html", &stub("../guide/"));
+        demo.fails(&[
+            &format!("old/index.html {leaves}"),
+            "redirect_maps 'old.md': no redirect stub at old/index.html",
+        ]);
+        // No link is needed to leave the site.
+        let demo = Demo::configured(&redirects("../old.md"));
+        fs::create_dir(demo.folder.path().join("old")).unwrap();
+        fs::write(demo.folder.path().join("old/index.html"), stub("x")).unwrap();
+        demo.fails(&["redirect_maps '../old.md': no redirect stub at ../old/index.html"]);
+    }
+
+    #[test]
+    fn an_llms_txt_from_outside_is_refused() {
+        let demo = Demo::configured(&project("plugins = [\"llmstxt\"]"));
+        let leaves = demo.link_out("llms.txt", "");
+        demo.fails(&[&format!("llms.txt {leaves}")]);
+        fs::remove_file(demo.folder.path().join("outside")).unwrap();
+        demo.fails(&["llmstxt plugin is configured but site/llms.txt was not written"]);
+    }
+
+    #[test]
+    fn a_linked_file_and_a_markdown_copy_from_outside_are_refused() {
+        let demo = Demo::home(r#"<img src="a.png"><a data-md-copy-url="copy.md">x</a>"#);
+        let leaves = demo.link_out("a.png", "");
+        demo.link_out("copy.md", "");
+        demo.fails(&[
+            "index.html: Copy as Markdown points at 'copy.md', which is not a Markdown copy in the site (llmstxt sections?)",
+            &format!("index.html: a.png {leaves}"),
+        ]);
+    }
+
+    #[test]
+    fn a_link_to_something_else_than_a_file_is_refused() {
+        let demo = Demo::home(r#"<img src="socket"><a href="folder/">x</a>"#);
+        let _socket = std::os::unix::net::UnixListener::bind(demo.root().join("socket")).unwrap();
+        fs::create_dir_all(demo.root().join("folder/index.html")).unwrap();
+        demo.fails(&[
+            "index.html: folder/ -> missing folder/index.html",
+            "index.html: socket -> missing socket",
+        ]);
     }
 }

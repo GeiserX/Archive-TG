@@ -62,6 +62,29 @@ def test_pypi_release_ships_the_program_and_the_archive_tg_wrapper():
     assert "startsWith(github.ref_name" not in release
 
 
+def test_jobs_that_publish_a_release_run_no_code_of_ours():
+    release = read(".github/workflows/release.yml")
+    jobs = dict(re.findall(r"^  ([\w-]+):\n((?:(?:    .*)?\n)+)", release.split("\njobs:\n", 1)[1], re.M))
+    assert set(jobs) == {"native", "wheels", "prepare-release", "release", "pypi"}
+    assert {name for name, job in jobs.items() if ": write" in job} == {"release", "pypi"}
+    for name in ("release", "pypi"):
+        for tool in ("actions/checkout@", "cargo", "rustup", "ta-xtask", "python", "chmod"):
+            assert tool not in jobs[name], f"{name} uses {tool}"
+    for check in ("release-notes", "wheel gate", "wheel check --all-targets", "release-archives build"):
+        assert f"ta-xtask {check}" in jobs["prepare-release"]
+    assert "ta-xtask release-archives smoke" in jobs["prepare-release"]
+    assert "needs: [native, wheels]" in jobs["prepare-release"]
+    assert "needs: [prepare-release, wheels]" in jobs["release"]
+    assert "needs: [release, wheels]" in jobs["pypi"]
+    assert "sha256sum --check checksums.txt" in jobs["release"]
+
+
+def test_dependabot_updates_every_cargo_workspace():
+    cargo = read(".github/dependabot.yml").split("package-ecosystem: cargo\n", 1)[1].split("package-ecosystem:", 1)[0]
+    locks = {f"/{path.parent.relative_to(ROOT).as_posix()}" for path in ROOT.glob("rust/**/Cargo.lock")}
+    assert set(re.findall(r"^      - (/\S*)$", cargo, re.M)) == locks
+
+
 def test_readme_and_upgrading_use_current_repository_links():
     for path in ("README.md", "docs/operations/upgrading.md"):
         assert "GeiserX/Telegram-Archive" not in read(path), f"{path} still links to GeiserX/Telegram-Archive"

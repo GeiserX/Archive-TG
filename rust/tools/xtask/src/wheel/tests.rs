@@ -761,7 +761,7 @@ mod build_and_check {
         }
         fixture.refuses(
             &wheel.write(&fixture.path("a")).unwrap(),
-            "is not executable",
+            "_bin/telegram-archive has permissions 0644, expected 0755",
         );
         let mut wheel = fixture.native(LINUX);
         wheel
@@ -774,6 +774,84 @@ mod build_and_check {
             .retain(|entry| !entry.name.ends_with("templates/index.html"));
         let missing = "missing telegram_archive/web/templates/index.html";
         fixture.refuses(&wheel.write(&fixture.path("c")).unwrap(), missing);
+    }
+
+    /// Give one entry of a wheel another mode: the upper half of its external attributes in
+    /// the directory of the ZIP file. RECORD holds no modes, so it stays right.
+    fn set_mode(wheel: &Path, name: &str, mode: u32) {
+        let mut data = bytes(wheel);
+        let at = (0..data.len() - 46)
+            .filter(|at| data[*at..].starts_with(b"PK\x01\x02"))
+            .find(|at| {
+                let size = usize::from(u16::from_le_bytes([data[at + 28], data[at + 29]]));
+                data.get(at + 46..at + 46 + size) == Some(name.as_bytes())
+            })
+            .unwrap();
+        data[at + 38..at + 42].copy_from_slice(&(mode << 16).to_le_bytes());
+        fs::write(wheel, data).unwrap();
+    }
+
+    #[test]
+    fn check_reads_the_type_and_permissions_of_every_entry() {
+        let fixture = Fixture::new();
+        let (page, record) = (
+            "telegram_archive/web/templates/index.html",
+            format!("{}/RECORD", info()),
+        );
+        let commands = format!("{}/entry_points.txt", info());
+        for (triple, program) in [
+            (LINUX, "telegram_archive/_bin/telegram-archive"),
+            (
+                "x86_64-pc-windows-msvc",
+                "telegram_archive/_bin/telegram-archive.exe",
+            ),
+        ] {
+            let wheel = fixture.build(triple, triple);
+            let original = bytes(&wheel);
+            let refuses = |name: &str, mode: u32, message: &str| {
+                fs::write(&wheel, &original).unwrap();
+                set_mode(&wheel, name, mode);
+                fixture.refuses(&wheel, &format!("{name} {message}"));
+            };
+            for name in [program, page, &commands, &record] {
+                // A link, a folder, a pipe, a device, no file type, and no mode at all.
+                for mode in [0o120_777, 0o040_755, 0o010_644, 0o020_644, 0o755, 0o644, 0] {
+                    let message = format!("is not a regular file (mode {mode:06o})");
+                    refuses(name, mode, &message);
+                }
+            }
+            for mode in [0o644, 0o744, 0o777, 0o4755] {
+                let message = format!("has permissions {mode:04o}, expected 0755");
+                refuses(program, 0o100_000 | mode, &message);
+            }
+            for name in [page, &commands, &record] {
+                for mode in [0o755, 0o600, 0o666, 0o2644] {
+                    let message = format!("has permissions {mode:04o}, expected 0644");
+                    refuses(name, 0o100_000 | mode, &message);
+                }
+            }
+            // Positive control: the modes that the writer sets, set again by this test.
+            fs::write(&wheel, &original).unwrap();
+            set_mode(&wheel, program, 0o100_755);
+            set_mode(&wheel, page, 0o100_644);
+            assert_eq!(bytes(&wheel), original);
+            fixture.check(&wheel).unwrap();
+        }
+    }
+
+    #[test]
+    fn check_reads_the_modes_of_the_wrapper() {
+        let fixture = Fixture::new();
+        let name = format!("archive_tg-{VERSION}.dist-info/METADATA");
+        for (mode, message) in [
+            (0o120_777, "is not a regular file"),
+            (0o100_755, "has permissions 0755, expected 0644"),
+        ] {
+            let wheel = fixture.wrapper("dist");
+            set_mode(&wheel, &name, mode);
+            let message = format!("{name} {message}");
+            refused(check_wrapper(&wheel, &fixture.source), &message);
+        }
     }
 
     #[test]

@@ -1,7 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: /rust
+    # The release and CI tools have a workspace and lock file of their own.
+    directories:
+      - /rust
+      - /rust/tools
     schedule:
       interval: weekly
       day: monday

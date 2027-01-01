@@ -712,16 +712,23 @@ fn file_name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// The files of a wheel by name, with their permission bits.
+/// The type and permission bits of a file in a wheel, for every platform: installers on
+/// POSIX apply them, and our own writer sets them on Windows wheels too.
+const FILE_TYPE: u32 = 0o170_000;
+const REGULAR: u32 = 0o100_000;
+const PROGRAM_MODE: u32 = 0o755;
+const FILE_MODE: u32 = 0o644;
+
+/// The files of a wheel by name.
 struct Contents {
     names: Vec<String>,
-    files: BTreeMap<String, (Vec<u8>, u32)>,
+    files: BTreeMap<String, Vec<u8>>,
 }
 
 impl Contents {
     /// Read a wheel whose RECORD lists every entry once, comes last and has every hash and
-    /// size right.
-    fn read(path: &Path, info: &str) -> Result<Self> {
+    /// size right. Every entry is a regular file, and only `program` is executable.
+    fn read(path: &Path, info: &str, program: Option<&str>) -> Result<Self> {
         let label = file_name(path);
         let data = files::read(path)?;
         let mut zip = ZipArchive::new(Cursor::new(&data))?;
@@ -748,10 +755,24 @@ impl Contents {
         let mut files = BTreeMap::new();
         for name in &names {
             let mut entry = zip.by_name(name)?;
-            let mode = entry.unix_mode().unwrap_or_default();
+            // As an installer reads it: `unix_mode` hides the setuid bit, and makes up a mode for
+            // an entry without one. No file type is no proof of a regular file.
+            let mode = entry.external_attributes() >> 16;
+            if mode & FILE_TYPE != REGULAR {
+                bail!("{label}: {name} is not a regular file (mode {mode:06o})");
+            }
+            let expected = if program == Some(name) {
+                PROGRAM_MODE
+            } else {
+                FILE_MODE
+            };
+            let permissions = mode & !FILE_TYPE;
+            if permissions != expected {
+                bail!("{label}: {name} has permissions {permissions:04o}, expected {expected:04o}");
+            }
             let mut content = Vec::new();
             entry.read_to_end(&mut content)?;
-            files.insert(name.clone(), (content, mode));
+            files.insert(name.clone(), content);
         }
         let contents = Self { names, files };
         let rows = csv_rows(contents.text(&record)?)
@@ -764,7 +785,7 @@ impl Contents {
         {
             bail!("{label}: RECORD does not list exactly the files in the wheel");
         }
-        for (name, (content, _)) in &contents.files {
+        for (name, content) in &contents.files {
             if *name == record {
                 if recorded[name] != ["", ""] {
                     bail!("{label}: RECORD must have an empty hash and size");
@@ -777,7 +798,7 @@ impl Contents {
     }
 
     fn data(&self, name: &str) -> Option<&[u8]> {
-        self.files.get(name).map(|(data, _)| data.as_slice())
+        self.files.get(name).map(Vec::as_slice)
     }
 
     fn text(&self, name: &str) -> Result<&str> {
@@ -796,7 +817,7 @@ pub fn check_wrapper(path: &Path, source: &Source) -> Result<()> {
     if label != expected.name {
         bail!("{label}: not the {WRAPPER} wheel of {version}");
     }
-    let found = Contents::read(path, &expected.info)?;
+    let found = Contents::read(path, &expected.info, None)?;
     let same = |entry: &Entry| found.data(&entry.name) == Some(&entry.data);
     if found.names.len() != expected.entries.len() + 1 || !expected.entries.iter().all(same) {
         bail!("{label}: must hold only its metadata and depend on {NAME}=={version}");
@@ -825,7 +846,7 @@ pub fn check(path: &Path, source: &Source, unchecked: bool) -> Result<&'static T
     };
     let info = format!("{PACKAGE}-{version}.dist-info");
     let program_name = format!("{PACKAGE}/_bin/{}", target.program());
-    let wheel = Contents::read(path, &info)?;
+    let wheel = Contents::read(path, &info, Some(&program_name))?;
 
     let mut sources = BTreeMap::new();
     for file in SHIM_FILES {
@@ -891,10 +912,7 @@ pub fn check(path: &Path, source: &Source, unchecked: bool) -> Result<&'static T
     if tags != expected {
         bail!("{label}: WHEEL tags do not match the file name");
     }
-    let (program, mode) = &wheel.files[&program_name];
-    if !target.is_windows() && mode & 0o111 != 0o111 {
-        bail!("{label}: {program_name} is not executable");
-    }
+    let program = &wheel.files[&program_name];
     if !unchecked {
         check_binary(program, target)?;
     }

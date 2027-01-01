@@ -17,13 +17,15 @@ jobs:
   wheels:
     uses: ./.github/workflows/wheels.yml
 
-  release:
-    name: Publish the versioned upgrade notes
+  # Everything that compiles or runs our code for the release is here, without a token that
+  # can write. The two jobs that publish need this one, so they start after every check.
+  prepare-release:
+    name: Check the release and pack its files
     needs: [native, wheels]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,9 +37,7 @@ jobs:
           cargo build --locked --manifest-path rust/tools/Cargo.toml
           echo "$GITHUB_WORKSPACE/rust/tools/target/debug" >> "$GITHUB_PATH"
       - name: Require a matching version and a link to the upgrade steps
-        run: ta-xtask release-notes "$GITHUB_REF_NAME" "$RUNNER_TEMP/notes.md"
-      # The PyPI job holds the publishing token, so it compiles and runs nothing of ours.
-      # Its checks are here, and it needs this job.
+        run: ta-xtask release-notes "$GITHUB_REF_NAME" notes.md
       - name: Refuse anything but a stable 10.x+ tag equal to pyproject.toml
         if: ${{ !contains(github.ref_name, '-') }}
         run: ta-xtask wheel gate --tag "$GITHUB_REF_NAME"
@@ -53,11 +53,35 @@ jobs:
         run: |
           ta-xtask release-archives build "$GITHUB_REF_NAME" dist/*.whl --out archives
           ta-xtask release-archives smoke archives/*-linux-amd64.tar.gz
-          cd archives && sha256sum --check checksums.txt
+      # The name must not match wheel-*: the PyPI job downloads every artifact that does.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            notes.md
+            archives/*
+          if-no-files-found: error
+
+  # This job can write to the repository, so it only publishes finished files.
+  release:
+    name: Publish the versioned upgrade notes
+    needs: [prepare-release, wheels]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+      - name: Check the archives against their checksums
+        working-directory: release/archives
+        run: sha256sum --check checksums.txt
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
-          body_path: ${{ runner.temp }}/notes.md
-          files: archives/*
+          body_path: release/notes.md
+          files: release/archives/*
           fail_on_unmatched_files: true
           draft: false
           prerelease: ${{ contains(github.ref_name, '-rc.') }}
@@ -79,7 +103,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      # The release job has checked these wheels and the tag.
+      # The prepare-release job has checked these wheels and the tag.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheel-*

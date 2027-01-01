@@ -91,11 +91,11 @@ fn a_release_moves_only_the_tags_it_is_the_newest_of() {
 
 #[test]
 fn changing_one_constant_moves_latest() {
-    assert_eq!(moved("v11.0.0", 11, &["v10.5.0"]), ["latest", "11", "11.0"]);
-    assert_eq!(
-        moved("v10.5.1", 11, &["v10.5.0", "v11.0.0"]),
-        ["10", "10.5"]
-    );
+    let all = ["v9.16.3", "v10.0.0", "v10.0.1", "v11.0.0"];
+    assert_eq!(moved("v11.0.0", 11, &all), ["latest", "11", "11.0"]);
+    assert_eq!(moved("v10.0.1", 11, &all), ["10", "10.0"]);
+    assert_eq!(moved("v10.0.0", 11, &all), [""; 0]);
+    assert_eq!(moved("v9.16.3", 11, &all), ["9", "9.16"]);
 }
 
 #[test]

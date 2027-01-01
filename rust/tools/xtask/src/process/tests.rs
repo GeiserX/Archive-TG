@@ -13,7 +13,7 @@ use super::*;
 
 /// The program ignores SIGTERM, so only escalation, the process group or the job object can
 /// stop it once its launcher has gone.
-const PROGRAM: &str = r#"
+pub const PROGRAM: &str = r#"
 import pathlib, signal, sys, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 pathlib.Path(sys.argv[1]).write_text("up")
@@ -23,13 +23,13 @@ const LAUNCHER: &str =
     "import subprocess, sys\nsubprocess.Popen([sys.executable, *sys.argv[1:]]).wait()\n";
 
 /// Python with these arguments, away from the settings and packages of this host.
-fn python_with<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> Command {
+pub fn python_with<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> Command {
     let mut command = Command::new(python().expect("Python 3"));
     command.args(args);
     command
 }
 
-fn folder(files: &[(&str, &str)]) -> TempDir {
+pub fn folder(files: &[(&str, &str)]) -> TempDir {
     let folder = tempfile::tempdir().expect("a temporary folder");
     for (name, text) in files {
         fs::write(folder.path().join(name), text).expect("a file");
@@ -219,6 +219,27 @@ mod process_cleanup {
         let args = ["launcher.py", "program.py", "ready"].map(|name| tmp.path().join(name));
         let mut tree = ProcessTree::spawn(&mut python_with(&args)).unwrap();
         wait_until_ready(&args[2], &mut tree.process);
+        drop(tree);
+        assert_none_running(tmp.path(), Duration::ZERO).unwrap();
+    }
+
+    /// The launcher fails early, so only its process group or job still holds the program.
+    #[test]
+    fn a_tree_that_is_dropped_after_its_launcher_ended_leaves_no_program() {
+        let launcher = "import subprocess, sys\nsubprocess.Popen([sys.executable, *sys.argv[1:]])";
+        let tmp = folder(&[("program.py", PROGRAM), ("launcher.py", launcher)]);
+        let args = ["launcher.py", "program.py", "ready"].map(|name| tmp.path().join(name));
+        let mut tree = ProcessTree::spawn(&mut python_with(&args)).unwrap();
+        let ended = wait_for(&mut tree.process, Duration::from_secs(30)).unwrap();
+        assert!(ended.is_some(), "the launcher still runs");
+        for _ in 0..600 {
+            if args[2].exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(args[2].exists(), "the program never started");
+        assert!(!running_from(tmp.path()).unwrap().is_empty());
         drop(tree);
         assert_none_running(tmp.path(), Duration::ZERO).unwrap();
     }

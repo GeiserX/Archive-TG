@@ -277,6 +277,7 @@ fn wait_until_empty(
 pub struct ProcessTree {
     pub process: Child,
     job: Option<Box<dyn Job>>,
+    stopped: bool,
     closed: bool,
 }
 
@@ -306,6 +307,7 @@ impl ProcessTree {
         Ok(Self {
             process,
             job: None,
+            stopped: false,
             closed: false,
         })
     }
@@ -351,15 +353,7 @@ impl ProcessTree {
 
     #[cfg(unix)]
     fn signal(&self, signal: libc::c_int) -> Result<()> {
-        let group = libc::pid_t::try_from(self.process.id())?;
-        // SAFETY: killpg takes two integers and touches no memory of this process.
-        if unsafe { libc::killpg(group, signal) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error).context(format!("cannot signal process group {group}"));
-            }
-        }
-        Ok(())
+        signal_group(self.process.id(), signal)
     }
 
     pub fn stop(&mut self) -> Result<()> {
@@ -398,6 +392,7 @@ impl ProcessTree {
                 left.join("\n")
             );
         }
+        self.stopped = true;
         Ok(())
     }
 
@@ -414,13 +409,27 @@ impl ProcessTree {
 }
 
 impl Drop for ProcessTree {
-    /// A failure between the start and the stop leaves no program behind.
+    /// A failure between the start and the stop leaves no program behind, also when the
+    /// first program has already ended and only what it started still runs.
     fn drop(&mut self) {
-        if matches!(self.process.try_wait(), Ok(None)) {
+        if !self.stopped {
             let _ = self.stop();
         }
         let _ = self.close();
     }
+}
+
+#[cfg(unix)]
+fn signal_group(group: u32, signal: libc::c_int) -> Result<()> {
+    let group = libc::pid_t::try_from(group)?;
+    // SAFETY: killpg takes two integers and touches no memory of this process.
+    if unsafe { libc::killpg(group, signal) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error).context(format!("cannot signal process group {group}"));
+        }
+    }
+    Ok(())
 }
 
 /// The form in which two paths of one file compare equal.
@@ -433,12 +442,20 @@ fn same_case(text: &str) -> String {
 }
 
 /// `path` without links, as a command line shows it: Windows adds no `\\?\` there.
+/// An error if it does not lead to a file or folder.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    Ok(
+        match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+            Some(plain) => plain.into(),
+            None => real,
+        },
+    )
+}
+
+/// The canonical form of `path`, or `path` itself if it has none.
 pub fn resolved(path: &Path) -> PathBuf {
-    let real = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-        Some(plain) => plain.into(),
-        None => real,
-    }
+    canonical(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// Running processes as lines that start with the process id.
@@ -468,11 +485,31 @@ fn listing() -> Result<Vec<String>> {
     Ok(lines)
 }
 
+/// Whether a command line names a path under `root`.
+fn names(root: &Path) -> impl Fn(&str) -> bool {
+    let roots = [root.to_owned(), resolved(root)].map(|r| same_case(&r.to_string_lossy()));
+    move |line| roots.iter().any(|root| same_case(line).contains(root))
+}
+
+/// Kill the process group of everything that runs from `root`, and wait until nothing does.
+///
+/// A program that leaves the group of its [`ProcessTree`] stays out of reach of that tree on
+/// POSIX. Playwright starts each browser in a group of its own, and a browser that hangs
+/// outlives it. On Windows the job object holds such a program.
+#[cfg(unix)]
+pub fn stop_running_from(root: &Path) -> Result<()> {
+    let under_root = names(root);
+    for row in ps()?.iter().filter(|row| under_root(&row.command)) {
+        signal_group(row.group, libc::SIGKILL)?;
+    }
+    assert_none_running(root, Duration::from_secs(10))
+}
+
 /// Running processes whose program or command line lies under `root`, one line each.
 pub fn running_from(root: &Path) -> Result<Vec<String>> {
-    let roots = [root.to_owned(), resolved(root)].map(|r| same_case(&r.to_string_lossy()));
+    let under_root = names(root);
     let mut lines = listing()?;
-    lines.retain(|line| roots.iter().any(|root| same_case(line).contains(root)));
+    lines.retain(|line| under_root(line));
     Ok(lines.iter().map(|line| line.trim().to_owned()).collect())
 }
 
@@ -618,4 +655,4 @@ mod windows {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
