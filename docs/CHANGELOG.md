@@ -6,6 +6,25 @@ See [Upgrading](operations/upgrading.md) for the steps for each release.
 
 ## [Unreleased]
 
+## [10.4.0] - 2027-01-01
+
+**Back up the archive before upgrading.** On first start, SQLite and PostgreSQL move to [revision 045](operations/upgrading.md#revision-045), even when draft capture is off. The migration adds three tables and leaves existing tables unchanged. To return to 10.3.x or an earlier 10.x release, restore your backup. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).
+
+If the PostgreSQL viewer has its own role, grant it `SELECT` and `DELETE` on `drafts` and `draft_versions`. It also needs `UPDATE ON accounts` to lock the account row when the owner discards a draft.
+
+### Added
+
+- Set `LISTEN_DRAFTS=true` to recover [unsent drafts](configuration/listener.md#drafts). The listener keeps the current text and up to 20 earlier versions, including the text before a large cut. Draft capture is off by default. ([#1187](https://github.com/GeiserX/Archive-TG/pull/1187))
+- Sending a draft deletes it and its versions from the archive. If a draft disappears without being sent, the listener keeps it for `DRAFT_RETENTION_DAYS` days (7 by default). Earlier versions expire after the same interval. The current text stays as long as Telegram keeps it. Turning off draft capture pauses automatic deletion. (#1187)
+- Only the owner can [view, copy or discard drafts](viewer/using-the-viewer.md#drafts) in the viewer. The same restriction applies to `GET /api/drafts`, `GET /api/drafts/versions` and `DELETE /api/drafts`. Drafts stay out of search results, statistics, message exports, webhooks and notifications. (#1187)
+
+### Fixed
+
+- The live listener now saves the "Forwarded from" header. The viewer shows the source when the message arrives and after a reload. If Telegram omits the name, the listener looks it up only in the same account, including for long messages that arrive in parts. Reported by @SpangleLabs ([#1185](https://github.com/GeiserX/Archive-TG/issues/1185), [#1186](https://github.com/GeiserX/Archive-TG/pull/1186)).
+- Edits and repeat deliveries fill in missing details without replacing the original source or mixing sources. Open pages show the update immediately, including in search results and around pinned messages. The viewer marks a message as edited only if more than the source changed. (#1186)
+- On PostgreSQL, long forwarded messages now reach open pages even when the full update exceeds the notification size limit. Refresh the page to see any text or details omitted from the live update. (#1186)
+- Open pages now receive saved edits even if the listener cannot check the media folder. Backups and the listener treat a hidden sender’s name that contains only spaces as missing. (#1186)
+
 ## [10.3.0] - 2026-12-30
 
 From 10.0.x, 10.1.x or 10.2.x, follow [the routine upgrade](operations/upgrading.md#the-routine-upgrade). The database stays at revision 044. If you use 10.0.x, check the numeric settings before upgrading. From 9.x, follow [Upgrading to 10.0](operations/upgrading.md#upgrading-to-100).
