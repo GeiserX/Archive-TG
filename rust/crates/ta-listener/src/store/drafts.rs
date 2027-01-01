@@ -3,7 +3,8 @@
 //! export, statistic or share link can show them.
 use super::*;
 use crate::drafts::{
-    JUST_SENT, Newest, Outgoing, Reason, Sent, Slot, Taken, Text, freeze, surplus, was_sent,
+    DraftOutcome, JUST_SENT, Newest, Outgoing, Reason, Sent, Slot, Taken, Text, freeze, surplus,
+    was_sent,
 };
 use chrono::TimeDelta;
 use std::ops::RangeInclusive;
@@ -297,14 +298,14 @@ impl Listener<'_> {
         Ok(forgotten.map_or(oldest, |forgotten| forgotten.max(oldest)))
     }
 
-    /// Store the state of a draft that Telegram holds. False if nothing changed.
-    pub(crate) async fn keep_draft(&self, s: Slot, new: &Text, at: Time) -> Result<bool> {
+    /// Store the state of a draft that Telegram holds.
+    pub(crate) async fn keep_draft(&self, s: Slot, new: &Text, at: Time) -> Result<DraftOutcome> {
         let a = self.account_id();
         let mut tx = self.writer().await?;
         let held = tx.draft(a, s).await?;
         match &held {
-            None if new.text.trim().is_empty() => return Ok(false),
-            Some(held) if held.newer_than(new.date) => return Ok(false),
+            None if new.text.trim().is_empty() => return Ok(DraftOutcome::Current),
+            Some(held) if held.newer_than(new.date) => return Ok(DraftOutcome::Stale),
             Some(held)
                 if held.active()
                     && held.latest_text == new.text
@@ -314,7 +315,7 @@ impl Listener<'_> {
                     && held.invert_media == new.invert_media
                     && held.draft_date == Some(new.date) =>
             {
-                return Ok(false);
+                return Ok(DraftOutcome::Current);
             }
             _ => {}
         }
@@ -362,7 +363,7 @@ impl Listener<'_> {
             tx.add_draft_version(a, s, version, times).await?;
         }
         tx.commit().await?;
-        Ok(true)
+        Ok(DraftOutcome::Changed)
     }
 
     /// Telegram no longer holds this draft. If the archive has the message that it
@@ -377,19 +378,19 @@ impl Listener<'_> {
         date: Option<Time>,
         within: TimeDelta,
         at: Time,
-    ) -> Result<bool> {
+    ) -> Result<DraftOutcome> {
         let a = self.account_id();
         let mut tx = self.writer().await?;
         let Some(held) = tx.draft(a, s).await? else {
-            return Ok(false);
+            return Ok(DraftOutcome::Current);
         };
         if date.is_some_and(|date| held.draft_date.is_some_and(|saved| date < saved)) {
-            return Ok(false);
+            return Ok(DraftOutcome::Stale);
         }
         if !held.active() {
             let earlier = |date: &Time| held.cleared_at.is_none_or(|known| *date < known);
             let Some(date) = date.filter(earlier) else {
-                return Ok(false);
+                return Ok(DraftOutcome::Current);
             };
             write!(
                 &mut tx,
@@ -402,7 +403,7 @@ impl Listener<'_> {
                 Stamp(date)
             );
             tx.commit().await?;
-            return Ok(true);
+            return Ok(DraftOutcome::Changed);
         }
         let text = &held.latest_text;
         let (mut since, until) = sent_between(held.draft_date, date, held.updated_at).into_inner();
@@ -412,9 +413,9 @@ impl Listener<'_> {
         let place = (a, self.owner);
         let between = since.max(self.sent_cutoff(&mut tx, at).await?)..=until;
         if let Some(message) = tx.sent_draft(place, s, text, between).await? {
-            let deleted = tx.consume_draft(a, s, message, at).await?;
+            tx.consume_draft(a, s, message, at).await?;
             tx.commit().await?;
-            return Ok(deleted);
+            return Ok(DraftOutcome::Changed);
         }
         let expires = self.draft_expiry(at);
         let newest = tx.newest_draft_version(a, s).await?;
@@ -450,7 +451,7 @@ impl Listener<'_> {
             Stamp(expires)
         );
         tx.commit().await?;
-        Ok(true)
+        Ok(DraftOutcome::Changed)
     }
 
     /// Delete the draft of a chat that became this message: the one in the first
@@ -492,7 +493,7 @@ impl Listener<'_> {
         let Some(&slot) = sent.fields.iter().find(has_text) else {
             return Ok(Taken::Nothing);
         };
-        if !self.known.slots.contains(&slot) {
+        if self.unreconciled.slots.contains(&slot) {
             return Ok(Taken::Waits);
         }
         let deleted = tx.consume_draft(a, slot, (sent.id, date), at).await?;

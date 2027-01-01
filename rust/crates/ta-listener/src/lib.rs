@@ -153,7 +153,7 @@ pub struct Listener<'a> {
     lookup: Option<SenderLookup>,
     files: downloads::Queue<'a>,
     drafts: drafts::Lists,
-    known: drafts::Known,
+    unreconciled: drafts::Unreconciled,
     scope: Arc<tokio::sync::Notify>,
     // The envelope the source still holds after a failure, and its receipt time.
     receipt: Option<(u64, Receipt)>,
@@ -278,7 +278,7 @@ impl<'a> Listener<'a> {
             names,
             lookup: Some(lookup),
             drafts: drafts::Lists::default(),
-            known: drafts::Known::default(),
+            unreconciled: drafts::Unreconciled::default(),
             scope: Arc::default(),
             receipt: None,
             opened: Receipt::new(attached),
@@ -291,6 +291,10 @@ impl<'a> Listener<'a> {
             probe: Arc::default(),
         };
         this.reload_scope().await?;
+        if this.config.base.listener.listen_drafts {
+            let stored = this.stored_drafts().await?.into_iter();
+            this.unreconciled.slots = stored.map(|(slot, _)| slot).collect();
+        }
         this.note_away(ta_clock::now()).await?;
         Ok(this)
     }

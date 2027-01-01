@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Drafts from the update to the stored versions, on both databases.
 use super::*;
+use crate::drafts::{DraftOutcome, WAITING};
 use chrono::TimeDelta;
 use cluster::run;
 use ta_telegram::Drafts;
@@ -80,6 +81,9 @@ scenarios! {
     a_date_from_the_list_limits_the_message
     a_dated_clear_takes_only_a_message_just_before_it
     a_stored_draft_waits_until_its_state_is_known
+    a_stale_update_tells_nothing_about_a_stored_draft
+    only_the_drafts_of_an_earlier_run_are_tracked
+    an_excluded_draft_has_no_known_state
     an_earlier_date_from_the_list_corrects_a_known_one
     a_sent_message_of_an_unknown_type_obeys_the_exclusions
     a_sent_message_takes_no_draft_after_its_chat_was_removed
@@ -98,10 +102,7 @@ async fn open<'a>(db: &Database, config: &'a Config, owner: i64) -> Listener<'a>
 /// A listener to which Telegram has told the state of every stored draft.
 async fn informed<'a>(db: &Database, config: &'a Config, owner: i64) -> Listener<'a> {
     let mut l = open(db, config, owner).await;
-    let stored = l.stored_drafts().await.unwrap();
-    l.known
-        .slots
-        .extend(stored.into_iter().map(|(slot, _)| slot));
+    l.unreconciled.slots.clear();
     l
 }
 
@@ -1598,6 +1599,161 @@ async fn a_stored_draft_waits_until_its_state_is_known(db: Database) {
     assert_eq!(found, expected);
 }
 
+/// Telegram saved the stored draft at `SAVED_AT`. An update with an earlier date
+/// comes late, after a message with the same text. It deletes nothing, and the
+/// message goes on waiting for the real state.
+async fn a_stale_update_tells_nothing_about_a_stored_draft(db: Database) {
+    let cfg = on();
+    let (mut found, mut expected) = (vec![], vec![]);
+    for stored in ["active", "cleared"] {
+        for stale in ["empty", "text"] {
+            for (path, state) in [
+                ("list", "active"),
+                ("live", "active"),
+                ("list", "emptied"),
+                ("live", "emptied"),
+            ] {
+                let name = format!("{stored} {stale} {path} {state}");
+                let noon = noon();
+                let active = || text(DRAFT, (noon + SAVED_AT).into());
+                let mut l = open(&db, &cfg, 100).await;
+                live(&mut l, vec![update(7, active()).into()]).await;
+                if stored == "cleared" {
+                    live(&mut l, vec![update(7, empty()).into()]).await;
+                }
+                let mut l = open(&db, &cfg, 100).await;
+                live(&mut l, vec![new(sent_at(noon + 40))]).await;
+                let late = match stale {
+                    "empty" => emptied(noon + 5),
+                    _ => text("an older text", (noon + 5).into()),
+                };
+                live(&mut l, vec![update(7, late).into()]).await;
+                let left = format!("{}|{}", drafts(&db).await, versions(&db).await);
+                let kept = format!("{stored}:{DRAFT}|initial:{DRAFT}");
+                assert_eq!(left, kept, "{name}");
+                assert_eq!(consumed(&db).await, "", "{name}");
+                assert_eq!(l.unreconciled.slots.len(), 1, "{name}");
+                assert_eq!(l.unreconciled.waiting.len(), 1, "{name}");
+
+                // Emptied before the message, so the message is another one.
+                let told = match state {
+                    "active" => update(7, active()),
+                    _ => update(7, emptied(noon + EMPTIED_AT)),
+                };
+                if path == "live" {
+                    live(&mut l, vec![told.into()]).await;
+                } else {
+                    let at = Utc::now().naive_utc();
+                    l.apply_drafts(&all(vec![told]), at).await.unwrap();
+                }
+                let left = format!("{}|{}", drafts(&db).await, versions(&db).await);
+                found.push(format!("{name}: {left} {}", consumed(&db).await));
+                expected.push(match state {
+                    "active" => format!("{name}: | 7:1"),
+                    _ => format!("{name}: cleared:{DRAFT}|initial:{DRAFT} "),
+                });
+                assert!(l.unreconciled.slots.is_empty(), "{name}");
+                assert!(l.unreconciled.waiting.is_empty(), "{name}");
+                run(&db, NOTHING).await;
+            }
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// The listener runs for months, so what it tracks can only shrink.
+async fn only_the_drafts_of_an_earlier_run_are_tracked(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    for chat in [7, 8, 9] {
+        type_at(&mut l, chat, DRAFT, -5).await;
+    }
+    assert_eq!(l.unreconciled.slots.len(), 0);
+    let mut l = open(&db, &cfg, 100).await;
+    for chat in 20..40 {
+        type_at(&mut l, chat, DRAFT, 0).await;
+        let end = match chat % 2 {
+            0 => new(sent(chat, 1, DRAFT)),
+            _ => update(chat, empty()).into(),
+        };
+        live(&mut l, vec![end]).await;
+        assert_eq!(l.unreconciled.slots.len(), 3, "{chat}");
+    }
+    run(&db, "DELETE FROM drafts WHERE chat_id>=20").await;
+    type_at(&mut l, 7, DRAFT, 0).await;
+    assert_eq!(l.unreconciled.slots.len(), 2);
+    // The owner discards 8 in the viewer, while a message waits for its state.
+    live(&mut l, vec![new(sent(8, 1, DRAFT))]).await;
+    assert_eq!(l.unreconciled.waiting.len(), 1);
+    run(&db, "DELETE FROM drafts WHERE chat_id=8").await;
+    let now = Utc::now();
+    let list_of = all(vec![update(7, text(DRAFT, now.timestamp()))]);
+    l.apply_drafts(&list_of, now.naive_utc()).await.unwrap();
+    assert_eq!(l.unreconciled.slots.len(), 0);
+    assert_eq!(l.unreconciled.waiting.len(), 0);
+    let expected = format!("active:{DRAFT},cleared:{DRAFT}");
+    assert_eq!(drafts(&db).await, expected);
+    // A new draft there is known, and its message takes it at once.
+    type_at(&mut l, 8, DRAFT, 0).await;
+    live(&mut l, vec![new(sent(8, 2, DRAFT))]).await;
+    assert_eq!(drafts(&db).await, expected);
+    assert_eq!(l.unreconciled.slots.len(), 0);
+}
+
+/// A title excludes the group, so nothing that Telegram tells of its draft counts,
+/// not even for a draft with a known end. Later the group has another title.
+async fn an_excluded_draft_has_no_known_state(db: Database) {
+    let named = |title: &str| {
+        let e::Chat::Channel(mut group) = room() else {
+            unreachable!()
+        };
+        group.title = title.into();
+        vec![e::Chat::Channel(group)]
+    };
+    let noon = noon();
+    let before = on();
+    let mut l = open(&db, &before, SAVED).await;
+    let draft = update(GROUP, text(DRAFT, (noon + SAVED_AT).into()));
+    let gone = update(GROUP, emptied(noon + EMPTIED_AT));
+    let envelope = batch(vec![draft.into(), gone.into()], vec![], named("Room"));
+    l.apply(&mut Files, &envelope).await.unwrap();
+    let cfg = config(&[
+        ("LISTEN_DRAFTS", "true"),
+        ("EXCLUDE_CHAT_TITLE_PATTERNS", "Room"),
+    ]);
+    let mut l = open(&db, &cfg, SAVED).await;
+    let elsewhere = || update(GROUP, text("written elsewhere", (noon + 30).into()));
+    let envelope = batch(vec![elsewhere().into()], vec![], named("Room"));
+    for list_of in [vec![], vec![elsewhere()]] {
+        l.apply(&mut Files, &envelope).await.unwrap();
+        // The next request goes out, so no change counts any more.
+        l.drafts = crate::drafts::Lists::default();
+        let list_of = Drafts {
+            chats: named("Room"),
+            ..all(list_of)
+        };
+        let at = Utc::now().naive_utc();
+        l.apply_drafts(&list_of, at).await.unwrap();
+        assert_eq!(drafts(&db).await, format!("cleared:{DRAFT}"));
+        assert_eq!(l.unreconciled.slots.len(), 1);
+    }
+    let mut m = sent(GROUP, 1, DRAFT);
+    m.date = noon + 11;
+    let envelope = batch(vec![new(m)], vec![], named("Hall"));
+    l.apply(&mut Files, &envelope).await.unwrap();
+    assert_eq!(drafts(&db).await, format!("cleared:{DRAFT}"));
+    assert_eq!(l.unreconciled.waiting.len(), 1);
+    let list_of = Drafts {
+        chats: named("Hall"),
+        ..all(vec![elsewhere()])
+    };
+    let at = Utc::now().naive_utc();
+    l.apply_drafts(&list_of, at).await.unwrap();
+    assert_eq!(drafts(&db).await, "active:written elsewhere");
+    assert_eq!(l.unreconciled.slots.len(), 0);
+    assert_eq!(l.unreconciled.waiting.len(), 0);
+}
+
 /// Telegram lists the draft as empty, with the date of that. The archive can
 /// already know that it is gone, but not when.
 async fn a_date_from_the_list_limits_the_message(db: Database) {
@@ -1701,17 +1857,18 @@ async fn an_earlier_date_from_the_list_corrects_a_known_one(db: Database) {
         top: 0,
         peer: 0,
     };
-    for (second, changed) in [
-        (KNOWN, false),
-        (EMPTIED_AT, true),
-        (EMPTIED_AT, false),
-        (KNOWN, false),
+    for (second, outcome) in [
+        (KNOWN, DraftOutcome::Current),
+        (EMPTIED_AT, DraftOutcome::Changed),
+        (EMPTIED_AT, DraftOutcome::Current),
+        (KNOWN, DraftOutcome::Current),
+        (SAVED_AT - 1, DraftOutcome::Stale),
     ] {
         let (date, at) = (wire::date(noon + second), Utc::now().naive_utc());
         let told = l
             .clear_draft(slot, Some(date), TimeDelta::days(7), at)
             .await;
-        assert_eq!(told.unwrap(), changed, "{second}");
+        assert_eq!(told.unwrap(), outcome, "{second}");
     }
 }
 
@@ -1827,6 +1984,53 @@ async fn a_failed_request_waits_for_the_next_one() {
     let lines = log.take();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("Could not read the drafts from Telegram"));
+}
+
+/// Telegram refuses its list for hours, and no update tells the state of the draft.
+/// Every message with its text waits, but only the newest ones stay in memory.
+#[tokio::test]
+async fn few_messages_wait_while_every_request_fails() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const HOURS: i32 = 4;
+    const MESSAGES: i32 = 100;
+    let db = sqlite().await;
+    let cfg = on();
+    type_at(&mut open(&db, &cfg, 100).await, 7, DRAFT, -60).await;
+    let mut l = open(&db, &cfg, 100).await;
+    let calls = AtomicUsize::new(0);
+    let mock = ta_telegram::mock::Mock::new(|_: &[u8]| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Err((400, "SYNTHETIC".into()))
+    });
+    let log = ta_say::capture();
+    let requests = l.drafts.requests(mock.backup());
+    tokio::pin!(requests);
+    for hour in 0..HOURS {
+        tokio::time::pause();
+        let next = tokio::time::timeout(crate::drafts::REFRESH, &mut requests);
+        assert!(next.await.is_err());
+        tokio::time::resume();
+        for id in hour * MESSAGES + 1..=(hour + 1) * MESSAGES {
+            live(&mut l, vec![new(sent(7, id, &format!("{DRAFT} {id}")))]).await;
+            let expected = usize::try_from(id).unwrap().min(WAITING);
+            assert_eq!(l.unreconciled.waiting.len(), expected, "{id}");
+        }
+    }
+    assert!(calls.load(Ordering::Relaxed) >= 4);
+    let refused = |line: &&String| line.contains("Could not read the drafts from Telegram");
+    let refused = log.take().iter().filter(refused).count();
+    assert_eq!(refused, calls.load(Ordering::Relaxed));
+    assert!(l.drafts.answers.try_recv().is_err());
+    let left = HOURS * MESSAGES - i32::try_from(WAITING).unwrap() + 1;
+    let waiting = l.unreconciled.waiting.iter().map(|m| m.id);
+    assert!(waiting.eq(i64::from(left)..=i64::from(HOURS * MESSAGES)));
+    assert_eq!(drafts(&db).await, format!("active:{DRAFT}"));
+    // The state comes at last. One message takes the draft, and none waits.
+    let then = Utc::now().timestamp() - 30;
+    live(&mut l, vec![update(7, text(DRAFT, then)).into()]).await;
+    assert_eq!(drafts(&db).await, "");
+    assert_eq!(consumed(&db).await, format!("7:{left}"));
+    assert!(l.unreconciled.waiting.is_empty());
 }
 
 /// One envelope takes longer than the time between two requests. The answer that
