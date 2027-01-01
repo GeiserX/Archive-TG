@@ -3,8 +3,8 @@
 //! export, statistic or share link can show them.
 use super::*;
 use crate::drafts::{
-    DraftOutcome, JUST_SENT, Newest, Outgoing, Reason, Sent, Slot, Taken, Text, freeze, surplus,
-    was_sent,
+    DraftOutcome, JUST_SENT, Newest, Outgoing, Reason, Sent, Slot, Taken, Text, Unreconciled,
+    freeze, surplus, was_sent,
 };
 use chrono::TimeDelta;
 use std::ops::RangeInclusive;
@@ -233,14 +233,16 @@ impl Tx {
     }
 
     /// The message of the archive that this draft became, if Telegram dates one
-    /// in `between` and it took no other draft. The time at which a row came
-    /// says nothing: an import or a backup can add a message of last year today.
+    /// in `between` and it took no other draft. One that waits for the draft of
+    /// another field did not become this one. The time at which a row came says
+    /// nothing: an import or a backup can add a message of last year today.
     async fn sent_draft(
         &mut self,
         (a, owner): (i32, i64),
         s: Slot,
         text: &str,
         between: RangeInclusive<Time>,
+        unreconciled: &Unreconciled,
     ) -> Result<Option<(i64, Time)>> {
         type Row = (i64, Time, String, Option<i64>, Option<i64>, Option<String>);
         let rows: Vec<Row> = rows!(
@@ -256,7 +258,8 @@ impl Tx {
             Stamp(*between.end())
         );
         for (id, date, sent, topic, reply, raw) in rows {
-            if !was_sent(text, &sent) {
+            let bound = unreconciled.bound(s.chat, id);
+            if bound.is_some_and(|slot| slot != s) || !was_sent(text, &sent) {
                 continue;
             }
             // A row that names no peer was written in no chat inside Saved Messages.
@@ -412,7 +415,8 @@ impl Listener<'_> {
         }
         let place = (a, self.owner);
         let between = since.max(self.sent_cutoff(&mut tx, at).await?)..=until;
-        if let Some(message) = tx.sent_draft(place, s, text, between).await? {
+        let sent = tx.sent_draft(place, s, text, between, &self.unreconciled);
+        if let Some(message) = sent.await? {
             tx.consume_draft(a, s, message, at).await?;
             tx.commit().await?;
             return Ok(DraftOutcome::Changed);

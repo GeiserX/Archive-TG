@@ -308,6 +308,12 @@ pub(crate) struct Unreconciled {
 }
 
 impl Unreconciled {
+    /// The one field whose draft this message waits for.
+    pub fn bound(&self, chat: i64, id: i64) -> Option<Slot> {
+        let sent = self.waiting.iter().find(|m| (m.chat, m.id) == (chat, id));
+        sent.and_then(|m| m.fields.first().copied())
+    }
+
     /// Over the limit, the oldest message leaves and its draft stays for now. When
     /// Telegram tells that this draft is gone, the archive can still have the
     /// message.
@@ -316,8 +322,7 @@ impl Unreconciled {
     /// meanwhile, and a draft with the same text in another field is not this message.
     fn wait(&mut self, sent: &Outgoing, slot: Slot) {
         // Telegram can send a message again.
-        let same = |m: &Outgoing| (m.chat, m.id) == (sent.chat, sent.id);
-        if self.waiting.iter().any(same) {
+        if self.bound(sent.chat, sent.id).is_some() {
             return;
         }
         if self.waiting.len() >= WAITING {
@@ -327,6 +332,11 @@ impl Unreconciled {
             fields: vec![slot],
             ..sent.clone()
         });
+    }
+
+    fn settle(&mut self, sent: &Outgoing) {
+        self.waiting
+            .retain(|m| (m.chat, m.id) != (sent.chat, sent.id));
     }
 }
 
@@ -521,8 +531,12 @@ impl Listener<'_> {
         peers: &Peers<'_>,
         at: NaiveDateTime,
     ) -> Result<()> {
-        let chat = marked(&m.peer_id);
-        let fields = Sent::of(m).fields(chat, self.owner);
+        let (chat, id) = (marked(&m.peer_id), i64::from(m.id));
+        // Telegram can send a message again while it waits for one draft.
+        let fields = match self.unreconciled.bound(chat, id) {
+            Some(slot) => vec![slot],
+            None => Sent::of(m).fields(chat, self.owner),
+        };
         for field in &fields {
             if !self.follows_draft(*field, true, peers).await? {
                 return Ok(());
@@ -532,7 +546,7 @@ impl Listener<'_> {
             chat,
             fields,
             text: driver::plain(m),
-            id: i64::from(m.id),
+            id,
             date: wire::date(m.date),
             at,
         };
@@ -541,9 +555,10 @@ impl Listener<'_> {
 
     async fn take_draft(&mut self, sent: &Outgoing) -> Result<()> {
         match self.drop_sent_draft(sent).await? {
-            Taken::Nothing => {}
+            Taken::Nothing => self.unreconciled.settle(sent),
             Taken::Waits(slot) => self.unreconciled.wait(sent, slot),
             Taken::Draft(slot) => {
+                self.unreconciled.settle(sent);
                 // Only this field changed. A draft on its way for another one is news.
                 self.drafts.touch([slot]);
                 self.tell_draft(slot.chat, true);
