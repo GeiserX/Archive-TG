@@ -426,7 +426,7 @@ actual = set(root.rglob("*.db"))
 assert actual == expected, actual
 for path in expected:
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("044",)], path
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("045",)], path
 PY
 
 # A fresh volume has no session. Only the standalone listener reports this
@@ -454,6 +454,7 @@ rm "$zone"
 
 # Generators randomize chat refs. Look them up in the expected database,
 # independently of the viewer. Inventory comparisons pin them across copies.
+# archive MODE REVISION: the exact schema revision this archive must have now.
 archive() {
     reader "$@" <<'PY'
 import hashlib
@@ -464,20 +465,19 @@ import sqlite3
 import sys
 from urllib.request import urlopen
 
-mode = sys.argv[1]
+mode, revision = sys.argv[1:]
 root = Path("/data/backups")
 db = sqlite3.connect(f"file:{root}/telegram_backup.db?mode=ro", uri=True)
 def rows(sql, *args):
     return db.execute(sql, args).fetchall()
 
+assert rows("SELECT version_num FROM alembic_version") == [(revision,)]
 if mode == "legacy":
-    assert rows("SELECT version_num FROM alembic_version") == [("043",)]
     assert not rows("SELECT name FROM pragma_table_info('sync_status') WHERE name LIKE 'full_sync_%'")
     sys.exit()
 
 assert rows("PRAGMA quick_check") == [("ok",)]
 assert not rows("PRAGMA foreign_key_check")
-assert rows("SELECT version_num FROM alembic_version") == [("044",)]
 assert rows("""SELECT a.id, a.label,
     (SELECT count(*) FROM chats WHERE account_id=a.id),
     (SELECT count(*) FROM messages WHERE account_id=a.id),
@@ -557,18 +557,21 @@ else:
 PY
 }
 
+# compare_inventory INVENTORY REVISION
 compare_inventory() {
     local actual
-    actual=$(archive inventory)
+    actual=$(archive inventory "$2")
     diff -u <(printf '%s\n' "$1") <(printf '%s\n' "$actual")
 }
 
-# Optional arguments after the mode replace the image command.
+# Optional arguments after the mode replace the image command. Only the 9.x
+# viewer of the rollback reads an archive at 044.
 check_viewer() {
-    local image=$1 mode=$2
+    local image=$1 mode=$2 revision=045
     local extra=() logs bind=0.0.0.0:8000
     shift 2
     case $mode in
+        rollback) revision=044 ;;
         wrong) extra=(-e DATABASE_PATH=/data/backups/wrong.db) ;;
         loopback) bind=127.0.0.1:8000 ;;
         uvicorn-env)
@@ -595,31 +598,32 @@ check_viewer() {
     docker exec "$viewer" python3 /app/scripts/healthcheck_viewer.py
     docker exec "$viewer" python scripts/healthcheck_viewer.py
     docker exec "$viewer" ffmpeg -version >/dev/null
-    archive "$mode"
+    archive "$mode" "$revision"
     docker stop --time 10 "$viewer" >/dev/null
     docker rm -v "$viewer" >/dev/null
     viewer=
 }
 
+# copy_archive VOLUME INVENTORY REVISION
 copy_archive() {
     new_volume
     run -v "$1:/source:ro" --entrypoint sh "$BACKUP" -ec 'cp -a /source/backups/. /data/backups/'
-    compare_inventory "$2"
+    compare_inventory "$2" "$3"
 }
 
 migrate_twice() {
     for pass in 1 2; do
         echo "Native migration pass $pass"
         run "$BACKUP" migrate
-        compare_inventory "$1"
+        compare_inventory "$1" 045
     done
-    [[ $(exec_alias "$BACKUP" alembic current) == '044 (head)' ]]
-    [[ $(run "$BACKUP" alembic current) == '044 (head)' ]]
-    compare_inventory "$1"
+    [[ $(exec_alias "$BACKUP" alembic current) == '045 (head)' ]]
+    [[ $(run "$BACKUP" alembic current) == '045 (head)' ]]
+    compare_inventory "$1" 045
     # alembic upgrade head is the 9.x spelling of migrate, through exec and Compose.
     [[ $(exec_alias "$BACKUP" alembic upgrade head) == 'Database schema is up to date.' ]]
     [[ $(run "$BACKUP" alembic upgrade head) == 'Database schema is up to date.' ]]
-    compare_inventory "$1"
+    compare_inventory "$1" 045
 }
 
 # What the backup sees when docker-compose.yml passes the login and a proxy
@@ -722,10 +726,10 @@ if grep -F COMPOSE_ "$project/report" "$project/stderr"; then exit 1; fi
 new_volume
 run --entrypoint generate-dummy-db "$BACKUP" --data-dir /data
 native=$data
-native_before=$(archive prepare)
-copy_archive "$native" "$native_before"
+native_before=$(archive prepare 045)
+copy_archive "$native" "$native_before" 045
 migrate_twice "$native_before"
-chat=$(archive ref)
+chat=$(archive ref 045)
 run "$BACKUP" export-chat --chat="$chat" -o - |
     jq -es --arg ref "$chat" 'length == 1 and .[0].chat.ref == $ref and
         any(.[0].messages[]; .text == "Trail report from Saturday is up. The ridge loop was muddy but worth it.")'
@@ -737,7 +741,7 @@ check_viewer "$VIEWER" uvicorn-env uvicorn
 check_viewer "$VIEWER" normal uvicorn telegram_archive.web.main:app --host 0.0.0.0 --port 8000
 check_viewer "$VIEWER" uvicorn-flags python -m uvicorn src.web.main:app --host=0.0.0.0 --port=8000
 check_viewer "$VIEWER" wrong
-compare_inventory "$native_before"
+compare_inventory "$native_before" 045
 
 # Ctrl+C must end a one-shot command that runs as process 1. Another writer
 # holds the archive, so the command is still busy when the signal arrives.
@@ -762,43 +766,45 @@ done
 docker rm -fv "$viewer" "$pulse" >/dev/null
 viewer=
 pulse=
-compare_inventory "$native_before"
+compare_inventory "$native_before" 045
 
 if [[ ${1:-} == --rollback ]]; then
+    # python_recovery VOLUME INVENTORY REVISION: the revision before the helper,
+    # which leaves every archive at 044 for 9.x.
     python_recovery() {
-        copy_archive "$1" "$2"
+        copy_archive "$1" "$2" "$3"
         # The published 9.x viewer predates the startup guard. Verify logout
         # on the stopped copy before either Python application reopens it.
         run -i --entrypoint python "$VIEWER-rollback" - --revoke-all < scripts/prepare_viewer_rollback.py
-        compare_inventory "$2"
+        compare_inventory "$2" 044
         run "$BACKUP-rollback" python -m telegram_archive stats | grep -E '^Total messages: +409$'
-        compare_inventory "$2"
+        compare_inventory "$2" 044
         check_viewer "$VIEWER-rollback" rollback
-        compare_inventory "$2"
+        compare_inventory "$2" 044
     }
 
     new_volume
     run --entrypoint python "$BACKUP-rollback" /app/scripts/generate_dummy_db.py --data-dir /data
     source_volume=$data
-    before=$(archive prepare)
+    before=$(archive prepare 044)
 
     # Only the copy helper mounts the stopped Python source, always read-only.
-    copy_archive "$source_volume" "$before"
+    copy_archive "$source_volume" "$before" 044
     run --entrypoint alembic "$BACKUP-rollback" downgrade 043
     run "$BACKUP" backup --help
     expect_exit 2 run "$BACKUP" invalid-command
     expect_exit 1 run "$BACKUP" auth --qr
     run --entrypoint touch "$BACKUP" /data/beat
     run -e HEARTBEAT_FILE=/data/beat "$BACKUP" check-health
-    archive legacy
+    archive legacy 043
     migrate_twice "$before"
     check_viewer "$VIEWER" normal
-    compare_inventory "$before"
+    compare_inventory "$before" 045
 
-    echo "Read the native 043 to 044 upgrade on another Python copy"
-    python_recovery "$data" "$before"
+    echo "Read the native 043 to 045 upgrade on another Python copy"
+    python_recovery "$data" "$before" 045
     echo "Restore the untouched Python recovery point"
-    python_recovery "$source_volume" "$before"
+    python_recovery "$source_volume" "$before" 044
     echo "Read a separate copy of native-generated data with Python"
-    python_recovery "$native" "$native_before"
+    python_recovery "$native" "$native_before" 045
 fi

@@ -25,10 +25,15 @@ sys.path.insert(0, str(ROOT))
 # reference has it. Other checks read this list, so it cannot drift.
 V10_COLUMNS = (("chat_folders", "ref"),)
 
+# The tables of revision 045 (ta_db::migrate DRAFT_TABLES). 9.x ignores them.
+V10_TABLES = {"drafts", "draft_versions", "draft_consumptions"}
+
 
 def without_v10_additions(diff, rust_side, where):
     """A schema diff between a Python and a Rust archive, after it showed
-    every v10 column on the Rust side ("orm" left, "alembic" right)."""
+    every v10 table and column on the Rust side ("orm" left, "alembic" right)."""
+    for table in V10_TABLES:
+        assert diff.pop(f"table-only-in-{rust_side}:{table}", None), (where, f"no v10 table {table}")
     for table, column in V10_COLUMNS:
         assert diff.pop(f"column-only-in-{rust_side}:{table}.{column}", None), (where, f"no v10 {table}.{column}")
     if where.startswith("postgresql"):
@@ -79,11 +84,11 @@ def seed(url, avatar=False):
     engine.dispose()
 
 
-def verify(url, seeded=False, avatar=False, carried=()):
+def verify(url, seeded=False, avatar=False, carried=(), revision="045"):
     engine = sa.create_engine(url)
     with engine.begin() as conn:
         query = conn.exec_driver_sql
-        assert query("SELECT version_num FROM alembic_version").scalar_one() == "044"
+        assert query("SELECT version_num FROM alembic_version").scalar_one() == revision
         assert query("SELECT label FROM accounts WHERE id=1").scalar_one() == "default"
         if seeded:
             assert query(
@@ -125,10 +130,20 @@ def verify(url, seeded=False, avatar=False, carried=()):
     engine.dispose()
 
 
+def reopen(url, upgrade):
+    """Python Alembic on a Rust archive, after the stamp went back to 044 as scripts/prepare_viewer_rollback.py does."""
+    engine = sa.create_engine(url)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE alembic_version SET version_num='044' WHERE version_num='045'")
+    engine.dispose()
+    upgrade(url)
+
+
 def sqlite_indexes(url):
     engine = sa.create_engine(url)
     with engine.connect() as conn:
-        names = {name for (name,) in conn.exec_driver_sql("SELECT name FROM sqlite_schema WHERE type='index'")}
+        rows = conn.exec_driver_sql("SELECT name, tbl_name FROM sqlite_schema WHERE type='index'")
+        names = {name for name, table in rows if table not in V10_TABLES}
     engine.dispose()
     return names
 
@@ -231,7 +246,7 @@ def exercise(directory, sqlite_only):
                 assert ("chat_folder_members", "chat_folders") in carried, name
             verify(url, carried=carried)
             added_indexes(url, reference)
-            upgrade(url)
+            reopen(url, upgrade)
         # Rust upgraded the Alembic archive too, so the expected schema holds
         # the v10 columns. Only "reference" stays a Python archive.
         for name in NAMES:
@@ -246,9 +261,10 @@ def exercise(directory, sqlite_only):
                     assert conn.exec_driver_sql("SELECT count(*) FROM accounts").scalar_one() == 0
                 engine.dispose()
             else:
-                verify(url, name in {"early", "avatar", "reference"}, name == "avatar")
+                revision = "044" if name == "reference" else "045"
+                verify(url, name in {"early", "avatar", "reference"}, name == "avatar", revision=revision)
             added_indexes(url, urls["reference"])
-            upgrade(url)  # Python Alembic must reopen every Rust result.
+            reopen(url, upgrade)  # Python Alembic must reopen every Rust result.
         print(urls["fresh"].split(":")[0], "ORM, Alembic and Rust schemas and fixture rows agree")
     rollback(directory)
     print("sqlite 9.x wrote to a v10 archive and v10 reopened it")

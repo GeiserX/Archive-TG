@@ -106,11 +106,19 @@ impl<'a> Listener<'a> {
                 None => std::future::pending().await,
             }
         };
+        let work = self.draft_work(account.backup());
+        let drafts = async {
+            match work {
+                Some(work) => work.await,
+                None => std::future::pending().await,
+            }
+        };
         let result = tokio::select! {
             result = self.drive(&mut source, client, shutdown) => result,
             () = ta_assets::emoji::listen(&db, &root, account.backup()), if enabled => unreachable!(),
             () = names => unreachable!(),
             () = files => unreachable!(),
+            () = drafts => unreachable!(),
         };
         result
     }
@@ -190,6 +198,15 @@ impl<'a> Listener<'a> {
                                     // A sweep changed the archived chats. Apply
                                     // them between envelopes, keeping the windows.
                                     reload(self, &scope).await;
+                                }
+                                Some((list, _turn)) = self.drafts.answers.recv() => {
+                                    let at = Utc::now().naive_utc();
+                                    let mut retry = Retry::new(S::PAUSES);
+                                    while let Err(e) = self.apply_drafts(&list, at).await {
+                                        if retry.stopped(e, &self.db, &mut shutdown).await? {
+                                            return Ok(());
+                                        }
+                                    }
                                 }
                                 Some(done) = self.files.done.recv() => {
                                     let mut retry = Retry::new(S::PAUSES);
@@ -699,10 +716,14 @@ impl Cut {
 /// The wire text, or the rendered tree when that is empty, as 9.x's
 /// `message_plain_text` reads a message (message_utils.py:2022-2044).
 pub(crate) fn plain(m: &types::Message) -> String {
-    if !m.message.is_empty() {
-        return m.message.clone();
+    text_or_tree(&m.message, m.rich_message.as_ref())
+}
+
+pub(crate) fn text_or_tree(text: &str, tree: Option<&enums::RichMessage>) -> String {
+    if !text.is_empty() {
+        return text.to_owned();
     }
-    m.rich_message.as_ref().map_or_else(String::new, |tree| {
+    tree.map_or_else(String::new, |tree| {
         ta_messages::render_rich_message(&ta_capture::rich_message(tree)).0
     })
 }

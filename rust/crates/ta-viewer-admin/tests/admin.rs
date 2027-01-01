@@ -39,9 +39,11 @@ async fn send(
     headers: &[(&str, &str)],
     status: u16,
 ) -> (HeaderMap, Value) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(format!("/api/admin/{path}"));
+    let uri = match path {
+        path if path.starts_with('/') => path.to_owned(),
+        path => format!("/api/admin/{path}"),
+    };
+    let mut req = Request::builder().method(method).uri(uri);
     for (key, value) in headers {
         req = req.header(*key, *value);
     }
@@ -147,6 +149,9 @@ async fn auth_precedes_queries_and_body_validation_on_every_route() {
         ("POST", "sessions/end-all"),
         ("GET", "settings"),
         ("PUT", "settings/key"),
+        ("GET", "/api/drafts"),
+        ("GET", "/api/drafts/versions"),
+        ("DELETE", "/api/drafts?account_id=1&chat_id=7"),
     ] {
         send(&bare, method, path, "", &[], 401).await;
         for restricted in [&viewer, &token] {
@@ -1827,4 +1832,376 @@ async fn postgres_names_fit_their_columns() {
     db.migrate().await.unwrap();
     names_fit_their_columns(db).await;
     pool.close().await;
+}
+
+/// Two accounts share chat 7. Chat 8 has no row, and chat 9 is not displayed.
+async fn drafts_are_listed_read_and_discarded(db: Database) {
+    let app = router(db.clone()).layer(Extension(Principal {
+        scope: ChatScope::from_columns([7, 8], None, None, false),
+        ..master()
+    }));
+    let fill = "INSERT INTO chats(account_id,id,ref,type,title,first_name,last_synced_message_id) VALUES
+            (1,7,'one','private',NULL,'Ana',0),(2,7,'two','private',NULL,'Other name',0),
+            (2,8,'three','private','Not of account 1',NULL,0);
+        INSERT INTO drafts(account_id,chat_id,top_msg_id,saved_peer_id,status,latest_text,reply_to_json,
+            created_at,updated_at,cleared_at,expires_at) VALUES
+            (1,7,0,0,'active','héllo <b>','{\"reply_to_msg_id\":5}','2026-01-01 00:00:00','2026-01-04 00:00:00',NULL,NULL),
+            (1,7,3,0,'cleared','topic',NULL,'2026-01-01 00:00:00','2026-01-03 00:00:00','2026-01-02 23:59:58','2026-01-10 00:00:00'),
+            (2,7,0,0,'active','second account',NULL,'2026-01-01 00:00:00','2026-01-02 00:00:00',NULL,NULL),
+            (1,8,0,0,'active','no chat row',NULL,'2026-01-01 00:00:00','2026-01-01 00:00:00',NULL,NULL),
+            (1,9,0,0,'active','not displayed',NULL,'2026-01-01 00:00:00','2026-01-05 00:00:00',NULL,NULL);
+        INSERT INTO draft_versions(account_id,chat_id,top_msg_id,saved_peer_id,text,char_count,reason,captured_at,expires_at) VALUES
+            (1,7,0,0,'aaaa',4,'initial','2026-01-01 00:00:00','2026-01-08 00:00:00'),
+            (1,7,0,0,'bbbb',4,'before_shrink','2026-01-02 00:00:00','2026-01-09 00:00:00'),
+            (1,7,0,0,'cc',2,'checkpoint','2026-01-03 00:00:00','2026-01-10 00:00:00'),
+            (1,7,3,0,'topic',5,'cleared','2026-01-03 00:00:00','2026-01-10 00:00:00'),
+            (2,7,0,0,'second account',14,'initial','2026-01-02 00:00:00','2026-01-09 00:00:00')";
+    match &db {
+        Database::Sqlite(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+        Database::Postgres(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+    }
+    .unwrap();
+    let texts = async |path: &str| {
+        let rows = get(&app, path).await["drafts"].clone();
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|d| format!("{}: {}", d["chat_name"], d["latest_text"]))
+            .collect::<Vec<_>>()
+            .join(", ")
+            .replace('"', "")
+    };
+    // The name of a chat never comes from another account.
+    assert_eq!(
+        texts("/api/drafts").await,
+        "Ana: héllo <b>, Ana: topic, Other name: second account, 8: no chat row"
+    );
+    assert_eq!(
+        texts("/api/drafts?account_id=2").await,
+        "Other name: second account"
+    );
+    assert_eq!(
+        texts("/api/drafts?chat_id=7&account_id=1").await,
+        "Ana: héllo <b>, Ana: topic"
+    );
+    assert_eq!(texts("/api/drafts?chat_id=9").await, "");
+    let header = json!({"account_id":1,"chat_id":7,"chat_ref":"one","chat_name":"Ana","top_msg_id":0,
+        "saved_peer_id":0,"status":"active","latest_text":"héllo <b>","char_count":9,"version_count":3,
+        "updated_at":"2026-01-04T00:00:00","cleared_at":null,"expires_at":null,
+        "reply_to_json":{"reply_to_msg_id":5}});
+    assert_eq!(get(&app, "/api/drafts").await["drafts"][0], header);
+    // Telegram says when it emptied a draft, or else the listener heard of it.
+    let cleared = async || get(&app, "/api/drafts").await["drafts"][1]["cleared_at"].clone();
+    assert_eq!(cleared().await, "2026-01-02T23:59:58");
+    let undated = "UPDATE drafts SET cleared_at=NULL WHERE top_msg_id=3";
+    match &db {
+        Database::Sqlite(pool) => sqlx::query(undated).execute(pool).await.map(drop),
+        Database::Postgres(pool) => sqlx::query(undated).execute(pool).await.map(drop),
+    }
+    .unwrap();
+    assert_eq!(cleared().await, "2026-01-03T00:00:00");
+
+    let slot = "account_id=1&chat_id=7";
+    let answer = get(&app, &format!("/api/drafts/versions?{slot}")).await;
+    assert_eq!(answer["draft"], header);
+    let rows = answer["versions"].as_array().unwrap();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|v| (v["text"].as_str().unwrap(), v["is_peak"] == true))
+        .collect();
+    assert_eq!(shown, [("cc", false), ("bbbb", true), ("aaaa", false)]);
+    assert_eq!(rows[1]["reason"], "before_shrink");
+    assert_eq!(rows[1]["captured_at"], "2026-01-02T00:00:00");
+
+    // Every route names one draft by numbers, and only one that is displayed.
+    for method in ["GET", "DELETE"] {
+        let path = if method == "GET" {
+            "/api/drafts/versions"
+        } else {
+            "/api/drafts"
+        };
+        for (query, status) in [
+            ("", 422),
+            ("account_id=1", 422),
+            ("chat_id=7", 422),
+            ("account_id=1&chat_id=x", 422),
+            ("account_id=1&chat_id=70", 404),
+            ("account_id=1&chat_id=9", 404),
+            ("account_id=1&chat_id=7&top_msg_id=4", 404),
+            ("account_id=1&chat_id=7&saved_peer_id=4", 404),
+        ] {
+            call(
+                &app,
+                method,
+                &format!("{path}?{query}"),
+                Value::Null,
+                status,
+            )
+            .await;
+        }
+    }
+    let path = format!("/api/drafts?{slot}");
+    for site in ["cross-site", "same-site"] {
+        send(&app, "DELETE", &path, "", &[("Sec-Fetch-Site", site)], 403).await;
+    }
+    let same = [("Sec-Fetch-Site", "same-origin")];
+    let (_, answer) = send(&app, "DELETE", &path, "", &same, 200).await;
+    assert_eq!(answer, json!({"success":true}));
+    call(&app, "DELETE", &path, Value::Null, 404).await;
+    assert_eq!(
+        texts("/api/drafts").await,
+        "Ana: topic, Other name: second account, 8: no chat row"
+    );
+    let count = "SELECT COUNT(*) FROM draft_versions";
+    let left: i64 = match &db {
+        Database::Sqlite(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+        Database::Postgres(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+    }
+    .unwrap();
+    assert_eq!(left, 2);
+    // The activity log names the action, not the chat or the text.
+    let log = get(&app, "audit").await["logs"][0].clone();
+    assert_eq!(log["action"], "draft_discarded");
+    assert_eq!(log["endpoint"], "/api/drafts");
+
+    // Without its activity row, a discard deletes nothing.
+    let run = async |sql: &'static str| {
+        match &db {
+            Database::Sqlite(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+            Database::Postgres(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+        }
+        .unwrap();
+    };
+    let second = "/api/drafts?account_id=2&chat_id=7";
+    let kept = async || {
+        let path = "/api/drafts/versions?account_id=2&chat_id=7";
+        let answer = get(&app, path).await;
+        (
+            answer["draft"]["latest_text"].clone(),
+            answer["versions"].as_array().unwrap().len(),
+        )
+    };
+    run("ALTER TABLE viewer_audit_log RENAME TO away").await;
+    call(&app, "DELETE", second, Value::Null, 500).await;
+    assert_eq!(kept().await, (json!("second account"), 1));
+    run("ALTER TABLE away RENAME TO viewer_audit_log").await;
+    assert_eq!(kept().await, (json!("second account"), 1));
+    call(&app, "DELETE", second, Value::Null, 200).await;
+    let logs = get(&app, "audit").await["logs"].clone();
+    let discarded = logs.as_array().unwrap().iter();
+    let discarded = discarded.filter(|log| log["action"] == "draft_discarded");
+    assert_eq!(discarded.count(), 2);
+
+    // A grant that hides chats gives no administration.
+    let restricted = router(db).layer(Extension(Principal {
+        scope: ChatScope::from_columns([], Some("[1]"), None, false),
+        ..master()
+    }));
+    call(&restricted, "GET", "/api/drafts", Value::Null, 403).await;
+}
+
+#[tokio::test]
+async fn sqlite_drafts_are_listed_read_and_discarded() {
+    let (pool, _) = setup().await;
+    drafts_are_listed_read_and_discarded(Database::Sqlite(pool)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an empty admin_test database on a private PostgreSQL socket"]
+async fn postgres_drafts_are_listed_read_and_discarded() {
+    use sqlx::postgres::{PgConnectOptions, PgPool, PgSslMode};
+
+    let options = PgConnectOptions::new()
+        .socket(std::env::var("TA_ADMIN_TEST_SOCKET").unwrap())
+        .port(5432)
+        .username("fixture")
+        .database("admin_test")
+        .ssl_mode(PgSslMode::Disable);
+    let pool = PgPool::connect_with(options).await.unwrap();
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let db = Database::Postgres(pool.clone());
+    db.migrate().await.unwrap();
+    drafts_are_listed_read_and_discarded(db.clone()).await;
+    a_discard_waits_for_the_listener(db.clone(), &pool).await;
+    two_discards_at_once_are_logged_once(db.clone()).await;
+    versions_and_header_are_of_one_moment(db).await;
+    pool.close().await;
+}
+
+/// Two discards of one draft find it, and then both wait to write. Only the one
+/// that deletes it is in the activity log.
+async fn two_discards_at_once_are_logged_once(db: Database) {
+    let fill = "DELETE FROM viewer_audit_log;
+        INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at) VALUES
+            (1,70,'active','twice','2026-01-01 00:00:00','2026-01-01 00:00:00')";
+    match &db {
+        Database::Sqlite(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+        Database::Postgres(pool) => sqlx::raw_sql(fill).execute(pool).await.map(drop),
+    }
+    .unwrap();
+    let app = router(db.clone()).layer(Extension(master()));
+    let discard = async || {
+        let request = Request::builder()
+            .method("DELETE")
+            .uri("/api/drafts?account_id=1&chat_id=70")
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    };
+    let both = async { tokio::join!(discard(), discard()) };
+    tokio::pin!(both);
+    let wait = std::time::Duration::from_millis(500);
+    match &db {
+        // A database in memory has one connection. Whoever asks for it waits in
+        // line, so both read before one of them writes.
+        Database::Sqlite(pool) => {
+            let held = pool.acquire().await.unwrap();
+            assert!(tokio::time::timeout(wait, &mut both).await.is_err());
+            drop(held);
+        }
+        Database::Postgres(pool) => {
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query("SELECT id FROM accounts WHERE id=1 FOR UPDATE")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            assert!(tokio::time::timeout(wait, &mut both).await.is_err());
+            held.commit().await.unwrap();
+        }
+    }
+    let (first, second) = both.await;
+    let mut statuses = [first.as_u16(), second.as_u16()];
+    statuses.sort_unstable();
+    let count = "SELECT COUNT(*) FROM viewer_audit_log WHERE action='draft_discarded'";
+    let logged: i64 = match &db {
+        Database::Sqlite(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+        Database::Postgres(pool) => sqlx::query_scalar(count).fetch_one(pool).await,
+    }
+    .unwrap();
+    assert_eq!((statuses, logged), ([200, 404], 1));
+}
+
+#[tokio::test]
+async fn sqlite_two_discards_at_once_are_logged_once() {
+    let (pool, _) = setup().await;
+    two_discards_at_once_are_logged_once(Database::Sqlite(pool)).await;
+}
+
+/// The listener stores a new text and its version after the viewer has read the
+/// draft and before it reads the versions. The answer shows the old state.
+async fn versions_and_header_are_of_one_moment(db: Database) {
+    let run = async |sql: &'static str| {
+        match &db {
+            Database::Sqlite(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+            Database::Postgres(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+        }
+        .unwrap();
+    };
+    run("INSERT INTO chats(account_id,id,ref,type,title,last_synced_message_id) VALUES
+            (1,71,'moment','private','Moment',0);
+        INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at) VALUES
+            (1,71,'active','old','2026-01-01 00:00:00','2026-01-01 00:00:00');
+        INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at) VALUES
+            (1,71,'old',3,'initial','2026-01-01 00:00:00','2026-01-08 00:00:00')")
+    .await;
+    let app = router(db.clone()).layer(Extension(master()));
+    let path = "/api/drafts/versions?account_id=1&chat_id=71";
+    let write = run("BEGIN;
+        UPDATE drafts SET latest_text='new' WHERE chat_id=71;
+        INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at) VALUES
+            (1,71,'new',3,'checkpoint','2026-01-02 00:00:00','2026-01-09 00:00:00');
+        COMMIT");
+    let wait = std::time::Duration::from_millis(500);
+    let answer = match &db {
+        // A database in memory has one connection, and whoever asks for it waits
+        // in line. So the write comes as soon as the viewer gives it back.
+        Database::Sqlite(pool) => {
+            let held = pool.acquire().await.unwrap();
+            let (read, write) = (get(&app, path), write);
+            tokio::pin!(read, write);
+            assert!(tokio::time::timeout(wait, &mut read).await.is_err());
+            assert!(tokio::time::timeout(wait, &mut write).await.is_err());
+            drop(held);
+            tokio::join!(read, write).0
+        }
+        // Only the read of the draft needs the title, and it waits there for the
+        // lock. What is stored meanwhile is new for the read of the versions.
+        Database::Postgres(pool) => {
+            run("ALTER TABLE chats RENAME TO chats_table;
+                CREATE FUNCTION wait_for_test(title text) RETURNS text LANGUAGE plpgsql AS
+                    'BEGIN PERFORM pg_advisory_xact_lock(71); RETURN title; END';
+                CREATE VIEW chats AS SELECT account_id,id,ref,username,first_name,last_name,
+                    CAST(wait_for_test(title) AS VARCHAR(255)) AS title FROM chats_table")
+            .await;
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock(71)")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            let read = get(&app, path);
+            tokio::pin!(read);
+            assert!(tokio::time::timeout(wait, &mut read).await.is_err());
+            write.await;
+            held.commit().await.unwrap();
+            let answer = read.await;
+            run("DROP VIEW chats; DROP FUNCTION wait_for_test;
+                ALTER TABLE chats_table RENAME TO chats")
+            .await;
+            answer
+        }
+    };
+    let state = |answer: &Value| {
+        let versions = answer["versions"].as_array().unwrap().len();
+        let draft = &answer["draft"];
+        (
+            draft["latest_text"].clone(),
+            draft["version_count"].clone(),
+            versions,
+        )
+    };
+    assert_eq!(state(&answer), (json!("old"), json!(1), 1));
+    // The write is there, so the answer above could have been a mixture.
+    let answer = get(&app, path).await;
+    assert_eq!(state(&answer), (json!("new"), json!(2), 2));
+}
+
+#[tokio::test]
+async fn sqlite_versions_and_header_are_of_one_moment() {
+    let (pool, _) = setup().await;
+    versions_and_header_are_of_one_moment(Database::Sqlite(pool)).await;
+}
+
+/// The listener holds the lock of the account while it writes a draft and its
+/// version. A discard at that moment takes both away, and leaves no version.
+async fn a_discard_waits_for_the_listener(db: Database, pool: &sqlx::PgPool) {
+    let app = router(db).layer(Extension(master()));
+    let mut listener = pool.begin().await.unwrap();
+    let locked: i32 = sqlx::query_scalar("SELECT id FROM accounts WHERE id=1 FOR UPDATE")
+        .fetch_one(&mut *listener)
+        .await
+        .unwrap();
+    assert_eq!(locked, 1);
+    let path = "/api/drafts?account_id=1&chat_id=7&top_msg_id=3";
+    let discard = call(&app, "DELETE", path, Value::Null, 200);
+    tokio::pin!(discard);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(500), &mut discard).await;
+    assert!(early.is_err(), "the discard did not wait");
+    sqlx::query(
+        "INSERT INTO draft_versions(account_id,chat_id,top_msg_id,text,char_count,reason,captured_at,expires_at)
+         VALUES (1,7,3,'topic again',11,'checkpoint','2026-01-04 00:00:00','2026-01-11 00:00:00')",
+    )
+    .execute(&mut *listener)
+    .await
+    .unwrap();
+    listener.commit().await.unwrap();
+    discard.await;
+    for table in ["drafts", "draft_versions"] {
+        let sql = format!("SELECT count(*) FROM {table} WHERE account_id=1 AND chat_id=7");
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
 }

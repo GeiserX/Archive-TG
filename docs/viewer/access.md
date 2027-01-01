@@ -25,7 +25,7 @@ With none of them set, the container is up and healthy, the login page shows, an
 | token | A session opened with a share link | Only the chats of that token |
 | viewer, user name `anonymous` | Every visitor when `ALLOW_ANONYMOUS_VIEWER=true` | Read-only access to every chat in `DISPLAY_CHAT_IDS`. See [Anonymous mode](#anonymous-mode). |
 
-The master login also gets **Admin settings**, with viewer accounts, share tokens, the activity log and sessions, the **Archive status** page of the main menu, and file paths in the info panel. The main menu names each login's role: Owner, Viewer or Shared link. When `MEDIA_OPEN_CMD` or `MEDIA_OPEN_PATH_CMD` is set, the master login also gets the media **Open** buttons.
+The master login also gets **Admin settings**, with viewer accounts, share tokens, the activity log and sessions, the **Archive status** page of the main menu, [unsent drafts](using-the-viewer.md#drafts), and file paths in the info panel. The main menu names each login's role: Owner, Viewer or Shared link. When `MEDIA_OPEN_CMD` or `MEDIA_OPEN_PATH_CMD` is set, the master login also gets the media **Open** buttons.
 
 ## The master login
 
@@ -286,7 +286,7 @@ The viewer records these events in the database:
 
 - Logins, failed logins and logouts.
 - Share-token logins, successful and failed.
-- Admin changes: viewer accounts created, updated or deleted, share tokens created, updated or deleted, settings changed, and every session ended.
+- Admin changes: viewer accounts created, updated or deleted, share tokens created, updated or deleted, settings changed, every session ended, and an [unsent draft](using-the-viewer.md#drafts) discarded. A discarded draft is logged without its chat or text.
 
 Password login entries carry the username, role, client IP and browser user agent. Share-token entries carry the client IP but no user agent. The viewer does not log ordinary reads of chats and messages.
 

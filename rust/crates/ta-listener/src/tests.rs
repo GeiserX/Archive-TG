@@ -63,6 +63,7 @@ fn new(message: t::Message) -> e::Update {
 }
 
 mod away;
+mod drafts;
 mod parts;
 mod reactions;
 mod unmounted;

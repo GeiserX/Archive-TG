@@ -165,7 +165,7 @@ async fn never_restamps_an_unknown_or_incomplete_archive() {
     for (stamp, expected) in [
         ("018", Error::Legacy),
         ("043", Error::Incompatible),
-        ("045", Error::UnknownRevision(vec!["045".into()])),
+        ("046", Error::UnknownRevision(vec!["046".into()])),
         ("44", Error::UnknownRevision(vec!["44".into()])),
     ] {
         sqlx::query("INSERT INTO alembic_version VALUES (?)")
@@ -240,7 +240,7 @@ async fn future_stamp_is_rejected_on_open_without_rewriting_the_file() {
     };
     sqlx::raw_sql(
         "CREATE TABLE alembic_version(version_num VARCHAR(32) PRIMARY KEY);
-                   INSERT INTO alembic_version VALUES ('045')",
+                   INSERT INTO alembic_version VALUES ('046')",
     )
     .execute(pool)
     .await
@@ -751,7 +751,7 @@ async fn unknown_stamps_are_explained_at_migration_and_viewer_start() {
                 .unwrap_err();
         for message in [&reason, &viewer] {
             assert!(
-                message.contains("999") && message.contains("044") && message.contains("restore"),
+                message.contains("999") && message.contains("045") && message.contains("restore"),
                 "{message}"
             );
             assert!(!multiple || message.contains("998"), "{message}");

@@ -4,7 +4,10 @@ use chrono::NaiveDateTime;
 use sqlx::{Connection, PgConnection};
 use std::collections::{BTreeMap, HashSet};
 
-pub const HEAD: &str = "044";
+pub const HEAD: &str = "045";
+
+/// The last 9.x revision. 045 adds only the draft tables, which 9.x ignores.
+const LAST_9X: &str = "044";
 
 fn folder_ref_is_well_formed(value: &str) -> bool {
     value.len() == 22
@@ -557,7 +560,8 @@ pub(crate) async fn foreign(c: &mut PgConnection, names: Option<&[&str]>) -> Res
     }
 }
 
-// PostgreSQL insufficient_privilege: the role does not own the table.
+// PostgreSQL insufficient_privilege: the role does not own the table, or
+// cannot create in its schema.
 fn not_owner(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(e) if e.code().as_deref() == Some("42501"))
 }
@@ -568,10 +572,20 @@ fn not_owner(error: &sqlx::Error) -> bool {
 // v10 adds them.
 const V10_COLUMNS: &[(&str, &str)] = &[("chat_folders", "ref")];
 
+/// The tables of 045.
+const DRAFT_TABLES: [&str; 3] = ["drafts", "draft_versions", "draft_consumptions"];
+
 fn validate(schema: &Capabilities) -> Result<()> {
     for row in include_str!("../sql/columns.txt").lines() {
         let mut fields = row.split_ascii_whitespace();
         let table = fields.next().unwrap();
+        // A 044 archive can already hold them after a rollback to 9.x.
+        if schema.revision.as_deref() == Some(LAST_9X)
+            && DRAFT_TABLES.contains(&table)
+            && !schema.has_table(table)
+        {
+            continue;
+        }
         let key = fields.next().unwrap().split(',');
         if !schema.primary_key(table).iter().map(String::as_str).eq(key)
             || !fields
@@ -600,7 +614,10 @@ impl Session<'_> {
         let mut before = self.inspect().await?;
         let sqlite = matches!(self, Self::Sqlite(_));
         let stamp = before.revision.clone();
-        if stamp.as_deref() == Some(HEAD) {
+        if matches!(stamp.as_deref(), Some(HEAD | LAST_9X)) {
+            if stamp.as_deref() == Some(LAST_9X) {
+                self.ignore_later_drafts(&mut before).await?;
+            }
             // Refuse a broken archive before any DDL or backfill touches it.
             validate(&before)?;
             // 9.x never writes a folder ref. Add the column and fill the refs
@@ -623,6 +640,11 @@ impl Session<'_> {
                 if has_ref {
                     self.fill_folder_refs(true).await?;
                 }
+            }
+            if stamp.as_deref() == Some(LAST_9X) {
+                self.add_drafts().await?;
+                self.stamp_head(LAST_9X).await?;
+                validate(&self.inspect().await?)?;
             }
             // At the head only the optional indexes can be missing, so a
             // read-only archive keeps working without them, as on 9.x.
@@ -780,6 +802,12 @@ impl Session<'_> {
             include_str!("../sql/postgresql_history.sql")
         })
         .await?;
+        self.run(if sqlite {
+            include_str!("../sql/sqlite_drafts.sql")
+        } else {
+            include_str!("../sql/postgresql_drafts.sql")
+        })
+        .await?;
         self.add_columns(&before).await?;
         if sqlite {
             self.extend(false, !before.empty(), None).await?;
@@ -792,28 +820,37 @@ impl Session<'_> {
         validate(&self.inspect().await?)?;
 
         // Stamp last. Never replace a missing/ambiguous existing stamp.
+        if let Some(old) = stamp.as_deref() {
+            self.stamp_head(old).await?;
+        } else {
+            const INSERT: &str = "INSERT INTO alembic_version (version_num) VALUES ($1)";
+            match self {
+                Self::Sqlite(c) => {
+                    sqlx::query(INSERT).bind(HEAD).execute(&mut **c).await?;
+                }
+                Self::Postgres(c) => {
+                    sqlx::query(INSERT).bind(HEAD).execute(&mut **c).await?;
+                }
+            }
+            if self.read_revision().await?.as_deref() != Some(HEAD) {
+                return Err(Error::Incompatible);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    async fn stamp_head(&mut self, old: &str) -> Result<()> {
         const UPDATE: &str = "UPDATE alembic_version SET version_num = $1 WHERE version_num = $2";
-        const INSERT: &str = "INSERT INTO alembic_version (version_num) VALUES ($1)";
-        let affected = match (&mut *self, stamp.as_deref()) {
-            (Self::Sqlite(c), Some(old)) => sqlx::query(UPDATE)
+        let affected = match self {
+            Self::Sqlite(c) => sqlx::query(UPDATE)
                 .bind(HEAD)
                 .bind(old)
                 .execute(&mut **c)
                 .await?
                 .rows_affected(),
-            (Self::Postgres(c), Some(old)) => sqlx::query(UPDATE)
+            Self::Postgres(c) => sqlx::query(UPDATE)
                 .bind(HEAD)
                 .bind(old)
-                .execute(&mut **c)
-                .await?
-                .rows_affected(),
-            (Self::Sqlite(c), None) => sqlx::query(INSERT)
-                .bind(HEAD)
-                .execute(&mut **c)
-                .await?
-                .rows_affected(),
-            (Self::Postgres(c), None) => sqlx::query(INSERT)
-                .bind(HEAD)
                 .execute(&mut **c)
                 .await?
                 .rows_affected(),
@@ -821,7 +858,64 @@ impl Session<'_> {
         if affected != 1 || self.read_revision().await?.as_deref() != Some(HEAD) {
             return Err(Error::Incompatible);
         }
-        Ok(Vec::new())
+        Ok(())
+    }
+
+    /// A table of another schema on the search_path can have the name of a
+    /// draft table. Behind the archive's schema it does not matter: the new
+    /// table hides it, so it counts as absent. In front of it, every query
+    /// would use the other table, so refuse the archive.
+    async fn ignore_later_drafts(&mut self, before: &mut Capabilities) -> Result<()> {
+        let Self::Postgres(c) = self else {
+            return Ok(());
+        };
+        let others: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT t.relname::text,
+                array_position(current_schemas(true), tn.nspname)
+                    < array_position(current_schemas(true), mn.nspname)
+             FROM unnest($1::text[]) name
+             JOIN pg_class t ON t.oid = to_regclass(name)
+             JOIN pg_namespace tn ON tn.oid = t.relnamespace
+             JOIN pg_class m ON m.oid = to_regclass('messages')
+             JOIN pg_namespace mn ON mn.oid = m.relnamespace
+             WHERE t.relnamespace <> m.relnamespace",
+        )
+        .bind(DRAFT_TABLES.as_slice())
+        .fetch_all(&mut **c)
+        .await?;
+        for (table, in_front) in others {
+            if in_front {
+                return Err(Error::Incompatible);
+            }
+            before.columns.remove(&table);
+        }
+        Ok(())
+    }
+
+    /// 045 for an archive of 9.x or an earlier 10.x. It changes no table that
+    /// exists, so other schemas on the search_path do not matter: the draft
+    /// tables go beside `messages`.
+    async fn add_drafts(&mut self) -> Result<()> {
+        let c = match self {
+            Self::Sqlite(_) => return self.run(include_str!("../sql/sqlite_drafts.sql")).await,
+            Self::Postgres(c) => c,
+        };
+        sqlx::query(
+            "SELECT set_config('search_path',
+                format('%I, %s', n.nspname, current_setting('search_path')), true)
+             FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+             WHERE t.oid = to_regclass('messages') AND n.nspname <> current_schema()",
+        )
+        .execute(&mut **c)
+        .await?;
+        sqlx::raw_sql(include_str!("../sql/postgresql_drafts.sql"))
+            .execute(&mut **c)
+            .await
+            .map(|_| ())
+            .map_err(|error| match not_owner(&error) {
+                true => Error::DraftTablesDenied,
+                false => error.into(),
+            })
     }
 
     async fn add_columns(&mut self, before: &Capabilities) -> Result<()> {
@@ -939,9 +1033,8 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The optional indexes v10 adds to a 9.x archive. Python 9.x ignores them,
-    /// and the revision stays at [HEAD], so 9.14.2 still opens and writes the
-    /// archive. Writes only when an index is missing.
+    /// The optional indexes v10 adds to a 9.x archive. Python 9.x ignores them.
+    /// Writes only when an index is missing.
     async fn extend(
         &mut self,
         allow_read_only: bool,
@@ -1357,6 +1450,85 @@ mod tests {
             msg,
             "Skipping index ix_media_transcripts_event_at on media_transcripts: another process holds its build lock."
         );
+    }
+
+    /// Another schema on the search_path has a table with the name of a draft
+    /// table, when an archive at 044 gets its own.
+    #[tokio::test]
+    #[ignore = "requires an empty disposable PostgreSQL database on TA_DB_TEST_SOCKET"]
+    async fn postgres_044_tells_its_draft_tables_from_namesakes() {
+        let socket = std::env::var("TA_DB_TEST_SOCKET").unwrap();
+        let url = format!("postgresql://fixture@localhost/draft_schemas_test?host={socket}");
+        let admin = crate::connect(&url).await.unwrap();
+        admin.migrate().await.unwrap();
+        let Database::Postgres(setup) = &admin else {
+            unreachable!()
+        };
+        const DROP: &str =
+            "DROP TABLE IF EXISTS public.draft_versions, public.drafts, public.draft_consumptions";
+        const OTHER: &str =
+            "CREATE TABLE extra.drafts (id INT); INSERT INTO extra.drafts VALUES (1);";
+        // The same columns as the real ones, so only its place tells it apart.
+        const ALIKE: &str = "CREATE TABLE extra.drafts (LIKE public.drafts INCLUDING ALL EXCLUDING DEFAULTS);
+            CREATE TABLE extra.draft_versions (LIKE public.draft_versions INCLUDING ALL EXCLUDING DEFAULTS);
+            CREATE TABLE extra.draft_consumptions (LIKE public.draft_consumptions INCLUDING ALL EXCLUDING DEFAULTS);";
+        const OWN: &str =
+            "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'draft%'";
+        for (path, namesake, left_by_rollback, accepted) in [
+            ("public, extra", OTHER, false, true),
+            ("public, extra", ALIKE, false, true),
+            ("public, extra", OTHER, true, true),
+            ("extra, public", OTHER, false, false),
+            ("extra, public", ALIKE, false, false),
+            ("extra, public", ALIKE, true, false),
+        ] {
+            let case = format!("{path}: {namesake} {left_by_rollback}");
+            let run = async |sql: &str| {
+                let sql = sqlx::AssertSqlSafe(sql.to_owned());
+                sqlx::raw_sql(sql).execute(setup).await.unwrap();
+            };
+            run("CREATE SCHEMA extra").await;
+            run(namesake).await;
+            if !left_by_rollback {
+                run(DROP).await;
+            }
+            run("UPDATE public.alembic_version SET version_num='044'").await;
+            run(&format!(
+                "ALTER DATABASE draft_schemas_test SET search_path = {path}"
+            ))
+            .await;
+            // A new session sees the database's search_path.
+            let db = crate::connect(&url).await.unwrap();
+            let migrated = db.migrate().await;
+            let stamp: String =
+                sqlx::query_scalar("SELECT version_num FROM public.alembic_version")
+                    .fetch_one(setup)
+                    .await
+                    .unwrap();
+            let own: i64 = sqlx::query_scalar(OWN).fetch_one(setup).await.unwrap();
+            if accepted {
+                assert_eq!(migrated, Ok(()), "{case}");
+                db.migrate().await.unwrap();
+                assert_eq!((stamp.as_str(), own), (HEAD, 3), "{case}");
+            } else {
+                assert_eq!(migrated, Err(Error::Incompatible), "{case}");
+                let kept = if left_by_rollback { 3 } else { 0 };
+                assert_eq!((stamp.as_str(), own), (LAST_9X, kept), "{case}");
+            }
+            if namesake == OTHER {
+                let rows = "SELECT count(*) FROM extra.drafts";
+                let rows: i64 = sqlx::query_scalar(rows).fetch_one(setup).await.unwrap();
+                assert_eq!(rows, 1, "{case}");
+            }
+            db.close().await;
+            run("DROP SCHEMA extra CASCADE; ALTER DATABASE draft_schemas_test RESET search_path")
+                .await;
+            // Back to a complete archive for the next case.
+            let db = crate::connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            db.close().await;
+        }
+        admin.close().await;
     }
 
     #[tokio::test]

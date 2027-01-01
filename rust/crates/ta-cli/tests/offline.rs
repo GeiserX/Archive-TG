@@ -2602,7 +2602,7 @@ async fn pending_index_is_visible_before_a_quiet_small_rebuild() {
     f.migrate();
     drop_event_index(&f).await;
     let (status, notice) = invoke(f.command().args(["migrate", "--status"]), 0);
-    assert_eq!(status, "044 (head)\n");
+    assert_eq!(status, "045 (head)\n");
     assert!(
         notice
             .lines()
@@ -2631,7 +2631,7 @@ async fn pending_index_keeps_alembic_current_stdout_stable() {
     f.migrate();
     drop_event_index(&f).await;
     let (status, notice) = alembic_current(&f);
-    assert_eq!(status, "044 (head)\n");
+    assert_eq!(status, "045 (head)\n");
     assert!(
         notice.contains("1 index pending: ix_message_versions_event_at\n"),
         "{notice}"

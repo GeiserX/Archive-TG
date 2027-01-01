@@ -62,6 +62,7 @@ export TA_VIEWER_SEARCH_TEST_POSTGRES="postgresql+asyncpg:///search_test?host=$s
 export TA_CLI_EXPORT_TEST_POSTGRES="postgresql://fixture@localhost/exports_test?host=$socket"
 createdb index_conflict
 createdb lock_skip_test
+createdb draft_schemas_test
 createdb identity_test
 createdb gaps_test
 export TA_CLI_IDENTITY_TEST_SOCKET="$socket"

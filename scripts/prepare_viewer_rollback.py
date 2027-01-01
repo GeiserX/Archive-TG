@@ -5,9 +5,10 @@ That is one exact release, 9.14.2 or later.
 v10 stores SHA-256 of each viewer cookie in ``viewer_sessions``. A 9.x viewer
 compares the cookie with that column as is, so after a rollback a stored digest
 would work as a cookie. This script deletes every row of ``viewer_sessions``
-and v10's clean-stop record (``viewer_clean_stop`` in ``metadata``), and
-nothing else. Share links (``viewer_tokens``) and the archive stay as they
-are. Users sign in again after the rollback. A later return to v10 clears the
+and v10's clean-stop record (``viewer_clean_stop`` in ``metadata``). It also
+sets revision ``045`` back to ``044``, the last one 9.x knows, and changes
+nothing else. ``045`` only added the draft tables, which 9.x ignores: they stay
+as they are. Share links (``viewer_tokens``) and the archive stay too. Users sign in again after the rollback. A later return to v10 clears the
 stored push subscriptions at its first start.
 
 Run it once, with both containers stopped, in the restored 9.x viewer
@@ -22,13 +23,13 @@ database driver and python-dotenv, which the viewer image already has. Like the
 are already set. It:
 
 - refuses any command other than ``--revoke-all`` (exit 2);
-- refuses a database whose Alembic revision is not exactly ``044``;
+- refuses a database whose Alembic revision is not ``044`` or ``045``;
 - never creates a database, a directory or a table, and runs no migration;
   SQLite opens an existing file in read-write mode only (SQLite itself may
   add its usual ``-wal``/``-shm``/``-journal`` files next to it);
 - after the commit, checks on a new connection that ``viewer_sessions`` is
-  empty, that the clean-stop record is gone, that the revision is still ``044`` and that every share link row is
-  unchanged;
+  empty, that the clean-stop record is gone, that the revision is ``044`` and
+  that every share link row is unchanged;
 - prints fixed messages only: no URL, path, host, token or user name.
 
 Exit 0 means the check passed and the viewer may start. Any other exit code
@@ -45,6 +46,8 @@ from collections.abc import Mapping, Sequence
 from urllib.parse import quote, quote_plus, urlsplit
 
 EXPECTED_REVISION = "044"
+# 045 only adds tables that 9.x ignores, so the stamp can go back.
+V10_REVISION = "045"
 COMMAND = "--revoke-all"
 CLEAN_STOP_KEY = "viewer_clean_stop"
 USAGE = f"usage: python scripts/prepare_viewer_rollback.py {COMMAND}"
@@ -261,12 +264,14 @@ async def _read_state(conn) -> tuple[list[str], int, str]:
 
 
 def _check_revision(revisions: Sequence[str]) -> None:
-    if list(revisions) != [EXPECTED_REVISION]:
-        raise RollbackCheckFailed(f"the database is not at revision {EXPECTED_REVISION}; nothing was changed")
+    if list(revisions) not in ([EXPECTED_REVISION], [V10_REVISION]):
+        raise RollbackCheckFailed(
+            f"the database is not at revision {EXPECTED_REVISION} or {V10_REVISION}; nothing was changed"
+        )
 
 
 async def revoke_all(engine) -> None:
-    """Delete every viewer session and the clean-stop record in one transaction, then verify."""
+    """Delete the viewer sessions and the clean-stop record and set the 9.x revision, all in one transaction."""
     from sqlalchemy import text
 
     async with engine.begin() as conn:
@@ -274,6 +279,10 @@ async def revoke_all(engine) -> None:
         _check_revision(revisions)
         await conn.execute(text("DELETE FROM viewer_sessions"))
         await conn.execute(text("DELETE FROM metadata WHERE key = :key"), {"key": CLEAN_STOP_KEY})
+        await conn.execute(
+            text("UPDATE alembic_version SET version_num = :old WHERE version_num = :new"),
+            {"old": EXPECTED_REVISION, "new": V10_REVISION},
+        )
     await verify(engine, links_before)
 
 
@@ -286,7 +295,7 @@ async def verify(engine, links_before: str) -> None:
         query = text("SELECT COUNT(*) FROM metadata WHERE key = :key")
         records = (await conn.execute(query, {"key": CLEAN_STOP_KEY})).scalar_one()
     if list(revisions) != [EXPECTED_REVISION]:
-        raise RollbackCheckFailed(f"the revision changed from {EXPECTED_REVISION} during the run")
+        raise RollbackCheckFailed(f"the revision is not {EXPECTED_REVISION} after the commit")
     if sessions != 0:
         raise RollbackCheckFailed("viewer_sessions is not empty after the commit; is a viewer still running?")
     if records != 0:

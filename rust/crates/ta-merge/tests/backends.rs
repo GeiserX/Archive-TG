@@ -7,7 +7,7 @@ use std::{env, fs, path::Path};
 use ta_merge::{MergeOptions, merge_archives};
 
 const REVISION: &str = "CREATE TABLE alembic_version(version_num VARCHAR(32) PRIMARY KEY);
- INSERT INTO alembic_version VALUES ('044');";
+ INSERT INTO alembic_version VALUES ('045');";
 const EXISTING: &str = "INSERT INTO accounts(id,label,telegram_user_id) VALUES(1,'existing',42);";
 const SOURCE: &str = "
 INSERT INTO accounts(id,label,telegram_user_id) VALUES(1,'incoming',43);
@@ -19,7 +19,13 @@ INSERT INTO media(id,chat_id,message_id,type,downloaded,file_path,file_size)
 INSERT INTO media_transcripts(id,account_id,media_id,status,diarize,confidence,requested_at,created_at,text)
  VALUES (17,1,'file','completed',TRUE,0.875,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'Speech');
 INSERT INTO avatar_history(account_id,chat_id,photo_id,seen_at)
- VALUES(1,-77,113,CURRENT_TIMESTAMP);";
+ VALUES(1,-77,113,CURRENT_TIMESTAMP);
+INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at)
+ VALUES(1,-88,'active','Unsent',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at)
+ VALUES(1,-88,'Unsent',6,'initial',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
+ VALUES(1,-77,1,CURRENT_TIMESTAMP);";
 
 async fn sqlite(path: &Path, seed: &'static str) -> SqliteConnection {
     let mut conn = SqliteConnectOptions::new()
@@ -31,6 +37,7 @@ async fn sqlite(path: &Path, seed: &'static str) -> SqliteConnection {
     for sql in [
         include_str!("../../ta-db/sql/sqlite_core.sql"),
         include_str!("../../ta-db/sql/sqlite_history.sql"),
+        include_str!("../../ta-db/sql/sqlite_drafts.sql"),
         REVISION,
         seed,
     ] {
@@ -54,7 +61,15 @@ async fn copy(source: &str, target: &str, media: &Path, dest: &Path) {
     options.dry_run = false;
     let report = merge_archives(&options).await.unwrap();
     assert_eq!(report.rows, plan.rows);
-    for table in ["messages", "avatar_history", "media", "media_transcripts"] {
+    for table in [
+        "messages",
+        "avatar_history",
+        "media",
+        "media_transcripts",
+        "drafts",
+        "draft_versions",
+        "draft_consumptions",
+    ] {
         assert_eq!(report.rows[table], 1, "{table}");
     }
     assert_eq!(
@@ -89,6 +104,7 @@ async fn sqlite_to_postgres_to_postgres_to_sqlite() {
         for sql in [
             include_str!("../../ta-db/sql/postgresql_core.sql"),
             include_str!("../../ta-db/sql/postgresql_history.sql"),
+            include_str!("../../ta-db/sql/postgresql_drafts.sql"),
             include_str!("../../ta-db/sql/postgresql_fts.sql"),
             REVISION,
             EXISTING,
@@ -276,7 +292,7 @@ async fn postgres_target_without_tables_gets_the_revision_refusal() {
     .await
     .unwrap_err()
     .to_string();
-    assert!(error.contains("schema revision 044"), "{error}");
+    assert!(error.contains("schema revision 045"), "{error}");
 }
 
 #[tokio::test]
@@ -288,6 +304,7 @@ async fn postgres_target_locks_accounts_before_reading_owners() {
     for sql in [
         include_str!("../../ta-db/sql/postgresql_core.sql"),
         include_str!("../../ta-db/sql/postgresql_history.sql"),
+        include_str!("../../ta-db/sql/postgresql_drafts.sql"),
         include_str!("../../ta-db/sql/postgresql_fts.sql"),
         REVISION,
         EXISTING,

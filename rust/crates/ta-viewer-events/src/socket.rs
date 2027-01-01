@@ -276,6 +276,9 @@ async fn run(
                         Ok(chat) if serves(&access, &key) && chat.as_ref() == Some(&key.0) => {}
                         Ok(_) => return close(&mut socket, REVOKED).await,
                     }
+                    if event["type"] == "draft_update" && !(identity.admin && access.unrestricted()) {
+                        continue;
+                    }
                     if let Err(reason) = send(&mut socket,frame(event.clone(),access.no_download)).await {
                         log::warn(format_args!("Failed to send to websocket: {reason}"));
                         return;

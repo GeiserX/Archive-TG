@@ -45,6 +45,8 @@ pub enum Event<'a> {
     },
     Reactions(&'a types::UpdateMessageReactions),
     Poll(&'a types::UpdateMessagePoll),
+    /// The unsent text of a chat changed or was removed.
+    Draft(&'a types::UpdateDraftMessage),
     Participants(&'a Update),
     Other(&'a Update),
 }
@@ -81,6 +83,7 @@ pub fn classify(update: &Update) -> Event<'_> {
         },
         Update::MessageReactions(u) => Event::Reactions(u),
         Update::MessagePoll(u) => Event::Poll(u),
+        Update::DraftMessage(u) => Event::Draft(u),
         Update::ChatParticipantAdd(_)
         | Update::ChatParticipantDelete(_)
         | Update::ChatParticipant(_)

@@ -1,5 +1,6 @@
-//! The foreign keys at revision 044. A message sender is a lookup, not
-//! a foreign key. Only a reaction can require a placeholder user.
+//! The foreign keys at revision 045. A message sender is a lookup, not
+//! a foreign key. Only a reaction can require a placeholder user. A draft
+//! version never lacks its draft: both came with revision 045, and with the key.
 use std::collections::BTreeSet;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

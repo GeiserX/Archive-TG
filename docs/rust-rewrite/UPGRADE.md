@@ -111,7 +111,8 @@ Leave the source database closed. Copy only the stopped archive tree.
 ```bash
 compare_copy() {
 	local root=$1 step=$2
-	inventory "$root" > "$root.$step"
+	# Revision 045 adds three empty tables and changes nothing the inventory reads.
+	inventory "$root" | sed '2s/^045$/044/' > "$root.$step"
 	diff -u before "$root.$step"
 	cmp "source/$media/$photo" "$root/$media/$photo"
 }
@@ -151,7 +152,7 @@ demo_check "${native[@]}"
 ```
 
 Require an empty diff after **each** pass on both copies. At `044` the
-migrator validates the existing schema. Starting at `043` also tests that
+migrator validates the existing schema and adds the tables of revision `045`. Starting at `043` also tests that
 migration restores both nullable rotation fields and advances the revision.
 Use Alembic only on the synthetic copy. Never change a stamp by hand.
 
@@ -200,6 +201,8 @@ mkdir restored
 cp -a source/backups restored/
 mkdir native_readback
 cp -a older/backups native_readback/
+# 9.x knows revision 044. A real rollback uses scripts/prepare_viewer_rollback.py.
+sqlite3 "native_readback/$db" "UPDATE alembic_version SET version_num='044'"
 for root in restored native_readback; do
 	compare_copy "$root" before_python
 	"${py[@]}" -m telegram_archive --data-dir "$lab/$root" stats
@@ -250,7 +253,7 @@ image_check() (
 	compare_copy "$root" after_viewer
 )
 image_check image_restore source
-image_check image_readback older
+image_check image_readback native_readback
 ```
 
 Check the viewer logs for a clean shutdown. To check native-created
@@ -268,6 +271,7 @@ a subshell. Leave the recovery point and the earlier results untouched.
 	docker run --pull=never --rm --network none --read-only --tmpfs /tmp \
 		-v "$lab/source:/data" --entrypoint generate-dummy-db \
 		ta-backup:local --data-dir /data
+	sqlite3 "source/$db" "UPDATE alembic_version SET version_num='044'"
 	prepare_fixture
 	cp -a source/backups candidate/
 	probe candidate VIEWER_WEB_DIR="$ref/telegram_archive/web" \

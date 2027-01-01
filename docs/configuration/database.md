@@ -102,7 +102,7 @@ For read-only media, create `./data/backups/media` for UID 1000 and keep the thu
 
 ## Migrations
 
-10.0 and 9.14.2 use revision `044`. [Back up the archive](../operations/backup-and-restore.md) before upgrading. Stop the viewer and all writers. Confirm the database path or server and check the revision before applying changes.
+The current revision is `045`. 9.14.2 and later 9.x releases, and 10.0.x to 10.3.x, use `044`. [Back up the archive](../operations/backup-and-restore.md) before upgrading. Stop the viewer and all writers. Confirm the database path or server and check the revision before applying changes.
 
 ```bash
 docker compose run --rm telegram-backup migrate --status

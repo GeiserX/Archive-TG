@@ -15,6 +15,8 @@ pub struct ListenerConfig {
     pub schedule: String,
     pub listen_edits: bool,
     pub listen_deletions: bool,
+    pub listen_drafts: bool,
+    pub draft_retention_days: i64,
     pub deletion_mode: DeletionMode,
     pub listen_new_messages: bool,
     pub listen_new_messages_media: bool,
@@ -51,6 +53,16 @@ impl ListenerConfig {
             schedule,
             listen_edits: env.flag("LISTEN_EDITS", true)?,
             listen_deletions: env.flag("LISTEN_DELETIONS", false)?,
+            listen_drafts: env.flag("LISTEN_DRAFTS", false)?,
+            draft_retention_days: match positive("DRAFT_RETENTION_DAYS", 7)? {
+                days @ ..=36_500 => days,
+                _ => {
+                    return Err(ConfigError::invalid(
+                        "DRAFT_RETENTION_DAYS",
+                        "must be <= 36500",
+                    ));
+                }
+            },
             deletion_mode: match env
                 .get("DELETION_MODE")
                 .unwrap_or("soft")

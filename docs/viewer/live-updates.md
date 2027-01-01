@@ -27,6 +27,7 @@ The viewer forwards these event types to open tabs:
 | `pin` | The listener sees a message pinned or unpinned. |
 | `reaction` | Reaction counts on a message change. Needs `LISTEN_REACTIONS=true`, the default. |
 | `transcript` | A voice transcript changes status, from the listener, a backup run, or the viewer's own transcription callback route. |
+| `draft_update` | An unsent draft changes. Needs `LISTEN_DRAFTS=true`, off by default. It goes to the master login only and carries no text. |
 
 The text of a new message or an edit is cut to 500 characters in the event. The full text is always in the database.
 

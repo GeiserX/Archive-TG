@@ -589,6 +589,8 @@ pub fn incoming(chat: &Chat, payload: &Value) -> Option<Value> {
         "pin" => &[],
         "delete" => &["message_id", "deleted_at"],
         "transcript" => &["message_id", "transcript_id", "status"],
+        // Only that something changed. The sockets of administrators alone get it.
+        "draft_update" => &[],
         _ => return None,
     };
     for key in fields {

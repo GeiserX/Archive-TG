@@ -29,20 +29,36 @@ struct Chat {
     account_deleted_at: Option<NaiveDateTime>,
 }
 
+pub fn display_title(
+    title: Option<&str>,
+    first_name: Option<&str>,
+    last_name: Option<&str>,
+    username: Option<&str>,
+    id: i64,
+) -> String {
+    let name = [first_name, last_name]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    [title, Some(&name), username]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| id.to_string())
+}
+
 impl Chat {
     fn response(self) -> Value {
-        let name = [self.first_name.as_deref(), self.last_name.as_deref()]
-            .into_iter()
-            .flatten()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let title = [self.title.as_deref(), Some(&name), self.username.as_deref()]
-            .into_iter()
-            .flatten()
-            .find(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| self.id.to_string());
+        let title = display_title(
+            self.title.as_deref(),
+            self.first_name.as_deref(),
+            self.last_name.as_deref(),
+            self.username.as_deref(),
+            self.id,
+        );
         json!({"id":self.id, "account_id":self.account_id, "ref":self.chat_ref,
             "type":self.kind, "title":title, "username":self.username, "first_name":self.first_name,
             "last_name":self.last_name, "account_deleted_at":self.account_deleted_at.map(timestamp)})

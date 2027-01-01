@@ -6009,6 +6009,84 @@
             bottom: 152px;
         }
 
+        /* The owner's unsent drafts (LISTEN_DRAFTS): the bar at the foot of a
+           chat, and the rows of the Drafts dialog. */
+        .draft-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0 8px;
+            padding: 4px 8px 4px 16px;
+            background: rgb(var(--tg-header));
+            border-top: 1px solid rgb(var(--tg-border));
+        }
+        .audio-player-open .draft-bar {
+            margin-bottom: 76px;
+        }
+        .draft-bar-info {
+            flex: 1 1 200px;
+            min-width: 0;
+            font-size: 13px;
+            line-height: 18px;
+            color: rgb(var(--tg-muted));
+        }
+        .draft-bar-info > span {
+            display: block;
+        }
+        .draft-bar-info b,
+        .draft-row-title {
+            font-weight: 600;
+            color: rgb(var(--tg-ink));
+        }
+        .draft-row {
+            padding: 12px;
+            border-bottom: 1px solid rgb(var(--tg-border));
+        }
+        .draft-row:last-child {
+            border-bottom: 0;
+        }
+        .draft-row-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 15px;
+            line-height: 20px;
+        }
+        .draft-row-meta {
+            font-size: 13px;
+            line-height: 18px;
+            color: rgb(var(--tg-muted));
+        }
+        .draft-row-text {
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 3;
+            overflow: hidden;
+            margin: 4px 0;
+            font-size: 15px;
+            line-height: 20px;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+        .draft-actions {
+            display: flex;
+            flex-wrap: wrap;
+        }
+        .draft-tag {
+            flex-shrink: 0;
+            padding: 0 8px;
+            border-radius: 9px;
+            font-size: 12px;
+            line-height: 18px;
+            font-weight: 600;
+            color: rgb(var(--tg-ink));
+            background: rgb(var(--tg-accent-dim));
+        }
+        .draft-tag.is-cleared {
+            color: rgb(var(--tg-warning-fg));
+            background: rgb(var(--tg-field));
+        }
+
         /* Loading Spinner (Telegram-style) */
         .loading-spinner {
             width: 24px;
@@ -7224,6 +7302,12 @@
                                         <span class="tg-row-label">{{ t('What changed') }}</span>
                                         <span v-if="changesBadgeError" class="tg-badge" role="status" :title="changesBadgeError">!<span class="sr-only">{{ changesBadgeError }}</span></span>
                                         <span v-else-if="changesUnseenCount" class="tg-badge">{{ changesUnseenCount > 99 ? '99+' : changesUnseenCount }}<span class="sr-only"> {{ plural(changesUnseenCount, 'new change', 'new changes') }}</span></span>
+                                    </button>
+                                    <!-- The owner's unsent drafts, only while the archive holds one. -->
+                                    <button v-if="userRole === 'master' && drafts.length" type="button" class="tg-row menu-row" @click="closeMainMenu(false); openDrafts()">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+                                        <span class="tg-row-label">{{ t('Drafts') }}</span>
+                                        <span class="tg-badge">{{ drafts.length > 99 ? '99+' : drafts.length }}</span>
                                     </button>
                                     <button v-if="showStatsUI" type="button" class="tg-row menu-row" @click="openMainMenuPage('stats')">
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-4"/><path d="M12 16V8"/><path d="M17 16v-7"/></svg>
@@ -9691,6 +9775,19 @@
                         </button>
                     </div>
                     </div>
+                    <!-- The unsent draft of this chat, for the owner alone. -->
+                    <div v-if="chatDrafts.length && !showPinnedOnly && !chatSearchPanelOn()" class="draft-bar" role="group" :aria-label="t('Unsent draft')">
+                        <p class="draft-bar-info">
+                            <span><b>{{ chatDrafts[0].status === 'cleared' ? t('Lost draft') : t('Saved draft') }}</b> · {{ draftSizeLine(chatDrafts[0]) }}</span>
+                            <span>{{ t('Updated') }} {{ formatAgo(chatDrafts[0].updated_at) }}</span>
+                        </p>
+                        <div class="draft-actions">
+                            <button v-if="chatDrafts.length > 1" type="button" class="tg-text-btn" @click="openDrafts()">{{ t('All drafts') }}</button>
+                            <button type="button" class="tg-text-btn" @click="openDraftVersions(chatDrafts[0])">{{ t('Versions') }}</button>
+                            <button type="button" class="tg-text-btn" @click="copyDraft(chatDrafts[0].latest_text, 'bar')">{{ copiedDraft === 'bar' ? t('Copied') : t('Copy') }}</button>
+                            <button type="button" class="tg-text-btn is-danger" @click="discardDraft(chatDrafts[0])">{{ t('Discard') }}</button>
+                        </div>
+                    </div>
                     </template>
                 </template>
             </div>
@@ -10523,6 +10620,66 @@
                         class="hit-40 mt-0.5 text-sm font-semibold text-tg-on-scrim hover:underline rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-tg-on-scrim">{{ lightboxCaptionOpen ? t('less') : t('more') }}</button>
                 </template>
             </div>
+        </div>
+
+        <!-- Drafts (the owner): every unsent text the archive holds, and one
+             draft with its versions, newest first. The text is always plain
+             interpolation, never HTML. -->
+        <div v-if="draftsOpen && userRole === 'master'" class="tg-dialog-scrim admin-scrim" @click.self="closeDrafts()">
+            <section ref="draftsDialog" role="dialog" aria-modal="true" aria-labelledby="drafts-title" tabindex="-1"
+                class="tg-dialog admin-dialog max-w-[640px] flex flex-col overflow-hidden focus:outline-none"
+                @keydown.escape.stop="backFromDrafts()" @keydown.tab="cycleTabWithin(draftsDialog, $event)">
+                <div class="flex items-center gap-2 px-3 pt-3 md:px-5 md:pt-4 shrink-0">
+                    <button type="button" @click="backFromDrafts()" class="tg-icon-btn" :class="{ 'md:hidden': !(draftView && draftsListed) }" :aria-label="t('Back')">
+                        <svg class="rtl-flip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+                    </button>
+                    <h2 id="drafts-title" class="tg-dialog-title">{{ draftView ? t('Draft versions') : t('Drafts') }}</h2>
+                    <button type="button" @click="closeDrafts()" class="tg-icon-btn hidden md:inline-flex -mr-2" :aria-label="t('Close drafts')" :title="t('Close')">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
+                </div>
+                <template v-if="draftView">
+                    <div class="px-6 pb-2 border-b border-tg-border shrink-0">
+                        <p class="draft-row-title"><bdi class="truncate">{{ draftView.chat_name }}</bdi><span class="draft-tag" :class="{ 'is-cleared': draftView.status === 'cleared' }">{{ draftStatus(draftView) }}</span></p>
+                        <p class="draft-row-meta">{{ draftMetaLine(draftView) }}</p>
+                    </div>
+                    <div class="flex-1 overflow-y-auto">
+                        <p v-if="draftVersionsError" role="status" class="px-6 py-4 text-tg-danger-fg">{{ draftVersionsError }}
+                            <button type="button" class="tg-text-btn" @click="openDraftVersions(draftView)">{{ t('Retry') }}</button>
+                        </p>
+                        <ol class="version-list">
+                            <li v-for="entry in draftEntries" :key="entry.key" class="version-item" :class="{ 'is-current': entry.latest }">
+                                <p class="version-label"><span class="version-when">{{ formatDateTitle(entry.when) }}</span>
+                                    <span v-for="tag in entry.tags" :key="tag" class="draft-tag">{{ tag }}</span>
+                                    <span>{{ plural(entry.size, '{count} character', '{count} characters') }}</span></p>
+                                <p v-if="entry.replyTo" class="draft-row-meta">{{ t('Reply to message {id}', { id: entry.replyTo }) }}</p>
+                                <div class="version-bubble" :class="{ 'is-current': entry.latest }" dir="auto">{{ entry.text }}</div>
+                                <button type="button" class="tg-text-btn" @click="copyDraft(entry.text, entry.key)">{{ copiedDraft === entry.key ? t('Copied') : t('Copy') }}</button>
+                            </li>
+                        </ol>
+                    </div>
+                    <div class="tg-dialog-actions border-t border-tg-border shrink-0">
+                        <button type="button" class="tg-text-btn is-danger" @click="discardDraft(draftView)">{{ t('Discard draft') }}</button>
+                    </div>
+                </template>
+                <div v-else class="flex-1 overflow-y-auto px-2 py-2 md:px-3">
+                    <p v-if="draftsError" role="status" class="px-3 py-3 text-tg-danger-fg">{{ draftsError }}
+                        <button type="button" class="tg-text-btn" @click="loadDrafts()">{{ t('Retry') }}</button>
+                    </p>
+                    <p v-else-if="!drafts.length" class="px-3 py-3 text-tg-muted">{{ t('The archive holds no drafts.') }}</p>
+                    <div v-for="draft in drafts" :key="draftKey(draft)" class="draft-row">
+                        <p class="draft-row-title"><bdi class="truncate">{{ draft.chat_name }}</bdi><span class="draft-tag" :class="{ 'is-cleared': draft.status === 'cleared' }">{{ draftStatus(draft) }}</span></p>
+                        <p class="draft-row-meta">{{ draftMetaLine(draft) }}</p>
+                        <p class="draft-row-text" dir="auto">{{ draft.latest_text }}</p>
+                        <div class="draft-actions">
+                            <button v-if="draft.chat_ref" type="button" class="tg-text-btn" @click="openDraftChat(draft)">{{ t('Open chat') }}</button>
+                            <button type="button" class="tg-text-btn" @click="openDraftVersions(draft)">{{ t('Versions') }}</button>
+                            <button type="button" class="tg-text-btn" @click="copyDraft(draft.latest_text, draftKey(draft))">{{ copiedDraft === draftKey(draft) ? t('Copied') : t('Copy') }}</button>
+                            <button type="button" class="tg-text-btn is-danger" @click="discardDraft(draft)">{{ t('Discard') }}</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
         </div>
 
         <!-- Admin Panel (v7.0.0) -->
@@ -15360,6 +15517,11 @@
                             if (reactionMsg) {
                                 applyLiveReactions(reactionMsg, data.reactions)
                             }
+                            break
+
+                        case 'draft_update':
+                            // The owner's draft changed. The frame carries no text.
+                            draftsChanged()
                             break
 
                         case 'transcript':
@@ -24313,7 +24475,7 @@
                     token_auth_success: 'Opened a share link', token_auth_failed: 'Share link refused',
                     viewer_created: 'Viewer created', viewer_updated: 'Viewer changed', viewer_deleted: 'Viewer deleted',
                     token_created: 'Share token created', token_updated: 'Share token changed', token_deleted: 'Share token deleted',
-                    setting_updated: 'Setting changed', sessions_ended_all: 'Every session ended',
+                    setting_updated: 'Setting changed', draft_discarded: 'Draft discarded', sessions_ended_all: 'Every session ended',
                     'sessions_ended_all:kept_current': 'Every other session ended',
                 }
                 // An action carries its subject after a colon ("viewer_updated:ana");
@@ -24382,6 +24544,253 @@
                     confirmTrigger = null
                     nextTick(() => { if (trigger?.isConnected) trigger.focus() })
                 }
+
+                // The owner's unsent drafts (LISTEN_DRAFTS). Nobody else asks for
+                // them, and the server refuses everybody else.
+                const drafts = ref([])
+                const draftsError = ref('')
+                const draftsOpen = ref(false)
+                const draftsListed = ref(false)  // the versions were opened from the list
+                const draftView = ref(null)
+                const draftVersions = ref([])
+                const draftVersionsError = ref('')
+                const draftsDialog = ref(null)
+                const copiedDraft = ref('')
+                let draftsRequest = 0
+                let draftVersionsRequest = 0
+                let draftsTimer = null
+                let draftsTrigger = null
+                let copiedDraftTimer = null
+                const draftKey = (draft) =>
+                    [draft.account_id, draft.chat_id, draft.top_msg_id, draft.saved_peer_id].join(':')
+                const draftQuery = (draft) => new URLSearchParams({
+                    account_id: draft.account_id,
+                    chat_id: draft.chat_id,
+                    top_msg_id: draft.top_msg_id,
+                    saved_peer_id: draft.saved_peer_id,
+                })
+                const loadDrafts = async () => {
+                    const request = ++draftsRequest
+                    if (userRole.value !== 'master') return
+                    try {
+                        const res = await fetch('/api/drafts', { credentials: 'include' })
+                        if (request !== draftsRequest || adminSessionEnded(res)) return
+                        if (!res.ok) throw new Error(String(res.status))
+                        const rows = (await res.json()).drafts || []
+                        if (request !== draftsRequest) return
+                        drafts.value = rows
+                        draftsError.value = ''
+                        // The open draft was sent, discarded or deleted: its text
+                        // leaves the screen, and an answer on its way is dropped.
+                        const open = draftView.value
+                        if (open && !rows.some(d => draftKey(d) === draftKey(open))) {
+                            draftVersions.value = []
+                            backFromDrafts()
+                        }
+                    } catch (e) {
+                        if (request === draftsRequest) draftsError.value = t('Could not load the drafts.')
+                    }
+                }
+                // Several changes in a row are one request.
+                const draftsChanged = () => {
+                    clearTimeout(draftsTimer)
+                    draftsTimer = setTimeout(async () => {
+                        await loadDrafts()
+                        const open = draftView.value
+                        const draft = open && drafts.value.find(d => draftKey(d) === draftKey(open))
+                        if (draft) loadDraftVersions(draft)
+                    }, 500)
+                }
+                // The drafts of the open pane, newest first, as the server sorts them.
+                // The main field of a forum belongs to its General topic.
+                const chatDrafts = computed(() => {
+                    if (userRole.value !== 'master' || !selectedChat.value) return []
+                    const topic = activeTopicId()
+                    return drafts.value.filter(draft => draft.chat_ref === selectedChat.value.ref &&
+                        (!topic || Number(draft.top_msg_id || 1) === Number(topic)))
+                })
+                const draftStatus = (draft) => draft.status === 'cleared' ? t('Cleared') : t('Active')
+                const draftSizeLine = (draft) => [
+                    plural(draft.char_count, '{count} character', '{count} characters'),
+                    plural(draft.version_count, '{count} version', '{count} versions'),
+                ].join(' · ')
+                const draftMetaLine = (draft) => [
+                    multiAccount.value ? accountLabel(draft.account_id) : '',
+                    draftSizeLine(draft),
+                    formatAgo(draft.updated_at),
+                    draft.expires_at ? t('Kept until {time}', { time: formatDateTitle(draft.expires_at) }) : '',
+                ].filter(Boolean).join(' · ')
+                // The current text, then the versions, newest first. A version that
+                // is the current text, as an answer to the same message, is shown
+                // once. The longest is the newest of the longest ones.
+                const DRAFT_TAGS = { initial: 'First', checkpoint: 'Checkpoint', growth: 'Growth', before_shrink: 'Before shrink', cleared: 'Cleared' }
+                const draftEntries = computed(() => {
+                    const draft = draftView.value
+                    if (!draft) return []
+                    const entries = draftVersions.value.map(version => ({
+                        key: `version-${version.id}`,
+                        text: version.text,
+                        size: version.char_count,
+                        when: version.captured_at,
+                        replyTo: version.reply_to_json?.reply_to_msg_id,
+                        tags: DRAFT_TAGS[version.reason] ? [t(DRAFT_TAGS[version.reason])] : [],
+                        latest: false,
+                    }))
+                    const newest = draftVersions.value[0]
+                    const replyOf = (row) => JSON.stringify(row.reply_to_json ?? null)
+                    if (!newest || newest.text !== draft.latest_text || replyOf(newest) !== replyOf(draft)) {
+                        entries.unshift({
+                            key: 'latest',
+                            text: draft.latest_text,
+                            size: draft.char_count,
+                            when: draft.updated_at,
+                            replyTo: draft.reply_to_json?.reply_to_msg_id,
+                            tags: [],
+                            latest: false,
+                        })
+                    }
+                    if (entries.length > 1) {
+                        const peak = Math.max(...entries.map(entry => entry.size))
+                        entries.find(entry => entry.size === peak).tags.unshift(t('Longest'))
+                    }
+                    entries[0].latest = true
+                    entries[0].tags.unshift(t('Latest'))
+                    return entries
+                })
+                const showDraftsDialog = () => {
+                    if (!draftsOpen.value) {
+                        const active = document.activeElement
+                        draftsTrigger = active instanceof HTMLElement && active !== document.body ? active : null
+                    }
+                    draftsOpen.value = true
+                    nextTick(() => draftsDialog.value?.focus())
+                }
+                const openDrafts = () => {
+                    draftView.value = null
+                    showDraftsDialog()
+                    loadDrafts()
+                }
+                const loadDraftVersions = async (draft) => {
+                    const request = ++draftVersionsRequest
+                    try {
+                        const res = await fetch(`/api/drafts/versions?${draftQuery(draft)}`, { credentials: 'include' })
+                        if (request !== draftVersionsRequest || adminSessionEnded(res)) return
+                        if (!res.ok) throw new Error(String(res.status))
+                        const data = await res.json()
+                        if (request !== draftVersionsRequest) return
+                        draftView.value = data.draft
+                        draftVersions.value = data.versions
+                        draftVersionsError.value = ''
+                    } catch (e) {
+                        if (request === draftVersionsRequest) draftVersionsError.value = t('Could not load the versions.')
+                    }
+                }
+                const openDraftVersions = (draft) => {
+                    if (!draftView.value) draftsListed.value = draftsOpen.value
+                    draftView.value = draft
+                    draftVersions.value = []
+                    draftVersionsError.value = ''
+                    showDraftsDialog()
+                    return loadDraftVersions(draft)
+                }
+                const closeDrafts = () => {
+                    draftVersionsRequest++
+                    draftsOpen.value = false
+                    draftView.value = null
+                    const trigger = draftsTrigger
+                    draftsTrigger = null
+                    nextTick(() => {
+                        if (trigger?.isConnected) trigger.focus()
+                        else mainMenuButton.value?.focus()
+                    })
+                }
+                // Back and Escape: from the versions to the list they were opened
+                // from, else out of the dialog.
+                const backFromDrafts = () => {
+                    if (!draftView.value || !draftsListed.value) {
+                        closeDrafts()
+                        return
+                    }
+                    draftVersionsRequest++
+                    draftView.value = null
+                    nextTick(() => draftsDialog.value?.focus())
+                }
+                const openDraftChat = (draft) => {
+                    closeDrafts()
+                    return openNotificationTarget(draft.chat_ref, null)
+                }
+                const copyDraft = async (text, key) => {
+                    let copied = false
+                    try {
+                        await navigator.clipboard.writeText(text)
+                        copied = true
+                    } catch (error) {
+                        // A plain-http page has no clipboard API.
+                        const active = document.activeElement
+                        const field = document.createElement('textarea')
+                        field.value = text
+                        field.style.cssText = 'position:fixed;opacity:0'
+                        document.body.appendChild(field)
+                        field.select()
+                        copied = document.execCommand('copy')
+                        field.remove()
+                        active?.focus?.()
+                    }
+                    if (!copied) {
+                        showToast(t('Could not copy the text'))
+                        return
+                    }
+                    showToast(t('Draft copied'))
+                    copiedDraft.value = key
+                    clearTimeout(copiedDraftTimer)
+                    copiedDraftTimer = setTimeout(() => { copiedDraft.value = '' }, 2000)
+                }
+                // Discarding deletes the archive's copy only. Telegram keeps a draft
+                // that is still in the message field, so that one is archived again
+                // while the listener follows drafts.
+                const discardDraft = async (draft) => {
+                    const sure = await askConfirm({
+                        title: t('Discard this draft?'),
+                        body: draft.status === 'cleared'
+                            ? t('The archive deletes the text and all its versions. This cannot be undone.')
+                            : t('The archive deletes the text and all its versions. Telegram still holds this draft. While draft listening is on and running, the archive saves it again after the next change or within an hour.'),
+                        action: t('Discard'),
+                    })
+                    if (!sure) return
+                    try {
+                        const res = await fetch(`/api/drafts?${draftQuery(draft)}`, { method: 'DELETE', credentials: 'include' })
+                        if (adminSessionEnded(res)) return
+                        // 404: it was sent, discarded or expired meanwhile.
+                        if (!res.ok && res.status !== 404) throw new Error(String(res.status))
+                    } catch (e) {
+                        showToast(t('Could not discard the draft'))
+                        return
+                    }
+                    draftsRequest++
+                    drafts.value = drafts.value.filter(d => draftKey(d) !== draftKey(draft))
+                    showToast(t('Draft discarded'))
+                    // Meanwhile the owner can have opened another draft, which stays.
+                    const open = draftView.value
+                    if (open && draftKey(open) === draftKey(draft)) backFromDrafts()
+                    else if (!open && draftsOpen.value) nextTick(() => draftsDialog.value?.focus())
+                }
+                // The menu shows its Drafts row only while there are drafts, and the
+                // first one can be in a chat that is not open.
+                watch(mainMenuOpen, (open) => { if (open) loadDrafts() })
+                // On sign-in as the owner, and again with each chat, since the live
+                // signal covers the open chat only.
+                watch([userRole, () => selectedChat.value?.ref], ([role]) => {
+                    if (role === 'master') {
+                        loadDrafts()
+                        return
+                    }
+                    draftsRequest++
+                    draftVersionsRequest++
+                    drafts.value = []
+                    draftVersions.value = []
+                    draftView.value = null
+                    draftsOpen.value = false
+                })
 
                 // Admin settings takes focus when it opens (its heading, so a screen
                 // reader names it), keeps Tab inside, and gives focus back when it
@@ -24784,6 +25193,7 @@
                     [() => changesFilterOpen.value, () => { changesFilterOpen.value = false }],
                     [() => showDatePickerModal.value, () => closeDatePicker()],
                     [() => showExportModal.value, () => { showExportModal.value = false }],
+                    [() => draftsOpen.value, () => backFromDrafts()],
                     [() => showAdminPanel.value, () => { showAdminPanel.value = false }],
                     [() => versionsMessage.value, () => closeVersionsPanel()],
                     [() => senderInfoMessage.value, () => closeSenderInfo()],
@@ -24892,6 +25302,28 @@
 
                 return {
                     roundVideoHint,
+                    drafts,
+                    draftsError,
+                    draftsOpen,
+                    draftsListed,
+                    draftView,
+                    draftVersionsError,
+                    draftsDialog,
+                    draftEntries,
+                    draftKey,
+                    draftStatus,
+                    draftSizeLine,
+                    draftMetaLine,
+                    chatDrafts,
+                    copiedDraft,
+                    loadDrafts,
+                    openDrafts,
+                    closeDrafts,
+                    backFromDrafts,
+                    openDraftVersions,
+                    openDraftChat,
+                    copyDraft,
+                    discardDraft,
                     toggleRoundVideoSound,
                     toastMessage,
                     showToast,

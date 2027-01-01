@@ -47,6 +47,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `DOWNLOAD_MEDIA_TYPES` | empty | backup |  | <span id="download_media_types"></span>Media types to download. Empty downloads every type. |
 | `DOWNLOAD_TIMEOUT_SECONDS` | `3600` | backup |  | <span id="download_timeout_seconds"></span>Time limit for one download attempt by the backup. 0 turns the limit off. Live listener downloads have no time limit, as in 9.x. |
 | `DOWNLOAD_YOUTUBE_VIDEOS` | `false` | backup |  | <span id="download_youtube_videos"></span>Download the video file of a YouTube link preview. |
+| `DRAFT_RETENTION_DAYS` | `7` | backup |  | <span id="draft_retention_days"></span>Whole days, from 1 to 36,500, that LISTEN_DRAFTS keeps a lost draft and the earlier versions of a draft. Then they are deleted. This automatic deletion stops while LISTEN_DRAFTS is off. A chat you exclude with EXCLUDE_DELETE_EXISTING and a discard in the viewer still delete drafts. |
 | `ENABLE_LISTENER` | `true` | backup |  | <span id="enable_listener"></span>Follow new messages, edits and deletions in real time between scheduled runs. |
 | `ENABLE_NOTIFICATIONS` | `false` | viewer |  | <span id="enable_notifications"></span>Legacy. Notifications are on when this is true or PUSH_NOTIFICATIONS is basic or full. |
 | `EVENT_WEBHOOK_BODY_TEMPLATE` | empty | backup |  | <span id="event_webhook_body_template"></span>Request body template. Empty sends the built-in JSON body. |
@@ -81,6 +82,7 @@ The [10.0 upgrade guide](../operations/upgrading.md#upgrading-to-100) lists the 
 | `INTERNAL_PUSH_SECRET` | unset | backup, viewer | secret, `_FILE` | <span id="internal_push_secret"></span>Secret the viewer requires on live-update pushes from non-loopback addresses. With SQLite and no value, both share a .push-secret file beside the database. |
 | `LISTEN_CHAT_ACTIONS` | `true` | backup |  | <span id="listen_chat_actions"></span>Save service messages such as joins and leaves, and refresh chat titles and photos. |
 | `LISTEN_DELETIONS` | `false` | backup |  | <span id="listen_deletions"></span>Apply deletions in real time, as DELETION_MODE says. |
+| `LISTEN_DRAFTS` | `false` | backup |  | <span id="listen_drafts"></span>Keep unsent message drafts and their earlier versions. A sent draft and its versions are deleted. A lost draft is deleted after DRAFT_RETENTION_DAYS. |
 | `LISTEN_EDITS` | `true` | backup |  | <span id="listen_edits"></span>Apply text edits as they happen. The previous text is kept as a version. |
 | `LISTEN_NEW_MESSAGES` | `true` | backup |  | <span id="listen_new_messages"></span>Archive new messages in real time. |
 | `LISTEN_NEW_MESSAGES_MEDIA` | `true` | backup |  | <span id="listen_new_messages_media"></span>Download the media of new messages at once. |

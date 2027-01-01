@@ -51,11 +51,27 @@ fn hidden_edits_date_positions_but_not_media_replacements() {
 }
 
 #[test]
+fn a_chat_inside_saved_messages_is_kept() {
+    let raw = |m: &Value| message_snapshot(m)["raw_data"].clone();
+    let mut m = json!({"message":"note","saved_peer_id":null});
+    assert_eq!(raw(&m), json!({"entities":[]}));
+    m["saved_peer_id"] = (-21).into();
+    assert_eq!(raw(&m), json!({"entities":[],"saved_peer_id":-21}));
+}
+
+#[test]
 fn topics_require_forum_replies_except_for_creation() {
     let mut m = json!({"id":1,"reply_to":{"reply_to_top_id":2,"reply_to_msg_id":3}});
     assert_eq!(extract_topic_id(&m), None);
+    // A thread outside a forum is no topic, but it is not lost.
+    let row = message_snapshot(&m);
+    assert_eq!(row["reply_to_top_id"], Value::Null);
+    assert_eq!(row["raw_data"], json!({"entities":[],"reply_to_top_id":2}));
     m["reply_to"]["forum_topic"] = true.into();
     assert_eq!(extract_topic_id(&m), Some(2));
+    let row = message_snapshot(&m);
+    assert_eq!(row["reply_to_top_id"], 2);
+    assert_eq!(row["raw_data"], json!({"entities":[]}));
     m["reply_to"]["reply_to_top_id"] = Value::Null;
     assert_eq!(extract_topic_id(&m), Some(3));
     m["action"] = json!({"_":"MessageActionTopicCreate","title":{"text":"Demo"}});

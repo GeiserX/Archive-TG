@@ -187,8 +187,60 @@ def apply_request_bodies(spec: dict) -> None:
             op["requestBody"] = body
 
 
+def _draft_operation(summary: str, name: str, description: str, parameters: dict[str, bool]) -> dict:
+    def schema(field: str, required: bool) -> dict:
+        title = field.replace("_", " ").title()
+        if required or field in ("top_msg_id", "saved_peer_id"):
+            return {"type": "integer", "title": title} | ({} if required else {"default": 0})
+        return {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": title}
+
+    error = {"$ref": "#/components/schemas/HTTPValidationError"}
+    return {
+        "summary": summary,
+        "description": description,
+        "operationId": name,
+        "parameters": [
+            {"name": field, "in": "query", "required": required, "schema": schema(field, required)}
+            for field, required in parameters.items()
+        ],
+        "responses": {
+            "200": {"description": "Successful Response", "content": {"application/json": {"schema": {}}}},
+            "422": {"description": "Validation Error", "content": {"application/json": {"schema": error}}},
+        },
+    }
+
+
+def draft_paths() -> dict:
+    """The v10 routes for the drafts that the listener keeps. 9.x has none."""
+    slot = {"account_id": True, "chat_id": True, "top_msg_id": False, "saved_peer_id": False}
+    return {
+        "/api/drafts": {
+            "get": _draft_operation(
+                "Get Drafts",
+                "get_drafts_api_drafts_get",
+                "List the saved drafts. Administrators only.",
+                {"account_id": False, "chat_id": False},
+            ),
+            "delete": _draft_operation(
+                "Discard Draft",
+                "discard_draft_api_drafts_delete",
+                "Delete one draft and all its versions from the archive. Administrators only.",
+                slot,
+            ),
+        },
+        "/api/drafts/versions": {
+            "get": _draft_operation(
+                "Get Draft Versions",
+                "get_draft_versions_api_drafts_versions_get",
+                "Get one draft and its versions, newest first. Administrators only.",
+                slot,
+            ),
+        },
+    }
+
+
 def apply_v10_viewer_contracts(spec: dict) -> None:
-    """Document the Rust v10 viewer additions (folder references, symmetric cursors) alongside the 9.x routes."""
+    """Document the Rust v10 viewer additions (drafts, folder references, symmetric cursors) with the 9.x routes."""
     info = spec.get("info")
     if isinstance(info, dict):
         import tomllib
@@ -274,6 +326,8 @@ def apply_v10_viewer_contracts(spec: dict) -> None:
         messages.get("description", "")
         + "\n\nv10 clients should pair before_date with before_id and after_date with after_id. Jump windows use the same date-and-id ordering in both directions."
     )
+    if "/api/admin/chats" in paths:
+        paths.update(draft_paths())
 
 
 def main() -> None:

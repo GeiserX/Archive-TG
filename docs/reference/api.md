@@ -127,7 +127,7 @@ The master can end other people's sessions through the admin routes. See [End se
 | Public | Anyone | `GET /`, `GET /sw.js`, `/static/*`, `GET /api/health`, `GET /api/auth/check`, `GET /api/push/config`, `GET /api/notifications/settings`, `POST /api/login`, `POST /api/logout`, `POST /auth/token`, `GET /api/oidc/login` and `GET /api/oidc/callback` (when OIDC is configured), `/docs`, `/docs/assets/*`, `/redoc`, `/openapi.json` |
 | Any login | master, viewer, share token, anonymous | Accounts, chat list, folders, stats, search, tags, change feed, transcription status, push subscriptions |
 | Chat entitlement | Any login that can see the chat | Every route with `{chat_ref}` in the path |
-| Master only | The master login or a proxy admin | `/api/status`, `/api/stats/refresh`, `/api/admin/*`, `/media/open/*`, `/media/open-path/*` |
+| Master only | The master login or a proxy admin | `/api/status`, `/api/stats/refresh`, `/api/admin/*`, `/api/drafts`, `/api/drafts/versions`, `/media/open/*`, `/media/open-path/*` |
 | Internal | Other containers, not clients | `/internal/push`, `/api/transcriptions/callback` |
 
 Master routes answer 403 `Admin access required` to everyone else. They also answer 403 when the request carries `X-Viewer-Only: true`, even with a master cookie. That header also makes the master credentials fail at login.
@@ -602,6 +602,7 @@ Event frames all carry `type` and `chat_ref`:
 | `pin` | `message_ids`, `pinned` |
 | `reaction` | `message_id`, `reactions` (the live set; an emoji missing from it was taken back) |
 | `transcript` | `message_id`, `transcript_id`, `status` |
+| `draft_update` | None. An [unsent draft](#drafts) of the chat changed. Only a master socket gets this frame, and it never carries text. |
 
 The nested `media` of a `new_message` frame's `message`, and of an `edit` frame, has the shape `/api/chats/{ref}/messages` gives a message's `media`: `id` is the `{message_id}_{type}` key, and `url` is the ref-addressed `/media/` URL, or null when the file is not on disk. A location, a venue or a live location carries the URL of its map picture the same way. The URL of media an edit replaced ends in `?v={n}`, so a browser never shows the earlier file from its cache. A login whose downloads are off gets `url` and `file_path` null and `no_download: true`, as on the messages route. An `edit` frame without `media` says the media did not change. It is also left out when the frame would pass PostgreSQL's notification size limit, after the `entities` and before the `forward_from_name`; the text is never left out. A `new_message` frame leaves out `forward_from_name` in its message's `raw_data` for the same reason. If it is still too long, it gets shorter in this order, and stops as soon as it fits: it leaves out `first_name`, `last_name` and `username` when `sender_name` has a name, then the `entities` in `raw_data`, then the other fields of `raw_data`, the longest first and `forward_origin` last, and then `media`. If that is not enough, the longest text field of the message, usually `text`, is cut and ends in `…`. `forward_from_id` always stays.
 
@@ -719,6 +720,47 @@ curl -s -b jar.txt -X POST "http://localhost:8000/api/admin/sessions/end-all?kee
 ```
 
 Only `POST /api/admin/sessions/end-all` ends a session of the master login. Changing `VIEWER_PASSWORD` does not. A second viewer on the same database refuses the ended sessions at their next request. See [A second viewer](../viewer/access.md#a-second-viewer).
+
+### Unsent drafts { #drafts }
+
+With [`LISTEN_DRAFTS=true`](../configuration/listener.md#drafts) the archive keeps messages that were typed and not sent. A viewer account, a share link and a login with a chat grant get 403 on these routes, and a request without a login gets 401.
+
+| Method and path | Parameters | Response |
+|-----------------|-----------|----------|
+| `GET /api/drafts` | `account_id` and `chat_id`, both optional | `{drafts}`, the last changed first |
+| `GET /api/drafts/versions` | `account_id`, `chat_id`, `top_msg_id` default 0, `saved_peer_id` default 0 | `{draft, versions}`, the newest version first |
+| `DELETE /api/drafts` | The same four | `{"success": true}` |
+
+These four numbers name one draft. `chat_id` is the Telegram ID of the chat. `top_msg_id` is the forum topic, and `saved_peer_id` the chat inside Saved Messages. Both are 0 for the main message field. A draft that is not in the archive answers 404 `Draft not found`, and a missing or invalid number answers 422.
+
+```json
+{
+  "drafts": [
+    {
+      "account_id": 1,
+      "chat_id": -1001234567890,
+      "chat_ref": "k3Jx9mQ2",
+      "chat_name": "Weekend Hikers",
+      "top_msg_id": 0,
+      "saved_peer_id": 0,
+      "status": "cleared",
+      "latest_text": "Shall we take the north trail on Saturday?",
+      "char_count": 42,
+      "version_count": 3,
+      "updated_at": "2026-01-15T10:30:00Z",
+      "cleared_at": "2026-01-15T10:30:00Z",
+      "expires_at": "2026-01-22T10:30:00Z",
+      "reply_to_json": {"reply_to_msg_id": 4021}
+    }
+  ]
+}
+```
+
+`status` is `active` while Telegram holds the draft and `cleared` when it disappeared without being sent. A cleared draft is deleted at `expires_at`, or later if `LISTEN_DRAFTS` is off at that time; an active one has `null` there. `chat_ref` is `null` when the archive has no chat row yet.
+
+A version has `id`, `text`, `char_count`, `reason`, `captured_at`, `expires_at`, `reply_to_json` and `is_peak`. `reason` is `initial`, `checkpoint`, `growth`, `before_shrink` or `cleared`. `is_peak` marks the longest version, the newest one on a tie.
+
+`DELETE /api/drafts` removes the draft and all its versions from the archive and writes `draft_discarded` to the audit log. It refuses a request from another site with 403. Telegram keeps its own copy, so a draft that is still in the message field is stored again while the listener runs with `LISTEN_DRAFTS` on.
 
 ### Audit log and settings
 

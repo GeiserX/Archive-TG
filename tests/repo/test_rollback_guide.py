@@ -40,3 +40,13 @@ def test_windows_shells_named_for_the_native_command_get_a_download_that_works_t
     assert "mkdir -p" not in powershell and "/" not in powershell.replace(url, "")
     assert "New-Item -ItemType Directory -Force ..\\ta-rollback" in powershell
     assert f"curl.exe -fsSLo {target} {url}" in powershell
+
+
+def test_every_helper_download_accepts_revision_045():
+    """The helper of 10.3.0 and older refuses an archive that 10.4 migrated."""
+    docs = GUIDE.parents[1]
+    url = re.compile(r"Archive-TG/v(\d+)\.(\d+)\.\d+/scripts/(?:prepare_viewer_rollback\.py|rollback-viewer\.sh)")
+    for path, downloads in ((GUIDE, 4), (docs / "getting-started/unraid.md", 1)):
+        found = [(int(major), int(minor)) for major, minor in url.findall(path.read_text(encoding="utf-8"))]
+        assert len(found) == downloads, path.name
+        assert min(found) >= (10, 4), f"{path.name}: {found}"

@@ -346,7 +346,7 @@ async fn every_documented_path_redirects_without_its_slash() {
         }
         seen += operations.as_object().unwrap().len();
     }
-    assert_eq!(seen, 62);
+    assert_eq!(seen, 65);
 }
 
 /// The redirect answers before the login check, as in 9.x.
@@ -511,7 +511,7 @@ async fn framework_documents_only_mounted_operations() {
         if uri == "/openapi.json" {
             let schema = json_body(&body);
             assert_eq!(schema["info"]["version"], ta_viewer::APP_VERSION);
-            assert_eq!(schema["paths"].as_object().unwrap().len(), 57);
+            assert_eq!(schema["paths"].as_object().unwrap().len(), 59);
             for path in ["/", "/sw.js", "/api/health"] {
                 assert!(schema["paths"][path]["get"]["operationId"].is_string());
             }

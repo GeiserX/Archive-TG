@@ -150,8 +150,22 @@ async fn delete_rows(store: &Store, chat: ExactExclusion) -> Result<Option<Vec<S
             .bind(chat)
             .fetch_all(&mut *tx)
             .await?;
+            // An unsent draft can belong to a chat with no row yet. The rows of
+            // draft_consumptions hold no text and stay until they expire: a
+            // message that took a draft must take no other one when the chat is
+            // included again.
+            for statement in [
+                "DELETE FROM draft_versions WHERE account_id=$1 AND chat_id=$2",
+                "DELETE FROM drafts WHERE account_id=$1 AND chat_id=$2",
+            ] {
+                sqlx::query(statement)
+                    .bind(store.account)
+                    .bind(chat)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             if !owners.contains(&store.account) {
-                tx.rollback().await?;
+                tx.commit().await?;
                 return Ok(None);
             }
             let files: Vec<String> = sqlx::query_scalar(
@@ -844,6 +858,12 @@ mod tests {
                 SELECT account_id,id,1 FROM chats;
             INSERT INTO push_subscriptions(endpoint,p256dh,auth,chat_id)
                 VALUES ('one','x','y',1),('two','x','y',2),('all','x','y',NULL);
+            INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at)
+                SELECT account_id,id,'active','x',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM chats;
+            INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at)
+                SELECT account_id,id,'x',1,'initial',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM chats;
+            INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
+                SELECT account_id,id,1,CURRENT_TIMESTAMP FROM chats;
         ").await;
         for name in [
             "1/data",
@@ -898,8 +918,12 @@ mod tests {
             UNION ALL SELECT account_id FROM media_transcripts UNION ALL SELECT account_id FROM reaction_history
             UNION ALL SELECT account_id FROM reactions UNION ALL SELECT account_id FROM sync_status
             UNION ALL SELECT account_id FROM forum_topics UNION ALL SELECT account_id FROM chat_folder_members
+            UNION ALL SELECT account_id FROM drafts UNION ALL SELECT account_id FROM draft_versions
         ) AS remaining";
-        assert_eq!(count(&db, ROWS).await, 23);
+        // The messages that took a draft are remembered, without any text.
+        const TOOK: &str = "SELECT COUNT(*) FROM draft_consumptions";
+        assert_eq!(count(&db, ROWS).await, 27);
+        assert_eq!(count(&db, TOOK).await, 4);
         assert_eq!(
             count(
                 &db,
@@ -937,7 +961,8 @@ mod tests {
             account: 1,
         };
         catalog(&scope).apply_exclusions(&first, &scope).await;
-        assert_eq!(count(&db, ROWS).await, 9);
+        assert_eq!(count(&db, ROWS).await, 11);
+        assert_eq!(count(&db, TOOK).await, 4);
         assert_eq!(
             count(
                 &db,
@@ -1297,6 +1322,7 @@ mod tests {
         for ddl in [
             include_str!("../../ta-db/sql/postgresql_core.sql"),
             include_str!("../../ta-db/sql/postgresql_history.sql"),
+            include_str!("../../ta-db/sql/postgresql_drafts.sql"),
             include_str!("../../ta-db/sql/indexes.sql"),
         ] {
             execute(&db, ddl).await;

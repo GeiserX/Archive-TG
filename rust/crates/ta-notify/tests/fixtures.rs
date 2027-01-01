@@ -110,6 +110,7 @@ fn wire_names_and_nullable_account() {
         (Pin, "pin"),
         (Reaction, "reaction"),
         (Transcript, "transcript"),
+        (DraftUpdate, "draft_update"),
     ] {
         let body = Notification::new(kind, -5, None, json!({"id":2})).to_json();
         assert_eq!(

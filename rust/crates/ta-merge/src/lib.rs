@@ -1,4 +1,4 @@
-//! Add accounts from a stopped archive to another at schema revision 044.
+//! Add accounts from a stopped archive to another at schema revision 045.
 //! The source is read-only. New files can survive a failed transaction and
 //! are recognized on retry. Reports never contain paths, labels or chat IDs.
 
@@ -15,7 +15,7 @@ pub use media::{MediaPlan, media_relative_path};
 use parents::Missing;
 pub use rows::remap_metadata_key;
 
-pub const HEAD_REVISION: &str = "044";
+pub const HEAD_REVISION: &str = "045";
 pub type AccountMap = BTreeMap<i64, i64>;
 pub type Counts = IndexMap<&'static str, u64>;
 pub type Result<T> = std::result::Result<T, MergeError>;

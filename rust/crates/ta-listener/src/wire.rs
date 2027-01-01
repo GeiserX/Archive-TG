@@ -13,7 +13,7 @@ use ta_telegram::{
 pub fn marked(peer: &e::Peer) -> i64 {
     PeerId::from(peer).bot_api_dialog_id_unchecked()
 }
-fn date(v: i32) -> NaiveDateTime {
+pub fn date(v: i32) -> NaiveDateTime {
     DateTime::from_timestamp(i64::from(v), 0)
         .unwrap()
         .naive_utc()
@@ -121,7 +121,7 @@ pub fn counts(r: &e::MessageReactions) -> Option<Counts> {
     )
 }
 
-fn entity(e: &e::MessageEntity) -> Value {
+pub fn entity(e: &e::MessageEntity) -> Value {
     use e::MessageEntity::*;
     let mut v = json!({"_":constructor(e),"offset":e.offset(),"length":e.length()});
     match e {
@@ -311,6 +311,7 @@ impl Message<'_> {
                 input["message"] = json!(m.message);
                 // The signature of a channel post or an anonymous admin, as the sweep keeps it.
                 input["post_author"] = json!(m.post_author);
+                input["saved_peer_id"] = json!(m.saved_peer_id.as_ref().map(marked));
                 input["edit_date"] = json!(self.edit_date().map(|d| d.format("%FT%T").to_string()));
                 input["edit_hide"] = m.edit_hide.into();
                 input["entities"] = m.entities.iter().flatten().map(entity).collect();

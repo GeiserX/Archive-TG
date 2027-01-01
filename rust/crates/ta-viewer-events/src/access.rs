@@ -74,6 +74,13 @@ impl Access {
         self.scopes.iter().all(|s| chat.allowed(s))
     }
 
+    /// No grant narrows the login to some accounts or chats.
+    pub fn unrestricted(&self) -> bool {
+        self.scopes
+            .iter()
+            .all(|s| s.allowed_accounts().is_none() && s.allowed_chat_refs().is_none())
+    }
+
     pub fn limited(&self) -> Limited {
         Limited::of(&self.scopes)
     }
@@ -81,6 +88,8 @@ impl Access {
 
 pub(crate) struct Identity {
     pub user: Principal,
+    /// May read drafts, by the same rules as the administration routes.
+    pub admin: bool,
     session: Option<String>,
 }
 
@@ -101,7 +110,15 @@ impl Identity {
             )
             .map(ta_scope::viewer_session_id)
         };
-        Self { user, session }
+        let viewer_only = headers
+            .get_all("x-viewer-only")
+            .iter()
+            .any(|h| h.as_bytes().eq_ignore_ascii_case(b"true"));
+        Self {
+            admin: user.role == "master" && !viewer_only,
+            user,
+            session,
+        }
     }
 
     // Keep the original scope as an upper bound, even if a persistent grant

@@ -179,6 +179,11 @@ pub enum Error {
         "cannot add the folder reference column to chat_folders: the PostgreSQL role is not the table's owner. Run the upgrade once as the role that owns the tables (the one 9.x migrations used). Or run, in this order, GRANT CREATE ON SCHEMA <their schema> TO <this role>, ALTER TABLE chat_folders OWNER TO <this role> and ALTER TABLE media_transcripts OWNER TO <this role>: media_transcripts gets a new index"
     )]
     FolderRefNotOwner,
+    /// PostgreSQL 42501 when 045 creates the draft tables.
+    #[error(
+        "cannot create the draft tables: the PostgreSQL role has no CREATE right on the schema of the archive. Run the upgrade once as the role that owns the tables, then grant this role SELECT, INSERT, UPDATE and DELETE on drafts, draft_versions and draft_consumptions, and USAGE, SELECT and UPDATE on draft_versions_id_seq. Or run GRANT CREATE ON SCHEMA <their schema> TO <this role>"
+    )]
+    DraftTablesDenied,
     /// A PostgreSQL archive below the head, with tables from other schemas
     /// on its search_path. v10 never spreads an upgrade over two schemas.
     #[error(

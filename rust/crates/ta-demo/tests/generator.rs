@@ -79,7 +79,7 @@ async fn standalone_archive_without_ffmpeg() -> Result<()> {
     }
     let checks = [
         ("SELECT count(*) FROM pragma_foreign_key_check", 0),
-        ("SELECT count(*) FROM alembic_version WHERE version_num='044'", 1),
+        ("SELECT count(*) FROM alembic_version WHERE version_num='045'", 1),
         ("SELECT EXISTS(SELECT 1 FROM messages_fts WHERE messages_fts MATCH 'trail')", 1),
         ("SELECT count(DISTINCT ref) FROM chats WHERE length(ref)=22", 16),
         ("SELECT count(DISTINCT ref) FROM chat_folders WHERE length(ref)=22", 2),

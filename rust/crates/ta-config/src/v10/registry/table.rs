@@ -206,6 +206,12 @@ pub(super) static SETTINGS: &[Setting] = &[
     )
     .backup(),
     row(
+        "DRAFT_RETENTION_DAYS",
+        Some("7"),
+        "Whole days, from 1 to 36,500, that LISTEN_DRAFTS keeps a lost draft and the earlier versions of a draft. Then they are deleted. This automatic deletion stops while LISTEN_DRAFTS is off. A chat you exclude with EXCLUDE_DELETE_EXISTING and a discard in the viewer still delete drafts.",
+    )
+    .backup(),
+    row(
         "ENABLE_LISTENER",
         Some("true"),
         "Follow new messages, edits and deletions in real time between scheduled runs.",
@@ -427,6 +433,12 @@ pub(super) static SETTINGS: &[Setting] = &[
         "LISTEN_DELETIONS",
         Some("false"),
         "Apply deletions in real time, as DELETION_MODE says.",
+    )
+    .backup(),
+    row(
+        "LISTEN_DRAFTS",
+        Some("false"),
+        "Keep unsent message drafts and their earlier versions. A sent draft and its versions are deleted. A lost draft is deleted after DRAFT_RETENTION_DAYS.",
     )
     .backup(),
     row(

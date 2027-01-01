@@ -782,6 +782,7 @@ def test_label_tables_have_dictionary_entries() -> None:
         "VERSION_MEDIA_WORDS",
         "EXTENDED_MEDIA_CHIP_META",
         "AUDIT_WORDS",
+        "DRAFT_TAGS",
         "ADMIN_TABS",
         "AUDIT_FILTERS",
         "TRANSCRIPT_REASONS",

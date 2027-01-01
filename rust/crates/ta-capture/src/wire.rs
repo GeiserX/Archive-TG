@@ -498,6 +498,7 @@ fn media(m: &e::MessageMedia) -> Value {
 pub fn regular(m: &t::Message, names: &Names) -> Result<Value> {
     let mut input = json!({"message":m.message,"edit_hide":m.edit_hide,"pinned":m.pinned,
         "post_author":m.post_author,"grouped_id":m.grouped_id,
+        "saved_peer_id":m.saved_peer_id.as_ref().map(marked).transpose()?,
         "media":m.media.as_ref().map(media)});
     input["rich_message"] = message_tree(m).into();
     input["entities"] = m.entities.iter().flatten().map(entity).collect();

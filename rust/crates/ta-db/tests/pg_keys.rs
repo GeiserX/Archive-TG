@@ -165,7 +165,7 @@ async fn postgres_legacy_keys() {
 /// table's owner may do, and repairs NULL, malformed and repeated refs.
 async fn folder_refs_need_the_owner_and_bad_refs_are_repaired(dir: &str) {
     let name = "pgkeys_folder_ref";
-    let (owner, pool) = copy(dir, "alembic", name, HEAD).await;
+    let (owner, pool) = copy(dir, "alembic", name, "044").await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO accounts (id,label) VALUES (2,'second') ON CONFLICT (id) DO NOTHING;
            INSERT INTO chat_folders (account_id,id,title) VALUES (1,2,'a'),(1,3,'b'),(1,4,'c'),(2,2,'d');
@@ -188,8 +188,9 @@ async fn folder_refs_need_the_owner_and_bad_refs_are_repaired(dir: &str) {
     // One round is enough: the text names both tables and the schema right,
     // which PostgreSQL wants first when no superuser runs the commands.
     let text = error.to_string();
+    let at_schema = "GRANT CREATE ON SCHEMA";
     let at = [
-        "GRANT CREATE ON SCHEMA",
+        at_schema,
         "ALTER TABLE chat_folders OWNER TO",
         "ALTER TABLE media_transcripts OWNER TO",
     ]
@@ -204,10 +205,25 @@ async fn folder_refs_need_the_owner_and_bad_refs_are_repaired(dir: &str) {
     let skipped = "skipping 1 optional index; queries on the change feed will be slower (ix_media_transcripts_event_at)";
     let table = "ALTER TABLE media_transcripts OWNER TO <this role>";
     let grant = "GRANT CREATE ON SCHEMA public TO <this role>";
-    let (named, warning) = step(
+    // 045 creates tables, which needs the right on the schema. Nothing stays
+    // of the refused upgrade.
+    sqlx::raw_sql(
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC; ALTER TABLE chat_folders OWNER TO folder_dml",
     )
-    .await;
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = dml.migrate().await.unwrap_err();
+    assert_eq!(error, Error::DraftTablesDenied);
+    assert!(error.to_string().contains(at_schema), "{error}");
+    let after = owner.capabilities().await.unwrap();
+    assert_eq!(after.revision.as_deref(), Some("044"));
+    assert!(!after.has_table("drafts") && !after.has_column("chat_folders", "ref"));
+    sqlx::raw_sql(include_str!("../sql/postgresql_drafts.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (named, warning) = step("UPDATE alembic_version SET version_num='045'").await;
     let warning = warning.unwrap();
     assert!(named && warning.contains(skipped), "{warning}");
     assert!(
@@ -347,6 +363,41 @@ async fn other_schemas_on_search_path(dir: &str) {
         .unwrap();
     assert_eq!(stamp, "021");
     db.close().await;
+
+    // 045 only adds tables, so an archive at 044 needs no detour, and they go
+    // beside messages even when another schema comes first.
+    let name = "pgkeys_search_path_044";
+    let (setup, pool) = copy(dir, "alembic", name, "044").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"CREATE SCHEMA "Aux"; CREATE TABLE "Aux".notes (id INT);
+           ALTER DATABASE "{name}" SET search_path = "Aux", public"#
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    setup.close().await;
+    let db = Database::connect(&url(dir, name)).await.unwrap();
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let Database::Postgres(pool) = &db else {
+        unreachable!()
+    };
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT schemaname || '.' || tablename FROM pg_tables
+         WHERE tablename IN ('drafts','draft_versions','draft_consumptions') ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        found,
+        [
+            "public.draft_consumptions",
+            "public.draft_versions",
+            "public.drafts"
+        ]
+    );
+    db.close().await;
 }
 
 /// The tables of an extension never block. A table or view of the user does,
@@ -372,7 +423,7 @@ async fn beside_other_objects(dir: &str) {
         ("legacy021", Some("021"), vec![STATS, OWNED], None),
         ("legacy021", Some("021"), vec![AWAY], None),
         ("early", Some("022"), vec![STATS, OWNED], None),
-        ("alembic", Some(HEAD), vec![STATS, OWNED], None),
+        ("alembic", Some("044"), vec![STATS, OWNED], None),
         (
             "template1",
             None,

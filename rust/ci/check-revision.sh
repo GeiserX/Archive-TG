@@ -34,14 +34,14 @@ test "$(psql -XAtc "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" 
 psql -X -v ON_ERROR_STOP=1 -c "CREATE TABLE alembic_version(version_num VARCHAR(32) PRIMARY KEY); INSERT INTO alembic_version VALUES ('043')"
 check 043
 test "$(psql -XAtc 'SELECT version_num FROM alembic_version')" = 043
-psql -X -v ON_ERROR_STOP=1 -c "UPDATE alembic_version SET version_num='044'"
-check "044 (head)"
+psql -X -v ON_ERROR_STOP=1 -c "UPDATE alembic_version SET version_num='045'"
+check "045 (head)"
 test "$(psql -XAtc "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" = 1
 test -z "$(find archive -mindepth 1 -print -quit)"
 pg_ctl -D "$socket/pg" -m fast -w stop
 # One marker with a schema serves both checks, so the mismatch below proves
 # the check read this marker and the warning is not a missing one.
-printf '{"kind":"postgres","host":"%s","port":5432,"database":"stamps","schema":"public","revision":"044"}\n' "$socket" >archive/.telegram-archive-database.json
+printf '{"kind":"postgres","host":"%s","port":5432,"database":"stamps","schema":"public","revision":"045"}\n' "$socket" >archive/.telegram-archive-database.json
 cp archive/.telegram-archive-database.json marker
 # Offline, the viewer cannot read the PostgreSQL schema. A marker that agrees
 # in everything else is one notice, never a warning or a mismatch.

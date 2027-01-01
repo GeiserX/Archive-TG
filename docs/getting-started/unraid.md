@@ -67,10 +67,10 @@ Install `Archive-TG Viewer` and point **Backups** at the same `/mnt/user/appdata
 
 ### Revoke viewer logins without Compose
 
-Keep the archiver and every viewer stopped. Run the following commands in the Unraid terminal for the default SQLite layout. For another layout, match the viewer template’s database mounts, network and settings. Pass custom database variables in a private file with `--env-file PATH` before the image name. For PostgreSQL, keep the database server running.
+Keep the archiver and every viewer stopped. Run the following commands in the Unraid terminal for the default SQLite layout. For another layout, match the viewer template’s database mounts, network and settings. Pass custom database variables in a private file with `--env-file PATH` before the image name. For PostgreSQL, keep the database server running. The helper must be from 10.4.0 or later, because an older one refuses an archive that 10.4 migrated.
 
 ```sh
-curl -fsSLo prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.3.0/scripts/prepare_viewer_rollback.py
+curl -fsSLo prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.4.0/scripts/prepare_viewer_rollback.py
 docker run --rm -i --entrypoint python \
   -v /mnt/user/appdata/telegram-archive/backups:/data/backups \
   drumsergio/telegram-archive-viewer:9.16.3 - --revoke-all < prepare_viewer_rollback.py

@@ -225,6 +225,10 @@ fn version() -> Vec<Field> {
     ])
 }
 
+fn draft() -> Vec<Field> {
+    fields(UtcTime, &["updated_at", "cleared_at", "expires_at"])
+}
+
 fn listener() -> Vec<Field> {
     join([
         fields(LocalTime, &["active_since"]),
@@ -516,6 +520,20 @@ fn build() -> Manifest {
             "/api/admin/sessions/end-all",
             fields(Boolean, &["success", "current_session_ended"]),
         ),
+        route("GET", "/api/drafts", under("drafts[]", draft())),
+        route(
+            "GET",
+            "/api/drafts/versions",
+            join([
+                under("draft", draft()),
+                fields(
+                    UtcTime,
+                    &["versions[].captured_at", "versions[].expires_at"],
+                ),
+                fields(Boolean, &["versions[].is_peak"]),
+            ]),
+        ),
+        route("DELETE", "/api/drafts", fields(Boolean, &["success"])),
     ];
     let frames = vec![
         ("new_message", under("message", message())),

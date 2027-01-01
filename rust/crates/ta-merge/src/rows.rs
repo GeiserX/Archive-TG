@@ -30,6 +30,9 @@ const SCOPED: &[(&str, &str)] = &[
     ("reaction_history", "id"),
     ("avatar_history", "id"),
     ("media_transcripts", "id"),
+    ("drafts", "account_id,chat_id,top_msg_id,saved_peer_id"),
+    ("draft_versions", "id"),
+    ("draft_consumptions", "account_id,chat_id,message_id"),
 ];
 
 pub(crate) async fn accounts(
@@ -171,6 +174,8 @@ const SUFFIXED: &[(&str, bool)] = &[
     // Followed by `:{chat}:{message}:{edit}`: a text that arrived cut. The next
     // listener fetches the rest.
     ("listener_rich", true),
+    // Without it, a message that already took a draft could take another one.
+    ("listener_drafts_forgotten_before", true),
     // The state of the source's own listener. A copy would show a listener as
     // running that never ran in the target.
     ("listener_active_since", false),

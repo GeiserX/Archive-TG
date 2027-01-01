@@ -1088,8 +1088,18 @@ async fn open_socket_with(
     origin: &str,
     signal: Option<tokio::sync::watch::Receiver<()>>,
 ) -> Result<Socket, u16> {
+    open_socket_as(app, origin, signal, user("reader"), None).await
+}
+
+async fn open_socket_as(
+    app: &Arc<App>,
+    origin: &str,
+    signal: Option<tokio::sync::watch::Receiver<()>>,
+    principal: Principal,
+    header: Option<&'static str>,
+) -> Result<Socket, u16> {
     let (client, server) = tokio::io::duplex(64 * 1024);
-    let mut router = routes(app.clone()).layer(Extension(user("reader")));
+    let mut router = routes(app.clone()).layer(Extension(principal));
     if let Some(signal) = signal {
         router = router.layer(Extension(signal));
     }
@@ -1106,6 +1116,9 @@ async fn open_socket_with(
         .into_client_request()
         .unwrap();
     req.headers_mut().insert("origin", origin.parse().unwrap());
+    if let Some(name) = header {
+        req.headers_mut().insert(name, "true".parse().unwrap());
+    }
     match tokio_tungstenite::client_async(req, client).await {
         Ok((socket, _)) => Ok(socket),
         Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
@@ -1311,6 +1324,70 @@ async fn a_lost_signal_leaves_the_regular_check() {
         .await
         .unwrap();
     assert_eq!(closed(&mut ws).await.0, 4001);
+}
+
+/// An unsent text is private. Its signal has no text, and only an unrestricted
+/// administrator gets even the signal.
+#[tokio::test]
+async fn draft_updates_reach_administrators_alone() {
+    let (original, pool) = fixture().await;
+    let limits = Settings {
+        connections: 8,
+        ..settings()
+    };
+    let app = App::new(original.db.clone(), limits);
+    sqlx::query(
+        "INSERT INTO viewer_tokens(label,token_hash,token_salt,created_by,allowed_chat_ids,allowed_chat_refs)
+         VALUES('x','x','x','operator','[]','[\"one\"]')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let operator = || Principal {
+        role: "master".into(),
+        ..user("operator")
+    };
+    let restricted = Principal {
+        scope: ChatScope::from_columns([], Some("[1]"), None, false),
+        ..operator()
+    };
+    let logins = [
+        ("master", operator(), None, true),
+        ("viewer", user("reader"), None, false),
+        ("token", share("token:x"), None, false),
+        ("viewer only", operator(), Some("x-viewer-only"), false),
+        ("restricted", restricted, None, false),
+    ];
+    let origin = "https://viewer.invalid";
+    let mut sockets = Vec::new();
+    for (name, principal, header, told) in logins {
+        let socket = open_socket_as(&app, origin, None, principal, header).await;
+        let mut socket = socket.unwrap();
+        let subscribe = json!({"action":"subscribe","chat_ref":"one"});
+        let reply = exchange(&mut socket, subscribe).await;
+        assert_eq!(reply["type"], "subscribed", "{name}");
+        sockets.push((name, socket, told));
+    }
+    for payload in [
+        json!({"type":"draft_update","account_id":1,"chat_id":7,
+            "data":{"text":"private","message":{"text":"private"}}}),
+        json!({"type":"edit","account_id":1,"chat_id":7,"data":{"message_id":5,"new_text":"next"}}),
+    ] {
+        bridge::deliver(&app, payload).await.unwrap();
+    }
+    for (name, mut socket, told) in sockets {
+        let mut frames = Vec::new();
+        while frames
+            .last()
+            .is_none_or(|frame: &Value| frame["type"] != "edit")
+        {
+            let text = receive(&mut socket).await.into_text().unwrap();
+            frames.push(serde_json::from_str(text.as_str()).unwrap());
+        }
+        let expected = json!({"type":"draft_update","chat_ref":"one"});
+        let expected: &[Value] = if told { &[expected] } else { &[] };
+        assert_eq!(&frames[..frames.len() - 1], expected, "{name}");
+    }
 }
 
 // A login without a session row, such as one the proxy signs in, keeps its

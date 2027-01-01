@@ -14,6 +14,9 @@ pub enum NotificationType {
     Reaction,
     /// Send identifiers and status only. The viewer fetches transcript text.
     Transcript,
+    /// Send the chat only, never the text. The viewer tells its administrators
+    /// alone.
+    DraftUpdate,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -6,6 +6,7 @@
 
 mod delivery;
 mod downloads;
+mod drafts;
 mod driver;
 mod guard;
 mod media;
@@ -151,6 +152,8 @@ pub struct Listener<'a> {
     names: names::Queue,
     lookup: Option<SenderLookup>,
     files: downloads::Queue<'a>,
+    drafts: drafts::Lists,
+    unreconciled: drafts::Unreconciled,
     scope: Arc<tokio::sync::Notify>,
     // The envelope the source still holds after a failure, and its receipt time.
     receipt: Option<(u64, Receipt)>,
@@ -274,6 +277,8 @@ impl<'a> Listener<'a> {
             outlet,
             names,
             lookup: Some(lookup),
+            drafts: drafts::Lists::default(),
+            unreconciled: drafts::Unreconciled::default(),
             scope: Arc::default(),
             receipt: None,
             opened: Receipt::new(attached),
@@ -286,6 +291,10 @@ impl<'a> Listener<'a> {
             probe: Arc::default(),
         };
         this.reload_scope().await?;
+        if this.config.base.listener.listen_drafts {
+            let stored = this.stored_drafts().await?.into_iter();
+            this.unreconciled.slots = stored.map(|(slot, _)| slot).collect();
+        }
         this.note_away(ta_clock::now()).await?;
         Ok(this)
     }
@@ -371,7 +380,7 @@ impl<'a> Listener<'a> {
     async fn note_title(
         &mut self,
         chat: i64,
-        msg: Message<'_>,
+        new: Option<&str>,
         peers: &Peers<'_>,
     ) -> Result<Option<String>> {
         if !self.config.filters.has_title_patterns() {
@@ -381,7 +390,7 @@ impl<'a> Listener<'a> {
         let mut identity = store::identity(self.db.is_postgres(), peers, chat);
         // The envelope has the newest title. An old rename can be replayed.
         if identity.is_null()
-            && let Some(title) = msg.new_title()
+            && let Some(title) = new
         {
             identity = json!({"title":title});
         }
@@ -668,7 +677,7 @@ impl<'a> Listener<'a> {
         let chat = msg.chat();
         let service = matches!(msg, Message::Service(_));
         let kind = peers.kind(chat);
-        let title = self.note_title(chat, msg, peers).await?;
+        let title = self.note_title(chat, msg.new_title(), peers).await?;
         let title = title.as_deref();
         if (service && !cfg.listen_chat_actions)
             || (edit && !cfg.listen_edits)
@@ -752,7 +761,7 @@ impl<'a> Listener<'a> {
                     self.probe
                         .renamed
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.note_title(chat, msg, peers).await?;
+                    self.note_title(chat, msg.new_title(), peers).await?;
                     if self.is_excluded(chat) {
                         return Ok(());
                     }
@@ -1259,7 +1268,10 @@ impl<'a> Listener<'a> {
                             },
                             receipt,
                         )
-                        .await?
+                        .await?;
+                        if m.out && self.config.base.listener.listen_drafts {
+                            self.draft_sent(m, &peers, receipt.at).await?;
+                        }
                     }
                     Event::Edit(tl::Message::Message(m)) => {
                         self.message(
@@ -1350,6 +1362,9 @@ impl<'a> Listener<'a> {
                         }
                     }
                     Event::Poll(p) if cfg.listen_edits => self.poll(p).await?,
+                    Event::Draft(d) if cfg.listen_drafts => {
+                        self.draft(d, &peers, receipt.at).await?
+                    }
                     _ => {}
                 }
                 Ok(())

@@ -11,8 +11,9 @@ with ``<rust> migrate``, and then requires that
 * every file under the backup directory keeps its path, kind, mode, SHA-256 and
   literal symlink target, and every ``*_path`` value resolves to the same file;
 * a second Rust migration changes nothing;
-* Python opens the Rust result: its own ``migrate`` changes nothing, Alembic
-  reports the Python head and every ORM model loads every row;
+* Python opens the Rust result once the stamp is back at 044, as
+  ``scripts/prepare_viewer_rollback.py`` leaves it: its own ``migrate`` changes
+  nothing, Alembic reports the Python head and every ORM model loads every row;
 * with ``--viewer``, the Python and native viewers answer the same HTTP questions
   identically on disposable clones of both copies, after the migrations and
   again after Python reopened the Rust copy (``answers.py``);
@@ -90,6 +91,9 @@ def v10_columns(path: Path = V10_COLUMN_LIST) -> tuple[tuple[str, str], ...]:
 
 
 V10_COLUMNS = v10_columns()
+# Revision 045 only adds these tables, and an upgrade leaves them empty.
+V10_TABLES = ("draft_consumptions", "draft_versions", "drafts")
+V9_REVISION, V10_REVISION = "044", "045"
 # Lines the 9.14.2 entrypoint prints once it has reached the archive. Without
 # one of them the image never ran against the copy, and an unchanged archive
 # proves nothing.
@@ -887,6 +891,34 @@ def expect_v10_columns(python: Dump, rust: Dump) -> tuple[Dump, list[dict], list
     return replace(rust, tables=tables, rows=rows), findings, notes
 
 
+def expect_v10_revision(rust: Dump) -> tuple[Dump, list[dict], list[dict]]:
+    """(Rust dump as 9.x would hold it, findings, notes): 045 with empty draft tables is a note."""
+    findings = []
+    tables, rows = dict(rust.tables), dict(rust.rows)
+    for table in V10_TABLES:
+        if tables.pop(table, None) is None or rows.pop(table).total():
+            findings.append({"kind": "v10-table", "table": table})
+    new, old = (
+        json.dumps({"version_num": ["text", revision]}, sort_keys=True) for revision in (V10_REVISION, V9_REVISION)
+    )
+    if rows.get("alembic_version") == Counter({new: 1}):
+        rows["alembic_version"] = Counter({old: 1})
+    else:
+        findings.append({"kind": "v10-revision"})
+    return replace(rust, tables=tables, rows=rows), findings, [{"kind": "note", "note": "v10-revision"}]
+
+
+def restamp(target: Target) -> None:
+    """Set 045 back to 044, as the rollback script does. The draft tables stay."""
+    statement = f"UPDATE alembic_version SET version_num='{V9_REVISION}' WHERE version_num='{V10_REVISION}'"
+    if target.backend == "sqlite":
+        with closing(sqlite3.connect(target.sqlite_file.as_uri() + "?mode=rw", uri=True)) as db, db:
+            db.execute(statement)
+        return
+    with pg_connect(target.cluster, target.dbname, autocommit=True) as db, db.cursor() as cursor:
+        cursor.execute(statement)
+
+
 def expect_v10_schema(found: list[dict], notes: list[dict]) -> list[dict]:
     """Schema findings without the v10 columns ``expect_v10_columns`` accepted."""
     accepted = {f"column-only-in-alembic:{n['table']}.{n['column']}" for n in notes if n.get("note") == "v10-column"}
@@ -918,6 +950,8 @@ def schema_diff(repo: Path, left: Target, right: Target) -> list[dict]:
     with patch.dict(os.environ, env, clear=True):
         parity = runpy.run_path(str(repo / "tests" / "test_schema_parity.py"))
         before, after = parity["_snapshot"](left.url()), parity["_snapshot"](right.url())
+    for table in V10_TABLES:
+        after.pop(table, None)
     if right.backend == "postgres":
         # 9.x has no completion-time index. Keep checking the exact keys
         # and uniqueness, and still flag changes to any existing index.
@@ -1511,7 +1545,10 @@ def exercise(backend: str, args, runner: Runner, work: Path) -> dict:
         python = dump(copies["python"], prefixes, (windows["python"],), original=before["python"])
         rust = dump(copies["rust"], prefixes, (windows["rust"],), original=before["rust"])
         compared = section("python-vs-rust")
-        rust_view, column_findings, column_notes = expect_v10_columns(python, rust)
+        rust_view, revision_findings, revision_notes = expect_v10_revision(rust)
+        compared.findings += revision_findings
+        compared.notes += revision_notes
+        rust_view, column_findings, column_notes = expect_v10_columns(python, rust_view)
         compared.add(expect_v10_marker(diff(python, rust_view, ("python", "rust"))))
         compared.findings += column_findings
         compared.notes += column_notes
@@ -1567,8 +1604,10 @@ def exercise(backend: str, args, runner: Runner, work: Path) -> dict:
         except StepFailed as error:
             repeat.findings.append({"kind": "repeat-failed", "detail": str(error)})
 
-        # 6. Python opens the Rust result: its migrate is a no-op and the ORM loads every row.
+        # 6. Python opens the Rust result: its migrate is a no-op at 044 and the ORM loads every row.
         reopen = section("python-opens-rust")
+        restamp(copies["rust"])
+        settled = dump(copies["rust"], prefixes)
         try:
             windows["reopen"] = runner.python_migrate(f"{backend}: python migrate on rust copy", copies["rust"])
             reopen.add(diff(settled, dump(copies["rust"], prefixes), ("rust", "after-python")))
