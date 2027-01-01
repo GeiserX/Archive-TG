@@ -14,7 +14,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 
 use crate::files::{repo_root, walk};
-use crate::process::{ProcessTree, random_hex, resolved, wait_for};
+use crate::process::{ProcessTree, resolved, wait_for};
 
 /// Copy a folder, with the files that its links point to.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
@@ -71,10 +71,9 @@ fn start_viewer(command: &mut Command, port: u16, limit: Duration) -> Result<Pro
     bail!("the viewer did not open its port in time")
 }
 
-/// Run the browser checks, then stop them and every browser, whatever the result.
-/// `folder` takes their temporary files, such as the profile of a browser.
-fn run_checks(command: &mut Command, folder: &Path, limit: Duration) -> Result<()> {
-    command.env("TMPDIR", folder);
+/// Run the browser checks, then stop their process group, whatever the result.
+/// Playwright starts each browser in a group of its own and closes it on SIGTERM.
+fn run_checks(command: &mut Command, limit: Duration) -> Result<()> {
     let mut checks = ProcessTree::spawn(command)?;
     let ended = wait_for(&mut checks.process, limit);
     let stopped = checks.stop();
@@ -102,7 +101,9 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
         .port();
-    let password = random_hex(24)?;
+    let mut secret = [0; 24];
+    getrandom::fill(&mut secret).map_err(|error| anyhow::anyhow!("no random bytes: {error}"))?;
+    let password: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
     let username = "demo-admin";
     let path = std::env::var_os("PATH").context("PATH is not set")?;
 
@@ -126,12 +127,6 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
     let mut viewer = start_viewer(&mut command, port, Duration::from_secs(90))?;
 
     let optional = |name| std::env::var_os(name).unwrap_or_default();
-    // A short path: a browser puts a socket in there, and the address of one is limited.
-    let browsers = if cfg!(unix) {
-        tempfile::tempdir_in("/tmp")?
-    } else {
-        tempfile::tempdir()?
-    };
     let mut node = Command::new("node");
     node.arg(repo_root().join("rust/parity/browser/demo.mjs"))
         .env_clear()
@@ -147,7 +142,7 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
         .env("PASSWORD", &password)
         .env("OUTPUT", &screenshots)
         .env("MEDIA", media.to_string());
-    let checked = run_checks(&mut node, browsers.path(), Duration::from_secs(200));
+    let checked = run_checks(&mut node, Duration::from_secs(200));
     let stopped = viewer.stop();
     viewer.close()?;
     checked.and(stopped)
@@ -156,23 +151,22 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::tests::{PROGRAM, folder, python_with, wait_until_ready};
-    use crate::process::{assert_none_running, running_from};
+    use crate::process::assert_none_running;
+    use crate::process::tests::{PROGRAM, folder, python_with};
 
-    /// Starts PROGRAM twice, once in a session of its own like a browser, and waits for both.
+    /// Starts PROGRAM twice and waits until both run.
     /// Then it ends with the status it was given, or never.
     const PARENT: &str = r#"
 import pathlib, subprocess, sys, time
 here = pathlib.Path(__file__).parent
-ready = [here / "ready-group", here / "ready-session"]
+ready = [here / "ready-1", here / "ready-2"]
 for path in ready:
-    alone = path == ready[1] and sys.argv[1] != "group"
-    subprocess.Popen([sys.executable, here / "program.py", path], start_new_session=alone)
+    subprocess.Popen([sys.executable, here / "program.py", path])
 while not all(path.exists() for path in ready):
     time.sleep(0.05)
-if sys.argv[2] == "hang":
+if sys.argv[1] == "hang":
     time.sleep(120)
-sys.exit(int(sys.argv[2]))
+sys.exit(int(sys.argv[1]))
 "#;
 
     fn free_port() -> u16 {
@@ -182,17 +176,12 @@ sys.exit(int(sys.argv[2]))
 
     /// Run `start` on a parent of two programs that ignore SIGTERM, and require `message`
     /// and no program after it. The limit is long enough for both to start.
-    fn leaves_nothing(
-        children: &str,
-        end: &str,
-        message: &str,
-        start: impl FnOnce(&mut Command, &Path) -> Result<()>,
-    ) {
+    fn leaves_nothing(end: &str, message: &str, start: impl FnOnce(&mut Command) -> Result<()>) {
         let tmp = folder(&[("program.py", PROGRAM), ("parent.py", PARENT)]);
         let parent = tmp.path().join("parent.py");
-        let mut command = python_with([parent.as_os_str(), children.as_ref(), end.as_ref()]);
-        let result = start(&mut command, tmp.path());
-        for name in ["ready-group", "ready-session"] {
+        let mut command = python_with([parent.as_os_str(), end.as_ref()]);
+        let result = start(&mut command);
+        for name in ["ready-1", "ready-2"] {
             assert!(tmp.path().join(name).exists(), "{name}: never started");
         }
         assert_none_running(tmp.path(), Duration::ZERO).unwrap();
@@ -203,37 +192,18 @@ sys.exit(int(sys.argv[2]))
     const LIMIT: Duration = Duration::from_secs(10);
 
     #[test]
-    fn checks_that_hang_leave_no_browser() {
+    fn checks_that_hang_leave_no_program() {
         let message = "did not finish in 10 seconds";
-        leaves_nothing("session", "hang", message, |command, folder| {
-            run_checks(command, folder, LIMIT)
-        });
+        leaves_nothing("hang", message, |command| run_checks(command, LIMIT));
     }
 
     #[test]
-    fn checks_that_fail_or_pass_early_leave_no_browser() {
+    fn checks_that_fail_or_pass_early_leave_no_program() {
         for (end, message) in [("3", "the browser checks failed"), ("0", "passed")] {
-            leaves_nothing("session", end, message, |command, folder| {
-                run_checks(command, folder, Duration::from_secs(60))
+            leaves_nothing(end, message, |command| {
+                run_checks(command, Duration::from_secs(60))
             });
         }
-    }
-
-    /// Another program may name the same folder: it is not ours, so it must keep running.
-    #[test]
-    fn checks_leave_a_program_alone_that_only_names_their_folder() {
-        let tmp = folder(&[("program.py", PROGRAM), ("parent.py", PARENT)]);
-        let args = ["program.py", "ready-other"].map(|name| tmp.path().join(name));
-        let mut other = ProcessTree::spawn(&mut python_with(&args)).unwrap();
-        wait_until_ready(&args[1], &mut other.process);
-        let before = running_from(tmp.path()).unwrap();
-        assert!(!before.is_empty(), "the other program names the folder");
-        let parent = tmp.path().join("parent.py");
-        let mut command = python_with([parent.as_os_str(), "session".as_ref(), "0".as_ref()]);
-        run_checks(&mut command, tmp.path(), Duration::from_secs(60)).unwrap();
-        assert!(tmp.path().join("ready-session").exists(), "never started");
-        assert_eq!(running_from(tmp.path()).unwrap(), before);
-        other.stop().unwrap();
     }
 
     #[test]
@@ -242,7 +212,7 @@ sys.exit(int(sys.argv[2]))
             ("hang", LIMIT, "did not open its port in time"),
             ("3", Duration::from_secs(60), "viewer failed to start"),
         ] {
-            leaves_nothing("group", end, message, |command, _| {
+            leaves_nothing(end, message, |command| {
                 start_viewer(command, free_port(), limit).map(drop)
             });
         }
