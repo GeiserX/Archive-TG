@@ -84,6 +84,7 @@ scenarios! {
     a_waiting_message_takes_only_the_draft_it_waits_for
     a_waiting_message_that_comes_again_takes_no_other_draft
     a_waiting_message_that_comes_with_another_header_takes_no_other_draft
+    a_message_that_waited_without_a_header_takes_no_draft_of_a_thread
     a_waiting_message_explains_no_other_draft_that_is_emptied
     a_message_that_waited_in_vain_takes_no_other_draft
     a_message_waits_as_long_as_the_state_of_its_draft_is_unknown
@@ -263,7 +264,7 @@ async fn a_live_draft_is_kept_and_its_loss_too(db: Database) {
     assert_eq!(list(&db, messages).await, "0");
 }
 
-/// The messages of the archive that took a draft.
+/// The messages of the archive that took a draft, or waited for one in vain.
 async fn consumed(db: &Database) -> String {
     let sql = "SELECT CAST(chat_id AS TEXT)||':'||CAST(message_id AS TEXT) FROM draft_consumptions
         ORDER BY chat_id,message_id";
@@ -1596,7 +1597,7 @@ async fn a_stored_draft_waits_until_its_state_is_known(db: Database) {
             let left = format!("{}|{}", drafts(&db).await, versions(&db).await);
             found.push(format!("{name}: {left} {}", consumed(&db).await));
             expected.push(match lost {
-                true => format!("{name}: cleared:{DRAFT}|initial:{DRAFT} "),
+                true => format!("{name}: cleared:{DRAFT}|initial:{DRAFT} 7:1"),
                 false => format!("{name}: | 7:1"),
             });
             run(&db, NOTHING).await;
@@ -1729,6 +1730,39 @@ async fn a_waiting_message_that_comes_with_another_header_takes_no_other_draft(d
         }
     }
     assert_eq!(found, expected);
+}
+
+/// The same text in both fields again, and the thread has an earlier version. The
+/// message comes without a reply header, so it waits for the draft of the main
+/// field. The owner discards that one, and the message waits no more. Only then it
+/// comes with its reply header. The thread keeps its draft with all versions.
+async fn a_message_that_waited_without_a_header_takes_no_draft_of_a_thread(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, SAVED).await;
+    let at = Utc::now().naive_utc() - TimeDelta::seconds(200);
+    let old = in_topic(SAVED, Some(5), text("old", at.and_utc().timestamp()));
+    l.draft(&old, &Peers::new(&[], &[]), at).await.unwrap();
+    type_same(&mut l, &BOTH).await;
+    let mut l = open(&db, &cfg, SAVED).await;
+    let named = comment(10);
+    let mut bare = named.clone();
+    bare.reply_to = None;
+    live(&mut l, vec![new(bare)]).await;
+    let state = text(DRAFT, i64::from(named.date) - 30);
+    live(&mut l, vec![in_topic(SAVED, Some(5), state).into()]).await;
+    let waits = l.unreconciled.bound(SAVED, 10);
+    assert_eq!(waits.map(|slot| slot.top), Some(0));
+    run(&db, "DELETE FROM drafts WHERE top_msg_id=0").await;
+    empty_field(&mut l, None).await;
+    assert!(l.unreconciled.waiting.is_empty());
+    let took = consumed(&db).await;
+    live(&mut l, vec![new(named)]).await;
+    let (fields, kept) = (list(&db, FIELDS).await, versions(&db).await);
+    assert_eq!(
+        format!("{took}|{fields}|{kept}"),
+        format!("100:10|100/5/0:active|initial:old,checkpoint:{DRAFT}")
+    );
+    assert!(l.unreconciled.waiting.is_empty());
 }
 
 /// The same start. The owner discards the draft of the thread, and Telegram then
@@ -1916,7 +1950,7 @@ async fn a_stale_update_tells_nothing_about_a_stored_draft(db: Database) {
                 found.push(format!("{name}: {left} {}", consumed(&db).await));
                 expected.push(match state {
                     "active" => format!("{name}: | 7:1"),
-                    _ => format!("{name}: cleared:{DRAFT}|initial:{DRAFT} "),
+                    _ => format!("{name}: cleared:{DRAFT}|initial:{DRAFT} 7:1"),
                 });
                 assert!(l.unreconciled.slots.is_empty(), "{name}");
                 assert!(l.unreconciled.waiting.is_empty(), "{name}");
@@ -2291,11 +2325,16 @@ async fn few_messages_wait_while_every_request_fails() {
     let waiting = l.unreconciled.waiting.iter().map(|m| m.id);
     assert!(waiting.eq(i64::from(left)..=i64::from(HOURS * MESSAGES)));
     assert_eq!(drafts(&db).await, format!("active:{DRAFT}"));
-    // The state comes at last. One message takes the draft, and none waits.
+    // The state comes at last. One message takes the draft, and none waits. The
+    // archive remembers each one that still waited, and none that left before.
     let then = Utc::now().timestamp() - 30;
     live(&mut l, vec![update(7, text(DRAFT, then)).into()]).await;
     assert_eq!(drafts(&db).await, "");
-    assert_eq!(consumed(&db).await, format!("7:{left}"));
+    let settled: Vec<_> = (left..=HOURS * MESSAGES)
+        .map(|id| format!("7:{id}"))
+        .collect();
+    assert_eq!(settled.len(), WAITING);
+    assert_eq!(consumed(&db).await, settled.join(","));
     assert!(l.unreconciled.waiting.is_empty());
 }
 

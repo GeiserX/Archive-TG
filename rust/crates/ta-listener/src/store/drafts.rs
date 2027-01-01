@@ -518,9 +518,9 @@ impl Listener<'_> {
 
     /// No draft fits this message. If it waited for one, it goes on waiting while
     /// that draft is there and has no known state. After that, nothing in memory
-    /// tells which field it waited for, and Telegram can send it again. So the
-    /// archive remembers it, or it would take the draft of another field. A
-    /// message with only one field has no other.
+    /// tells which field it waited for, and Telegram can send it again, also with
+    /// another reply header. So the archive remembers it, or it would take the
+    /// draft of another field.
     async fn took_nothing(&self, mut tx: Tx, sent: &Outgoing) -> Result<Taken> {
         let a = self.account_id();
         let Some(slot) = sent.bound else {
@@ -529,12 +529,10 @@ impl Listener<'_> {
         if self.unreconciled.slots.contains(&slot) && tx.draft(a, slot).await?.is_some() {
             return Ok(Taken::Waits(slot));
         }
-        if sent.fields.len() > 1 {
-            // It can have waited for days.
-            let now = sent.at.max(ta_clock::now().naive_utc());
-            tx.spend(a, sent.chat, (sent.id, sent.date), now).await?;
-            tx.commit().await?;
-        }
+        // It can have waited for days.
+        let now = sent.at.max(ta_clock::now().naive_utc());
+        tx.spend(a, sent.chat, (sent.id, sent.date), now).await?;
+        tx.commit().await?;
         Ok(Taken::Nothing)
     }
 

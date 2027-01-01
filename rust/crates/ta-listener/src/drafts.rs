@@ -315,17 +315,6 @@ impl Unreconciled {
         sent.and_then(|m| m.bound)
     }
 
-    /// Telegram can send a waiting message again with another reply header or none.
-    /// The fields of every delivery count, or the message would seem to have one.
-    fn join_fields(&mut self, chat: i64, id: i64, fields: &mut Vec<Slot>) {
-        let mut waiting = self.waiting.iter_mut();
-        if let Some(m) = waiting.find(|m| (m.chat, m.id) == (chat, id)) {
-            fields.retain(|field| !m.fields.contains(field));
-            m.fields.append(fields);
-            fields.clone_from(&m.fields);
-        }
-    }
-
     /// Over the limit, the oldest message leaves and its draft stays for now. When
     /// Telegram tells that this draft is gone, the archive can still have the
     /// message.
@@ -544,17 +533,17 @@ impl Listener<'_> {
         at: NaiveDateTime,
     ) -> Result<()> {
         let (chat, id) = (marked(&m.peer_id), i64::from(m.id));
-        let mut fields = Sent::of(m).fields(chat, self.owner);
+        let fields = Sent::of(m).fields(chat, self.owner);
         for field in &fields {
             if !self.follows_draft(*field, true, peers).await? {
                 return Ok(());
             }
         }
-        self.unreconciled.join_fields(chat, id, &mut fields);
         let sent = Outgoing {
             chat,
             fields,
-            // Telegram can send a message again while it waits for one draft.
+            // Telegram can send a message again while it waits for one draft, also
+            // with another reply header.
             bound: self.unreconciled.bound(chat, id),
             text: driver::plain(m),
             id,
