@@ -78,6 +78,8 @@ scenarios! {
     a_dated_clear_keeps_the_date_of_its_draft
     a_late_draft_does_not_undo_a_dated_clear
     a_date_from_the_list_limits_the_message
+    a_dated_clear_takes_only_a_message_just_before_it
+    a_stored_draft_waits_until_its_state_is_known
     an_earlier_date_from_the_list_corrects_a_known_one
     a_sent_message_of_an_unknown_type_obeys_the_exclusions
     a_sent_message_takes_no_draft_after_its_chat_was_removed
@@ -91,6 +93,16 @@ async fn open<'a>(db: &Database, config: &'a Config, owner: i64) -> Listener<'a>
     Listener::open(db.clone(), config.for_account(1).unwrap(), owner)
         .await
         .unwrap()
+}
+
+/// A listener to which Telegram has told the state of every stored draft.
+async fn informed<'a>(db: &Database, config: &'a Config, owner: i64) -> Listener<'a> {
+    let mut l = open(db, config, owner).await;
+    let stored = l.stored_drafts().await.unwrap();
+    l.known
+        .slots
+        .extend(stored.into_iter().map(|(slot, _)| slot));
+    l
 }
 
 fn peer(chat: i64) -> e::Peer {
@@ -688,7 +700,7 @@ async fn a_sent_message_that_comes_again_takes_no_later_draft(db: Database) {
     assert_eq!(drafts(&db).await, lost);
     live(&mut l, vec![new(m.clone())]).await;
     assert_eq!(drafts(&db).await, lost);
-    live(&mut open(&db, &cfg, 100).await, vec![new(m)]).await;
+    live(&mut informed(&db, &cfg, 100).await, vec![new(m)]).await;
     assert_eq!(drafts(&db).await, lost);
     assert_eq!(versions(&db).await, format!("initial:{DRAFT}"));
     assert_eq!(consumed(&db).await, "7:1");
@@ -727,7 +739,7 @@ async fn a_message_takes_no_draft_that_was_just_discarded(db: Database) {
     let m = sent(7, 1, DRAFT);
     live(&mut open(&db, &off, 100).await, vec![new(m.clone())]).await;
     // The request goes out now, so no change counts yet.
-    let mut l = open(&db, &cfg, 100).await;
+    let mut l = informed(&db, &cfg, 100).await;
     let then = Utc::now().timestamp() - 60;
     let answer = all(vec![update(7, text(DRAFT, then))]);
     let at = Utc::now().naive_utc();
@@ -860,7 +872,7 @@ async fn a_longer_retention_brings_no_forgotten_message_back(db: Database) {
             assert_eq!(consumed(&db).await, "");
             let before = floor(&db).await;
             drop(l);
-            let mut l = open(&db, &longer, SAVED).await;
+            let mut l = informed(&db, &longer, SAVED).await;
             // This sweep forgets less than the last one.
             let took = "INSERT INTO draft_consumptions(account_id,chat_id,message_id,consumed_at)
                 VALUES(1,7,1,'1900-01-01 00:00:00.000000')";
@@ -979,7 +991,7 @@ async fn a_message_older_than_the_draft_is_another_one(db: Database) {
             }
             let mut m = sent(7, 1, DRAFT);
             m.date = i32::try_from(saved.and_utc().timestamp() + second).unwrap();
-            let mut l = open(&db, &cfg, SAVED).await;
+            let mut l = informed(&db, &cfg, SAVED).await;
             let at = Utc::now().naive_utc();
             if path == "live" {
                 live(&mut l, vec![new(m)]).await;
@@ -1055,7 +1067,7 @@ async fn an_answer_on_its_way_brings_no_sent_draft_back(db: Database) {
     type_at(&mut open(&db, &cfg, 100).await, 7, DRAFT, -60).await;
     // The request goes out now, so no change counts yet. Telegram answers with
     // the draft, and before the answer is stored the message goes out.
-    let mut l = open(&db, &cfg, 100).await;
+    let mut l = informed(&db, &cfg, 100).await;
     let then = Utc::now().timestamp() - 60;
     let answer = all(vec![update(7, text(DRAFT, then))]);
     live(&mut l, vec![new(sent(7, 1, DRAFT))]).await;
@@ -1302,7 +1314,7 @@ async fn a_draft_that_is_excluded_later_stays(db: Database) {
                     ("LISTEN_NEW_MESSAGES", new_messages),
                     filter,
                 ]);
-                let mut l = open(&db, &cfg, SAVED).await;
+                let mut l = informed(&db, &cfg, SAVED).await;
                 if path == "sent" {
                     let mut m = sent(chat, 1, DRAFT);
                     m.reply_to = top.map(|top| answer(top, true));
@@ -1487,6 +1499,105 @@ async fn a_late_draft_does_not_undo_a_dated_clear(db: Database) {
     assert_eq!(drafts(&db).await, "active:new");
 }
 
+/// Seconds after the draft was saved. Telegram emptied it at 60, and the archive
+/// already has the message. The list and the live update count the same one.
+async fn a_dated_clear_takes_only_a_message_just_before_it(db: Database) {
+    let (cfg, off) = (on(), config(&[]));
+    let (mut found, mut expected) = (vec![], vec![]);
+    for path in ["list", "live"] {
+        for (second, lost) in [(44, true), (45, false), (60, false), (61, true)] {
+            let noon = i32::try_from(Utc::now().timestamp()).unwrap() - 90;
+            let mut l = open(&db, &cfg, 100).await;
+            let draft = text(DRAFT, noon.into());
+            live(&mut l, vec![update(7, draft).into()]).await;
+            let m = sent_at(noon + second);
+            live(&mut open(&db, &off, 100).await, vec![new(m)]).await;
+            let gone = update(7, emptied(noon + 60));
+            if path == "live" {
+                live(&mut l, vec![gone.into()]).await;
+            } else {
+                l.drafts = crate::drafts::Lists::default();
+                let at = Utc::now().naive_utc();
+                l.apply_drafts(&all(vec![gone]), at).await.unwrap();
+            }
+            let left = format!("{}|{}", drafts(&db).await, versions(&db).await);
+            found.push(format!("{path} {second}: {left}"));
+            expected.push(match lost {
+                true => format!("{path} {second}: cleared:{DRAFT}|initial:{DRAFT}"),
+                false => format!("{path} {second}: |"),
+            });
+            run(&db, NOTHING).await;
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// The listener starts again with a draft that it stored at 0 seconds. A message
+/// with the same text comes before Telegram told what became of the draft.
+async fn a_stored_draft_waits_until_its_state_is_known(db: Database) {
+    let before = on();
+    let (mut found, mut expected) = (vec![], vec![]);
+    let active = |noon: i32| Some(text(DRAFT, noon.into()));
+    for (new_messages, stored) in [("true", "active"), ("false", "active"), ("true", "cleared")] {
+        let cfg = config(&[
+            ("LISTEN_DRAFTS", "true"),
+            ("LISTEN_NEW_MESSAGES", new_messages),
+        ]);
+        for (case, second, lost) in [
+            // Telegram emptied it at 10 seconds, so a message at 40 is another one.
+            ("list, emptied", 40, true),
+            ("live, emptied", 40, true),
+            ("list, emptied", 5, false),
+            ("live, emptied", 5, false),
+            ("list, gone", 5, false),
+            ("live, gone", 5, false),
+            ("list, active", 40, false),
+            ("live, active", 40, false),
+        ] {
+            let noon = noon();
+            let mut l = open(&db, &before, 100).await;
+            let draft = update(7, active(noon).unwrap());
+            live(&mut l, vec![draft.into()]).await;
+            if stored == "cleared" {
+                live(&mut l, vec![update(7, empty()).into()]).await;
+            }
+            let mut l = open(&db, &cfg, 100).await;
+            // Telegram can send a message twice.
+            for _ in 0..2 {
+                live(&mut l, vec![new(sent_at(noon + second))]).await;
+            }
+            let name = format!("{new_messages} {stored} {case} {second}");
+            let left = format!("{}|{}", drafts(&db).await, versions(&db).await);
+            assert_eq!(left, format!("{stored}:{DRAFT}|initial:{DRAFT}"), "{name}");
+            assert_eq!(consumed(&db).await, "", "{name}");
+
+            let (path, state) = case.split_once(", ").unwrap();
+            let state = match state {
+                "emptied" => Some(emptied(noon + 10)),
+                "active" => active(noon),
+                _ if path == "live" => Some(empty()),
+                _ => None,
+            };
+            let told = state.map(|state| update(7, state));
+            if path == "live" {
+                live(&mut l, vec![told.unwrap().into()]).await;
+            } else {
+                let list_of = all(told.into_iter().collect());
+                let at = Utc::now().naive_utc();
+                l.apply_drafts(&list_of, at).await.unwrap();
+            }
+            let left = format!("{}|{}", drafts(&db).await, versions(&db).await);
+            found.push(format!("{name}: {left} {}", consumed(&db).await));
+            expected.push(match lost {
+                true => format!("{name}: cleared:{DRAFT}|initial:{DRAFT} "),
+                false => format!("{name}: | 7:1"),
+            });
+            run(&db, NOTHING).await;
+        }
+    }
+    assert_eq!(found, expected);
+}
+
 /// Telegram lists the draft as empty, with the date of that. The archive can
 /// already know that it is gone, but not when.
 async fn a_date_from_the_list_limits_the_message(db: Database) {
@@ -1637,12 +1748,12 @@ async fn a_sent_message_of_an_unknown_type_obeys_the_exclusions(db: Database) {
                 ];
                 pairs.extend(&filters);
                 let cfg = config(&pairs);
-                let mut l = open(&db, &cfg, SAVED).await;
+                let mut l = informed(&db, &cfg, SAVED).await;
                 if before != "nothing" {
                     live(&mut l, vec![new(sent(GROUP, 1, "ok"))]).await;
                 }
                 if before == "a message and a restart" {
-                    l = open(&db, &cfg, SAVED).await;
+                    l = informed(&db, &cfg, SAVED).await;
                 }
                 live(&mut l, vec![new(sent(GROUP, 2, DRAFT))]).await;
                 let status = list(&db, "SELECT status FROM drafts").await;
@@ -1707,13 +1818,61 @@ async fn a_failed_request_waits_for_the_next_one() {
     let requests = lists.requests(mock.backup());
     let log = ta_say::capture();
     let start = tokio::time::Instant::now();
-    let list = tokio::select! {
+    let answer = tokio::select! {
         () = requests => unreachable!(),
-        list = lists.answers.recv() => list.unwrap(),
+        answer = lists.answers.recv() => answer.unwrap(),
     };
-    assert_eq!(list.drafts.len(), 1);
+    assert_eq!(answer.0.drafts.len(), 1);
     assert_eq!(start.elapsed(), crate::drafts::REFRESH);
     let lines = log.take();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("Could not read the drafts from Telegram"));
+}
+
+/// One envelope takes longer than the time between two requests. The answer that
+/// waits for it is older than what the envelope changed.
+#[tokio::test]
+async fn an_answer_that_waits_long_brings_no_sent_draft_back() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let db = sqlite().await;
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    type_at(&mut l, 7, DRAFT, -60).await;
+    let then = Utc::now().timestamp() - 60;
+    let calls = AtomicUsize::new(0);
+    let mock = ta_telegram::mock::Mock::new(|_: &[u8]| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok(e::Updates::from(t::Updates {
+            updates: vec![update(7, text(DRAFT, then)).into()],
+            users: vec![],
+            chats: vec![],
+            date: 1,
+            seq: 0,
+        })
+        .to_bytes())
+    });
+    let requests = l.drafts.requests(mock.backup());
+    tokio::pin!(requests);
+    let soon = Duration::from_millis(100);
+    assert!(tokio::time::timeout(soon, &mut requests).await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    live(&mut l, vec![new(sent(7, 1, DRAFT))]).await;
+    assert_eq!(drafts(&db).await, "");
+    // The next request is due while the first answer waits, and again while the
+    // listener stores it.
+    let long = crate::drafts::REFRESH * 2;
+    tokio::time::pause();
+    assert!(tokio::time::timeout(long, &mut requests).await.is_err());
+    let answer = l.drafts.answers.recv().await.unwrap();
+    assert!(tokio::time::timeout(long, &mut requests).await.is_err());
+    tokio::time::resume();
+    let at = Utc::now().naive_utc();
+    l.apply_drafts(&answer.0, at).await.unwrap();
+    assert_eq!(drafts(&db).await, "");
+    assert_eq!(versions(&db).await, "");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    // The answer is stored, so the next request goes out.
+    drop(answer);
+    assert!(tokio::time::timeout(soon, &mut requests).await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }

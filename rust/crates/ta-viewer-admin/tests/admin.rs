@@ -2024,7 +2024,8 @@ async fn postgres_drafts_are_listed_read_and_discarded() {
     db.migrate().await.unwrap();
     drafts_are_listed_read_and_discarded(db.clone()).await;
     a_discard_waits_for_the_listener(db.clone(), &pool).await;
-    two_discards_at_once_are_logged_once(db).await;
+    two_discards_at_once_are_logged_once(db.clone()).await;
+    versions_and_header_are_of_one_moment(db).await;
     pool.close().await;
 }
 
@@ -2085,6 +2086,90 @@ async fn two_discards_at_once_are_logged_once(db: Database) {
 async fn sqlite_two_discards_at_once_are_logged_once() {
     let (pool, _) = setup().await;
     two_discards_at_once_are_logged_once(Database::Sqlite(pool)).await;
+}
+
+/// The listener stores a new text and its version after the viewer has read the
+/// draft and before it reads the versions. The answer shows the old state.
+async fn versions_and_header_are_of_one_moment(db: Database) {
+    let run = async |sql: &'static str| {
+        match &db {
+            Database::Sqlite(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+            Database::Postgres(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+        }
+        .unwrap();
+    };
+    run("INSERT INTO chats(account_id,id,ref,type,title,last_synced_message_id) VALUES
+            (1,71,'moment','private','Moment',0);
+        INSERT INTO drafts(account_id,chat_id,status,latest_text,created_at,updated_at) VALUES
+            (1,71,'active','old','2026-01-01 00:00:00','2026-01-01 00:00:00');
+        INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at) VALUES
+            (1,71,'old',3,'initial','2026-01-01 00:00:00','2026-01-08 00:00:00')")
+    .await;
+    let app = router(db.clone()).layer(Extension(master()));
+    let path = "/api/drafts/versions?account_id=1&chat_id=71";
+    let write = run("BEGIN;
+        UPDATE drafts SET latest_text='new' WHERE chat_id=71;
+        INSERT INTO draft_versions(account_id,chat_id,text,char_count,reason,captured_at,expires_at) VALUES
+            (1,71,'new',3,'checkpoint','2026-01-02 00:00:00','2026-01-09 00:00:00');
+        COMMIT");
+    let wait = std::time::Duration::from_millis(500);
+    let answer = match &db {
+        // A database in memory has one connection, and whoever asks for it waits
+        // in line. So the write comes as soon as the viewer gives it back.
+        Database::Sqlite(pool) => {
+            let held = pool.acquire().await.unwrap();
+            let (read, write) = (get(&app, path), write);
+            tokio::pin!(read, write);
+            assert!(tokio::time::timeout(wait, &mut read).await.is_err());
+            assert!(tokio::time::timeout(wait, &mut write).await.is_err());
+            drop(held);
+            tokio::join!(read, write).0
+        }
+        // Only the read of the draft needs the title, and it waits there for the
+        // lock. What is stored meanwhile is new for the read of the versions.
+        Database::Postgres(pool) => {
+            run("ALTER TABLE chats RENAME TO chats_table;
+                CREATE FUNCTION wait_for_test(title text) RETURNS text LANGUAGE plpgsql AS
+                    'BEGIN PERFORM pg_advisory_xact_lock(71); RETURN title; END';
+                CREATE VIEW chats AS SELECT account_id,id,ref,username,first_name,last_name,
+                    CAST(wait_for_test(title) AS VARCHAR(255)) AS title FROM chats_table")
+            .await;
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock(71)")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            let read = get(&app, path);
+            tokio::pin!(read);
+            assert!(tokio::time::timeout(wait, &mut read).await.is_err());
+            write.await;
+            held.commit().await.unwrap();
+            let answer = read.await;
+            run("DROP VIEW chats; DROP FUNCTION wait_for_test;
+                ALTER TABLE chats_table RENAME TO chats")
+            .await;
+            answer
+        }
+    };
+    let state = |answer: &Value| {
+        let versions = answer["versions"].as_array().unwrap().len();
+        let draft = &answer["draft"];
+        (
+            draft["latest_text"].clone(),
+            draft["version_count"].clone(),
+            versions,
+        )
+    };
+    assert_eq!(state(&answer), (json!("old"), json!(1), 1));
+    // The write is there, so the answer above could have been a mixture.
+    let answer = get(&app, path).await;
+    assert_eq!(state(&answer), (json!("new"), json!(2), 2));
+}
+
+#[tokio::test]
+async fn sqlite_versions_and_header_are_of_one_moment() {
+    let (pool, _) = setup().await;
+    versions_and_header_are_of_one_moment(Database::Sqlite(pool)).await;
 }
 
 /// The listener holds the lock of the account while it writes a draft and its

@@ -24769,8 +24769,10 @@
                     draftsRequest++
                     drafts.value = drafts.value.filter(d => draftKey(d) !== draftKey(draft))
                     showToast(t('Draft discarded'))
-                    if (draftView.value) backFromDrafts()
-                    else if (draftsOpen.value) nextTick(() => draftsDialog.value?.focus())
+                    // Meanwhile the owner can have opened another draft, which stays.
+                    const open = draftView.value
+                    if (open && draftKey(open) === draftKey(draft)) backFromDrafts()
+                    else if (!open && draftsOpen.value) nextTick(() => draftsDialog.value?.focus())
                 }
                 // The menu shows its Drafts row only while there are drafts, and the
                 // first one can be in a chat that is not open.

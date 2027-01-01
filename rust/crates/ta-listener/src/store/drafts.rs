@@ -2,7 +2,9 @@
 //! Drafts and their versions. They stay out of `messages`, so no search,
 //! export, statistic or share link can show them.
 use super::*;
-use crate::drafts::{JUST_SENT, Newest, Reason, Sent, Slot, Text, freeze, surplus, was_sent};
+use crate::drafts::{
+    JUST_SENT, Newest, Outgoing, Reason, Sent, Slot, Taken, Text, freeze, surplus, was_sent,
+};
 use chrono::TimeDelta;
 use std::ops::RangeInclusive;
 use ta_config::ChatKind;
@@ -363,11 +365,12 @@ impl Listener<'_> {
         Ok(true)
     }
 
-    /// Telegram no longer holds this draft. If the archive has it as a message
-    /// that was sent after the draft was saved, and at most `within` before the
-    /// draft disappeared, it goes away. Otherwise the text stays for the retention.
-    /// `date` is when Telegram says it disappeared. No later message counts then.
-    /// It can come after the draft is already cleared, and is still noted.
+    /// Telegram no longer holds this draft. If the archive has the message that it
+    /// became, it goes away. Otherwise the text stays for the retention. `date` is
+    /// when Telegram says it disappeared, and `sent_between` then tells which
+    /// message counts. Without it, one counts that was sent after the draft was
+    /// saved and at most `within` before now. The date can come after the draft is
+    /// already cleared, and is still noted.
     pub(crate) async fn clear_draft(
         &self,
         s: Slot,
@@ -402,11 +405,12 @@ impl Listener<'_> {
             return Ok(true);
         }
         let text = &held.latest_text;
-        let since = (*held.sent_between().start())
-            .max(date.unwrap_or(at) - within)
-            .max(self.sent_cutoff(&mut tx, at).await?);
+        let (mut since, until) = sent_between(held.draft_date, date, held.updated_at).into_inner();
+        if date.is_none() {
+            since = since.max(at - within);
+        }
         let place = (a, self.owner);
-        let between = since..=date.unwrap_or(NEVER);
+        let between = since.max(self.sent_cutoff(&mut tx, at).await?)..=until;
         if let Some(message) = tx.sent_draft(place, s, text, between).await? {
             let deleted = tx.consume_draft(a, s, message, at).await?;
             tx.commit().await?;
@@ -449,26 +453,19 @@ impl Listener<'_> {
         Ok(true)
     }
 
-    /// Delete the draft of a chat that became the message `id` with the text
-    /// `sent`: the one in the first of these fields that has this text. Returns
-    /// that field. A message that already took a draft deletes nothing, and
-    /// neither does one that is older than the retention or than what the sweep
-    /// forgot.
-    pub(crate) async fn drop_sent_draft(
-        &self,
-        chat: i64,
-        fields: &[Slot],
-        sent: &str,
-        (id, date): (i64, Time),
-        at: Time,
-    ) -> Result<Option<Slot>> {
-        let a = self.account_id();
+    /// Delete the draft of a chat that became this message: the one in the first
+    /// of its fields that has its text. If the state of that field is not known
+    /// yet, the message waits. A message that already took a draft deletes
+    /// nothing, and neither does one that is older than the retention or than what
+    /// the sweep forgot.
+    pub(crate) async fn drop_sent_draft(&self, sent: &Outgoing) -> Result<Taken> {
+        let (a, at, date) = (self.account_id(), sent.at, sent.date);
         type Row = (i64, i64, String, Option<Time>, Option<Time>, Time);
         // The lock comes first: the owner can discard this draft in the viewer
         // at the same moment.
         let mut tx = self.writer().await?;
         if date < self.sent_cutoff(&mut tx, at).await? {
-            return Ok(None);
+            return Ok(Taken::Nothing);
         }
         let held: Vec<Row> = rows!(
             &mut tx,
@@ -478,9 +475,9 @@ impl Listener<'_> {
                AND NOT EXISTS(SELECT 1 FROM draft_consumptions c
                 WHERE c.account_id=$1 AND c.chat_id=$2 AND c.message_id=$4)",
             a,
-            chat,
+            sent.chat,
             Stamp(at - SENT_AFTER),
-            id
+            sent.id
         );
         // An old message that arrives again does not take a newer draft away, and
         // one that was sent after Telegram emptied the draft does not take it.
@@ -489,15 +486,22 @@ impl Listener<'_> {
                 .any(|(top, peer, text, draft_date, cleared_at, updated_at)| {
                     (field.top, field.peer) == (*top, *peer)
                         && sent_between(*draft_date, *cleared_at, *updated_at).contains(&date)
-                        && was_sent(text, sent)
+                        && was_sent(text, &sent.text)
                 })
         };
-        let Some(&slot) = fields.iter().find(has_text) else {
-            return Ok(None);
+        let Some(&slot) = sent.fields.iter().find(has_text) else {
+            return Ok(Taken::Nothing);
         };
-        let deleted = tx.consume_draft(a, slot, (id, date), at).await?;
+        if !self.known.slots.contains(&slot) {
+            return Ok(Taken::Waits);
+        }
+        let deleted = tx.consume_draft(a, slot, (sent.id, date), at).await?;
         tx.commit().await?;
-        Ok(deleted.then_some(slot))
+        Ok(if deleted {
+            Taken::Draft(slot)
+        } else {
+            Taken::Nothing
+        })
     }
 
     /// The types that a chat can have. An update does not always tell the type,

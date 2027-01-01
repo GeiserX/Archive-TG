@@ -199,7 +199,7 @@ impl<'a> Listener<'a> {
                                     // them between envelopes, keeping the windows.
                                     reload(self, &scope).await;
                                 }
-                                Some(list) = self.drafts.answers.recv() => {
+                                Some((list, _turn)) = self.drafts.answers.recv() => {
                                     let at = Utc::now().naive_utc();
                                     let mut retry = Retry::new(S::PAUSES);
                                     while let Err(e) = self.apply_drafts(&list, at).await {

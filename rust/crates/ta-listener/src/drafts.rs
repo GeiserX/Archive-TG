@@ -15,7 +15,7 @@ use ta_config::CaptureDecision;
 use ta_db::{Database, clean};
 use ta_telegram::{Backup, Drafts, tl::enums as e, tl::types as t};
 use tokio::{
-    sync::mpsc,
+    sync::{self, mpsc},
     time::{Duration, sleep},
 };
 use wire::{Message, Peers, marked};
@@ -259,7 +259,43 @@ fn common<'a>(a: impl Iterator<Item = &'a char>, b: impl Iterator<Item = &'a cha
     a.zip(b).take_while(|(a, b)| a == b).count()
 }
 
+/// A message that the account sent, to compare with the stored drafts.
+#[derive(Clone)]
+pub(crate) struct Outgoing {
+    pub chat: i64,
+    /// The fields it can come from, the likeliest first.
+    pub fields: Vec<Slot>,
+    pub text: String,
+    pub id: i64,
+    /// When Telegram says it was sent.
+    pub date: NaiveDateTime,
+    /// When the listener got it.
+    pub at: NaiveDateTime,
+}
+
+/// What a sent message does to the stored drafts.
+pub(crate) enum Taken {
+    Nothing,
+    /// Its draft is there, but Telegram did not tell its state yet.
+    Waits,
+    Draft(Slot),
+}
+
+/// What Telegram told about the stored drafts since this listener started.
+#[derive(Default)]
+pub(crate) struct Known {
+    /// The fields with a known state. Telegram can have emptied the draft of any
+    /// other one while nobody listened, and a later message with its text is then
+    /// another message. So no message takes the draft of such a field.
+    pub slots: HashSet<Slot>,
+    /// The messages that take their draft when its state is known, if they fit.
+    waiting: Vec<Outgoing>,
+}
+
 type Changed = Arc<Mutex<HashSet<Slot>>>;
+/// The listed drafts, and the turn of their request. Hold both until the drafts
+/// are stored.
+type Answer = (Drafts, sync::OwnedMutexGuard<()>);
 
 fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -270,8 +306,11 @@ pub(crate) struct Lists {
     /// The drafts that changed since the last request. Its answer can be older
     /// than these changes, so it does not touch them.
     changed: Changed,
-    ask: mpsc::Sender<Drafts>,
-    pub answers: mpsc::Receiver<Drafts>,
+    /// One request at a time, until its answer is stored. An envelope can take
+    /// longer than `REFRESH`, and the next request forgets what has changed.
+    turn: Arc<sync::Mutex<()>>,
+    ask: mpsc::Sender<Answer>,
+    pub answers: mpsc::Receiver<Answer>,
 }
 
 impl Default for Lists {
@@ -279,6 +318,7 @@ impl Default for Lists {
         let (ask, answers) = mpsc::channel(1);
         Self {
             changed: Arc::default(),
+            turn: Arc::default(),
             ask,
             answers,
         }
@@ -295,12 +335,14 @@ impl Lists {
     /// only this answer.
     pub fn requests<'b>(&self, reader: Backup<'b>) -> impl Future<Output = ()> + use<'b> {
         let (changed, ask) = (self.changed.clone(), self.ask.clone());
+        let turns = self.turn.clone();
         async move {
             loop {
+                let turn = turns.clone().lock_owned().await;
                 locked(&changed).clear();
                 match reader.get_all_drafts().await {
                     Ok(drafts) => {
-                        let _ = ask.send(drafts).await;
+                        let _ = ask.send((drafts, turn)).await;
                     }
                     Err(error) => ta_say::say!(
                         Warn,
@@ -363,7 +405,8 @@ impl Listener<'_> {
     ) -> Result<()> {
         let slot = Slot::of(update);
         self.drafts.touch([slot]);
-        self.apply_draft(slot, &update.draft, peers, at).await
+        self.apply_draft(slot, &update.draft, peers, at).await?;
+        self.take_waiting().await
     }
 
     async fn apply_draft(
@@ -386,6 +429,7 @@ impl Listener<'_> {
                     .await?
             }
         };
+        self.known.slots.insert(slot);
         self.tell_draft(slot.chat, changed);
         Ok(())
     }
@@ -432,13 +476,50 @@ impl Listener<'_> {
                 return Ok(());
             }
         }
-        let message = (i64::from(m.id), wire::date(m.date));
-        let taken = self
-            .drop_sent_draft(chat, &fields, &driver::plain(m), message, at)
-            .await?;
-        // Only this field changed. A draft on its way for another one is news.
-        self.drafts.touch(taken);
-        self.tell_draft(chat, taken.is_some());
+        let sent = Outgoing {
+            chat,
+            fields,
+            text: driver::plain(m),
+            id: i64::from(m.id),
+            date: wire::date(m.date),
+            at,
+        };
+        self.take_draft(&sent).await
+    }
+
+    async fn take_draft(&mut self, sent: &Outgoing) -> Result<()> {
+        match self.drop_sent_draft(sent).await? {
+            Taken::Nothing => {}
+            Taken::Waits => {
+                let waiting = &mut self.known.waiting;
+                // Telegram can send a message again.
+                if !waiting
+                    .iter()
+                    .any(|m| (m.chat, m.id) == (sent.chat, sent.id))
+                {
+                    waiting.push(sent.clone());
+                }
+            }
+            Taken::Draft(slot) => {
+                // Only this field changed. A draft on its way for another one is news.
+                self.drafts.touch([slot]);
+                self.tell_draft(slot.chat, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Try the waiting messages again. One whose draft still has no known state
+    /// goes on waiting, and so does everything after a failure.
+    async fn take_waiting(&mut self) -> Result<()> {
+        let mut waiting = std::mem::take(&mut self.known.waiting).into_iter();
+        while let Some(sent) = waiting.next() {
+            if let Err(error) = self.take_draft(&sent).await {
+                self.known.waiting.push(sent);
+                self.known.waiting.extend(waiting);
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
@@ -471,12 +552,14 @@ impl Listener<'_> {
             let date = emptied.get(&slot).copied().flatten();
             // Only an earlier date says more about a draft with a known end.
             if known.is_some_and(|known| date.is_none_or(|date| date >= known)) {
+                self.known.slots.insert(slot);
                 continue;
             }
             let cleared = self.draft_missing(slot, date, &peers, at).await;
             self.draft_refused(cleared)?;
         }
-        Ok(())
+        let taken = self.take_waiting().await;
+        self.draft_refused(taken)
     }
 
     /// Telegram's list has no text for this draft, and maybe says since when.
@@ -490,6 +573,7 @@ impl Listener<'_> {
         if self.follows_draft(slot, false, peers).await? {
             let kept = self.draft_retention();
             let changed = self.clear_draft(slot, date, kept, at).await?;
+            self.known.slots.insert(slot);
             self.tell_draft(slot.chat, changed);
         }
         Ok(())

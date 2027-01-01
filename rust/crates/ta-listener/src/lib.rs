@@ -153,6 +153,7 @@ pub struct Listener<'a> {
     lookup: Option<SenderLookup>,
     files: downloads::Queue<'a>,
     drafts: drafts::Lists,
+    known: drafts::Known,
     scope: Arc<tokio::sync::Notify>,
     // The envelope the source still holds after a failure, and its receipt time.
     receipt: Option<(u64, Receipt)>,
@@ -277,6 +278,7 @@ impl<'a> Listener<'a> {
             names,
             lookup: Some(lookup),
             drafts: drafts::Lists::default(),
+            known: drafts::Known::default(),
             scope: Arc::default(),
             receipt: None,
             opened: Receipt::new(attached),

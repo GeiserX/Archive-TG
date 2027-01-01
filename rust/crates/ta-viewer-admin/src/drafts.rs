@@ -81,6 +81,12 @@ struct Slot {
     peer: i64,
 }
 
+impl Slot {
+    fn find(self) -> [Option<i64>; 4] {
+        [self.account, self.chat, self.top, self.peer].map(Some)
+    }
+}
+
 fn numbers<const N: usize>(params: &Params, names: [&str; N]) -> Result<[Option<i64>; N]> {
     let mut errors = Vec::new();
     let found = names.map(|name| ta_scope::query::number(params, name, None, None, &mut errors));
@@ -107,14 +113,13 @@ fn slot(params: &Params) -> Result<Slot> {
     })
 }
 
-/// The drafts of all chats that DISPLAY_CHAT_IDS shows, newest first. A chat
-/// name comes only from the same account's own copy of the chat.
-async fn read(db: &Database, user: &Principal, find: [Option<i64>; 4]) -> Result<Vec<Draft>> {
-    let [account, chat, top, peer] = find;
-    let rows: Vec<Draft> = with_pool!(*db, pool, {
-        crate::retry(|| {
-            sqlx::query_as(
-                "SELECT CAST(d.account_id AS BIGINT) AS account_id,d.chat_id,c.ref AS chat_ref,c.title,
+/// The drafts of all chats, newest first. A chat name comes only from the same
+/// account's own copy of the chat.
+macro_rules! drafts {
+    ($find:expr, $from:expr) => {{
+        let [account, chat, top, peer]: [Option<i64>; 4] = $find;
+        sqlx::query_as::<_, Draft>(
+            "SELECT CAST(d.account_id AS BIGINT) AS account_id,d.chat_id,c.ref AS chat_ref,c.title,
                     c.username,c.first_name,c.last_name,d.top_msg_id,d.saved_peer_id,d.status,
                     d.latest_text,d.reply_to_json,d.updated_at,d.cleared_at,d.expires_at,
                     (SELECT COUNT(*) FROM draft_versions v WHERE v.account_id=d.account_id
@@ -124,20 +129,24 @@ async fn read(db: &Database, user: &Principal, find: [Option<i64>; 4]) -> Result
                  WHERE ($1 IS NULL OR d.account_id=$1) AND ($2 IS NULL OR d.chat_id=$2)
                     AND ($3 IS NULL OR d.top_msg_id=$3) AND ($4 IS NULL OR d.saved_peer_id=$4)
                  ORDER BY d.updated_at DESC,d.account_id,d.chat_id,d.top_msg_id,d.saved_peer_id",
-            )
-            .bind(account)
-            .bind(chat)
-            .bind(top)
-            .bind(peer)
-            .fetch_all(pool)
-        })
-        .await?
-    });
-    let shown = |d: &Draft| {
-        let name = d.chat_ref.as_deref().unwrap_or_default();
-        user.scope.allows(d.account_id, d.chat_id, name)
-    };
-    Ok(rows.into_iter().filter(shown).collect())
+        )
+        .bind(account)
+        .bind(chat)
+        .bind(top)
+        .bind(peer)
+        .fetch_all($from)
+    }};
+}
+
+/// Whether DISPLAY_CHAT_IDS shows the chat of this draft.
+fn shown(user: &Principal, d: &Draft) -> bool {
+    let name = d.chat_ref.as_deref().unwrap_or_default();
+    user.scope.allows(d.account_id, d.chat_id, name)
+}
+
+async fn read(db: &Database, user: &Principal, find: [Option<i64>; 4]) -> Result<Vec<Draft>> {
+    let rows = with_pool!(*db, pool, { crate::retry(|| drafts!(find, pool)).await? });
+    Ok(rows.into_iter().filter(|d| shown(user, d)).collect())
 }
 
 fn not_found() -> Error {
@@ -145,8 +154,7 @@ fn not_found() -> Error {
 }
 
 async fn one(db: &Database, user: &Principal, s: Slot) -> Result<Draft> {
-    let find = [s.account, s.chat, s.top, s.peer].map(Some);
-    read(db, user, find).await?.pop().ok_or_else(not_found)
+    read(db, user, s.find()).await?.pop().ok_or_else(not_found)
 }
 
 pub async fn list(
@@ -166,23 +174,39 @@ pub async fn versions(
     Query(params): Query<Params>,
 ) -> Result {
     let s = slot(&params)?;
-    let draft = one(&admin.db, &user, s).await?;
-    let rows: Vec<Version> = with_pool!(admin.db, pool, {
-        crate::retry(|| {
-            sqlx::query_as(
-                "SELECT CAST(id AS BIGINT) AS id,text,CAST(char_count AS BIGINT) AS char_count,
-                    reply_to_json,reason,captured_at,expires_at FROM draft_versions
-                 WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4
-                 ORDER BY captured_at DESC,id DESC",
-            )
-            .bind(s.account)
-            .bind(s.chat)
-            .bind(s.top)
-            .bind(s.peer)
-            .fetch_all(pool)
-        })
-        .await?
-    });
+    // The listener can store a version between the two reads, so both see the
+    // archive as it is at the first one.
+    macro_rules! both {
+        ($pool:ident, $begin:literal) => {
+            crate::retry(|| async {
+                let mut tx = $pool.begin_with($begin).await?;
+                let drafts = drafts!(s.find(), &mut *tx).await?;
+                let versions: Vec<Version> = sqlx::query_as(
+                    "SELECT CAST(id AS BIGINT) AS id,text,CAST(char_count AS BIGINT) AS char_count,
+                        reply_to_json,reason,captured_at,expires_at FROM draft_versions
+                     WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4
+                     ORDER BY captured_at DESC,id DESC",
+                )
+                .bind(s.account)
+                .bind(s.chat)
+                .bind(s.top)
+                .bind(s.peer)
+                .fetch_all(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                Ok((drafts, versions))
+            })
+            .await?
+        };
+    }
+    let (drafts, rows) = match &admin.db {
+        Database::Sqlite(pool) => both!(pool, "BEGIN DEFERRED"),
+        Database::Postgres(pool) => {
+            both!(pool, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        }
+    };
+    let mut drafts = drafts.into_iter().filter(|d| shown(&user, d));
+    let draft = drafts.next().ok_or_else(not_found)?;
     // The newest one of equal lengths.
     let peak = rows.iter().rev().max_by_key(|v| v.char_count).map(|v| v.id);
     let versions: Vec<_> = rows

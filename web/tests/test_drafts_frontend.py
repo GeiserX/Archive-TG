@@ -43,7 +43,7 @@ const assert = require('node:assert/strict')
 const { ref, computed, watch, nextTick } = Vue
 globalThis.HTMLElement = class {}
 const REQUESTS = [], TOASTS = [], OPENED = [], CONFIRMS = [], COPIED = []
-let CONFIRM = true, STATUS = 200, CLIPBOARD = true, HELD = null
+let CONFIRM = true, STATUS = 200, CLIPBOARD = true, HELD = null, DELETING = null
 const ROWS = []
 let VERSIONS = []
 globalThis.document = {
@@ -63,6 +63,7 @@ const fetch = async (url, options = {}) => {
     if (STATUS === 200 && options.method === 'DELETE') ROWS.splice(row, 1)
     const body = at.pathname === '/api/drafts' ? { drafts: ROWS.map(d => ({ ...d })) } : { draft: { ...ROWS[row] }, versions: VERSIONS }
     if (HELD && at.pathname === '/api/drafts/versions') await HELD
+    if (options.method === 'DELETE') await DELETING
     return { ok: STATUS === 200, status: STATUS, json: async () => body }
 }
 const isAuthenticated = ref(true)
@@ -389,6 +390,48 @@ def test_discard_asks_first_and_then_deletes_that_draft_alone() -> None:
         assert.ok(CONFIRMS.at(-1).body.includes('cannot be undone'))
         assert.equal(draftView.value, null)
         assert.ok(shown().includes('The archive holds no drafts.'))
+        """
+    )
+
+
+@pytest.mark.parametrize("listed", ["true", "false"])
+@pytest.mark.parametrize(
+    "other",
+    ["account_id: 2", "chat_id: 8, chat_ref: 'two'", "top_msg_id: 5", "saved_peer_id: -3"],
+)
+def test_a_late_discard_leaves_another_open_draft(other: str, listed: str) -> None:
+    """The owner goes on to another draft before the archive answers."""
+    _run(
+        f"""
+        const listed = {listed}
+        ROWS.push(draft(), draft({{ {other}, latest_text: 'another text' }}))
+        userRole.value = 'master'
+        selectedChat.value = {{ ref: 'one' }}
+        await settle()
+        openDrafts()
+        await settle()
+        await press('Versions', listed ? walk(root).filter(n => n.tag === 'button' && text(n).trim() === 'Versions').length - 2 : 0)
+        let release
+        DELETING = new Promise(done => {{ release = done }})
+        await press('Discard draft')
+        assert.ok(REQUESTS.at(-1).startsWith('DELETE '))
+        await press('Back')
+        if (!listed) closeDrafts()
+        const [second] = ROWS
+        await openDraftVersions(second)
+        await settle()
+        assert.ok(shown().includes('another text'))
+        release()
+        await settle()
+        assert.deepEqual(TOASTS, ['Draft discarded'])
+        assert.deepEqual(drafts.value.map(d => d.latest_text), ['another text'])
+        assert.ok(draftView.value, 'the other draft stays open')
+        assert.equal(draftKey(draftView.value), draftKey(second))
+        assert.equal(draftsOpen.value, true)
+        assert.ok(shown().includes('another text'))
+        // Its own discard still closes it.
+        await press('Discard draft')
+        assert.deepEqual([draftView.value, draftsOpen.value], [null, listed])
         """
     )
 
