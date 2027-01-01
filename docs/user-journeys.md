@@ -60,7 +60,7 @@ The run inventoried 28 surfaces on Archive-TG 10.1.0. Of those, 23 are user-visi
 | 20 | Voice transcription | Transcribe button and `/api/transcription*` routes | User-visible | Banner visibility checked (`A09`). Live server unreached |
 | 21 | Event webhook | Outbound HTTP POSTs (`EVENT_WEBHOOK_URL`) | User-visible | Not reached (needs live capture) |
 | 22 | Checklists, pins, topics, folders | Pinned banner and list, forum topics, folder tabs, archived chats, Telegram checklists | User-visible (checklist UI docs were source-only until `V23`) | Walks `w01`, `w02`, `w04`, doc fix `V23` |
-| 23 | Documentation site | Zensical static site built from `docs/` | User-visible | Walks `w04` to `w10`, `zensical` and `site-check.py` gates |
+| 23 | Documentation site | Zensical static site built from `docs/` | User-visible | Walks `w04` to `w10`, `zensical` and `ta-xtask site-check` gates |
 | 24 | Upgrade from 9.x and rollback | [Upgrading guide](operations/upgrading.md), `rollback-viewer.sh`, `prepare_viewer_rollback.py` | User-visible | Walk `w09` against `9.16.2` |
 | 25 | Python compatibility API | `import telegram_archive`, `run_backup` | User-visible | Not walked (live backup needs Telegram) |
 | 26 | MCP server (`archive-tg-mcp`) | Separate repository `GeiserX/Archive-TG-MCP` | Source-only from Archive-TG docs | Finding `V26` (`NEEDS-FIX`) |

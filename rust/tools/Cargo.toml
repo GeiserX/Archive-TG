@@ -1,0 +1,19 @@
+# The release, CI and documentation tools. They have their own workspace and lock
+# file, so nothing here reaches the program, the wheels or the Docker images.
+[workspace]
+members = ["xtask"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+version = "0.1.0"
+
+# A wheel holds tens of megabytes: compress and hash them with optimized code.
+[profile.dev.package."*"]
+opt-level = 2
+
+# One small query does not need an optimized SQLite, and it is the slowest crate to build.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 0

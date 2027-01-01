@@ -17,8 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
-CHECK = ROOT / ".github" / "scripts" / "check_manifest_arches.py"
-ALIASES = ROOT / ".github" / "scripts" / "release_aliases.py"
+TOOL = ROOT / "rust" / "tools" / "target" / "debug" / "ta-xtask"
 
 PUBLISH = {
     "docker-publish": "drumsergio/telegram-archive",
@@ -31,6 +30,16 @@ PLATFORMS = [
     {"platform": {"os": "unknown", "architecture": "unknown"}},
 ]
 NEVER = "@@matches-no-argument@@"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def tool():
+    """Build the program that the workflows run, so no test can use an older one."""
+    tools = ROOT / "rust" / "tools"
+    subprocess.run(
+        ["cargo", "build", "--locked", "--manifest-path", tools / "Cargo.toml", "--target-dir", tools / "target"],
+        check=True,
+    )
 
 
 @pytest.fixture(params=sorted(PUBLISH))
@@ -157,35 +166,6 @@ def test_release_aliases(publish, ref, extra, aliases, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("tag", "aliases"),
-    [
-        ("11.0.0", ["latest", "11", "11.0"]),
-        ("10.0.1", ["10", "10.0"]),
-        ("10.0.0", []),
-        ("9.16.3", ["9", "9.16"]),
-    ],
-)
-def test_changing_one_constant_moves_latest(tag, aliases, tmp_path):
-    fake_git(tmp_path, ["9.16.3", "10.0.0", "10.0.1", "11.0.0"])
-    source = ALIASES.read_text(encoding="utf-8")
-    assert source.count("LATEST_MAJOR = 10\n") == 1
-    script = tmp_path / ALIASES.name
-    script.write_text(source.replace("LATEST_MAJOR = 10\n", "LATEST_MAJOR = 11\n"), encoding="utf-8")
-    result = subprocess.run(
-        ["python3", script],
-        env={
-            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-            "GITHUB_EVENT_NAME": "push",
-            "GITHUB_REF": f"refs/tags/v{tag}",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert result.stdout.split() == aliases
-
-
-@pytest.mark.parametrize(
     ("bad", "platforms", "moved"),
     [
         # The repository lacks the built digest: nothing moves.
@@ -257,7 +237,7 @@ def test_promotion_needs_a_digest(workflow, tmp_path):
 def test_no_alias_outside_a_stable_tag_push(event, ref, tmp_path):
     fake_git(tmp_path, ["10.0.0"])
     result = subprocess.run(
-        ["python3", ALIASES],
+        [TOOL, "release-aliases"],
         env={"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref},
         capture_output=True,
         text=True,
@@ -272,7 +252,7 @@ def test_cannot_promote_without_a_confirmed_release(tmp_path, script):
     git.write_text("#!/bin/sh\n" + script + "\n")
     git.chmod(0o755)
     result = subprocess.run(
-        ["python3", ALIASES],
+        [TOOL, "release-aliases"],
         env={
             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
             "GITHUB_EVENT_NAME": "push",
@@ -316,15 +296,13 @@ def test_every_pushed_tag_must_be_the_built_digest(publish, bad, ok, tmp_path):
 @pytest.mark.parametrize("matches", [True, False])
 def test_historical_rebuild_uses_workflows_digest_check(workflow, tmp_path, matches):
     assert "ref: ${{ github.workflow_sha }}" in workflow and "path: manifest-tools" in workflow
-    assert (
-        workflow.index("id: build") < workflow.index("path: manifest-tools") < workflow.index("Verify every pushed tag")
-    )
-    old = tmp_path / CHECK.relative_to(ROOT)
+    old = tmp_path / TOOL.relative_to(ROOT)
     old.parent.mkdir(parents=True)
-    old.write_text("raise SystemExit(0)\n")  # A 9.x checker ignores the digest.
-    current = tmp_path / "manifest-tools" / CHECK.relative_to(ROOT)
+    old.write_text("#!/bin/sh\nexit 0\n")  # The checker of an older release may ignore the digest.
+    old.chmod(0o755)
+    current = tmp_path / "manifest-tools" / TOOL.relative_to(ROOT)
     current.parent.mkdir(parents=True)
-    shutil.copyfile(CHECK, current)
+    shutil.copy(TOOL, current)
     calls = fake_docker(tmp_path)
     tag = "drumsergio/telegram-archive:v9.14.2"
     result = subprocess.run(
@@ -342,6 +320,31 @@ def test_historical_rebuild_uses_workflows_digest_check(workflow, tmp_path, matc
         },
     )
     assert (result.returncode == 0) is matches
+
+
+def test_the_tools_are_built_before_the_registry_login(workflow):
+    """A build script must not be able to read the registry credentials."""
+    jobs = workflow.split("  build-and-push:\n", 1)[1].split("  promote:\n", 1)
+    for job, step in zip(jobs, ("Build the manifest checker", "Build the release checks"), strict=True):
+        login = job.index("uses: docker/login-action@")
+        assert job.index(f"- name: {step}\n") < job.index("cargo +stable build --locked") < login
+        assert "cargo" not in job[login:]
+    assert jobs[0].index("path: manifest-tools") < jobs[0].index("Build the manifest checker")
+
+
+@pytest.mark.parametrize(("tag", "folder"), [("", "rust/tools"), ("v9.14.2", "manifest-tools/rust/tools")])
+def test_the_manifest_checker_comes_from_the_workflow_for_a_historical_tag(workflow, tmp_path, tag, folder):
+    calls = tmp_path / "calls"
+    for name in ("cargo", "rustup"):
+        program = tmp_path / name
+        program.write_text(f'#!/bin/sh\necho "{name} $*" >> "$CALLS"\n')
+        program.chmod(0o755)
+    subprocess.run(
+        ["/bin/bash", "-c", run_block(workflow, "Build the manifest checker")],
+        env={"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "CALLS": str(calls), "DISPATCH_TAG": tag},
+        check=True,
+    )
+    assert calls.read_text().splitlines()[-1] == f"cargo +stable build --locked --manifest-path {folder}/Cargo.toml"
 
 
 def test_the_verify_gate_refuses_an_empty_digest(workflow, tmp_path):
@@ -376,7 +379,7 @@ def test_the_verify_gate_refuses_an_empty_digest(workflow, tmp_path):
 )
 def test_manifest_check(index, args, ok):
     result = subprocess.run(
-        ["python3", CHECK, "repo/image:tag", *args],
+        [TOOL, "check-manifest-arches", "repo/image:tag", *args],
         input=json.dumps(index),
         capture_output=True,
         text=True,
@@ -420,8 +423,8 @@ def test_publish_workflow_shape(publish):
     assert "DIGEST: ${{ needs.build-and-push.outputs.digest }}" in promote
     role = "viewer" if name.endswith("viewer") else "backup"
     assert f"group: release-aliases-{role}\n      queue: max" in promote
-    assert "release_aliases.py)" not in build_job
-    assert promote.index("release_aliases.py)") < promote.index("imagetools create")
+    assert "release-aliases)" not in build_job
+    assert promote.index('"$tool" release-aliases)') < promote.index("imagetools create")
     # Read-backs carry the digest; a raw read-back has none to compare.
     assert "inspect --raw" not in workflow
     if role == "viewer":

@@ -18,7 +18,8 @@ on:
       - 'web/**'
       - '!web/tests/**'
       - '.github/workflows/docker-publish-viewer.yml'
-      - '.github/scripts/release_aliases.py'
+      - 'rust/tools/xtask/**'
+      - 'rust/tools/Cargo.*'
   workflow_dispatch:
     inputs:
       tag:
@@ -210,6 +211,30 @@ jobs:
           ref: ${{ needs.resolve.outputs.resolved_sha }}
           persist-credentials: false
 
+      # Historical tags may lack the checker or ignore its digest argument.
+      # Keep the built context pinned to the release and use the workflow's
+      # own verifier for an explicitly requested rebuild.
+      - name: Get the current manifest checker for historical releases
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: manifest-tools
+          sparse-checkout: rust/tools
+          persist-credentials: false
+
+      # Before the login, so no build script can read the registry credentials.
+      - name: Build the manifest checker
+        shell: bash
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tools=rust/tools
+          if [[ -n ${DISPATCH_TAG:-} ]]; then tools="manifest-tools/$tools"; fi
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path "$tools/Cargo.toml"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -251,18 +276,6 @@ jobs:
           digest=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["containerimage.descriptor"]["digest"])' < "$RUNNER_TEMP/index.json")
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      # Historical tags may lack the checker or ignore its digest argument.
-      # Keep the built context pinned to the release and use the workflow's
-      # own verifier for an explicitly requested rebuild.
-      - name: Get the current manifest checker for historical releases
-        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: manifest-tools
-          sparse-checkout: .github/scripts
-          persist-credentials: false
-
       # Green must mean "both architectures are actually in the registry".
       # 8.1.0 and everything before it shipped amd64-only while this
       # workflow stayed green: QEMU was set up, platforms: was not (#337).
@@ -277,12 +290,12 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$DIGEST"
-          checker=.github/scripts/check_manifest_arches.py
+          checker=rust/tools/target/debug/ta-xtask
           if [[ -n ${DISPATCH_TAG:-} ]]; then checker="manifest-tools/$checker"; fi
           test -n "$TAGS"
           for tag in $TAGS; do
             docker buildx imagetools inspect --format '{{json .Manifest}}' "$tag" \
-              | python3 "$checker" "$tag" "$DIGEST"
+              | "$checker" check-manifest-arches "$tag" "$DIGEST"
           done
 
   promote:
@@ -301,6 +314,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Before the login, so no build script can read the registry credentials.
+      - name: Build the release checks
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path rust/tools/Cargo.toml
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -317,14 +336,15 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$DIGEST"
+          tool=rust/tools/target/debug/ta-xtask
           # Check the verified digest again before any alias moves.
           docker buildx imagetools inspect --format '{{json .Manifest}}' "$DOCKER_IMAGE@$DIGEST" \
-            | python3 .github/scripts/check_manifest_arches.py "$DOCKER_IMAGE@$DIGEST" "$DIGEST"
-          aliases=$(python3 .github/scripts/release_aliases.py)
+            | "$tool" check-manifest-arches "$DOCKER_IMAGE@$DIGEST" "$DIGEST"
+          aliases=$("$tool" release-aliases)
           for alias in $aliases; do
             tag="$DOCKER_IMAGE:$alias"
             # One source in the same repository: the index is copied as is.
             docker buildx imagetools create --tag "$tag" "$DOCKER_IMAGE@$DIGEST"
             docker buildx imagetools inspect --format '{{json .Manifest}}' "$tag" \
-              | python3 .github/scripts/check_manifest_arches.py "$tag" "$DIGEST"
+              | "$tool" check-manifest-arches "$tag" "$DIGEST"
           done

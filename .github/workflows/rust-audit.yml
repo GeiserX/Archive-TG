@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - 'rust/Cargo.lock'
+      - 'rust/tools/Cargo.lock'
       - '.github/workflows/rust-audit.yml'
   pull_request:
     branches: [main]
     paths:
       - 'rust/Cargo.lock'
+      - 'rust/tools/Cargo.lock'
       - '.github/workflows/rust-audit.yml'
   schedule:
     # Run weekly on Mondays at 05:00 UTC
@@ -53,7 +55,12 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$CARGO_AUDIT_ARCHIVE" -C "$RUNNER_TEMP/cargo-audit-bin" --strip-components=1
           echo "$RUNNER_TEMP/cargo-audit-bin" >> "$GITHUB_PATH"
 
-      - name: Audit rust/Cargo.lock against RustSec
+      - name: Audit both lock files against RustSec
         run: |
           set -euo pipefail
-          cargo-audit audit --file rust/Cargo.lock
+          # Read both, so an advisory in one cannot hide one in the other.
+          result=0
+          for lock in rust/Cargo.lock rust/tools/Cargo.lock; do
+            cargo-audit audit --file "$lock" || result=1
+          done
+          exit "$result"

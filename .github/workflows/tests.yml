@@ -42,6 +42,13 @@ jobs:
           node-version: '24'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
+      # tests/repo/test_image_tags.py builds and runs the tool that the publish
+      # workflows use.
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
       # test_rollback_scripts_python_floor.py runs the host block of
       # scripts/rollback-viewer.sh in this image. Same tag as in the test.
       - name: Pull Python 3.6 for the rollback script

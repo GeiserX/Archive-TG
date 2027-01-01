@@ -30,8 +30,8 @@ def test_documentation_publishing_and_package_links_agree():
     package = tomllib.loads(read("pyproject.toml"))["project"]
     assert package["name"] == "telegram-archive"
     assert package["urls"]["Repository"] == docs["repo_url"]
-    # Both commands start the same program. test_wheel.py checks the built wheel.
-    commands = re.findall(r"(archive-tg|telegram-archive) = ([\w.:]+)", read("rust/packaging/wheel.py"))
+    # Both commands start the same program. The tests of ta-xtask check the built wheel.
+    commands = re.findall(r"(archive-tg|telegram-archive) = ([\w.:]+)", read("rust/tools/xtask/src/wheel.rs"))
     assert dict(commands) == dict.fromkeys(["archive-tg", "telegram-archive"], "telegram_archive._binary:main")
 
 
@@ -50,7 +50,7 @@ def test_pypi_release_ships_the_program_and_the_archive_tg_wrapper():
     release = read(".github/workflows/release.yml")
     wheels = read(".github/workflows/wheels.yml")
     assert "pattern: wheel-*" in release and "check --all-targets dist/*.whl" in release
-    assert "python rust/packaging/wheel.py wrapper --out dist" in wheels
+    assert "ta-xtask wheel wrapper --out dist" in wheels
     assert "name: wheel-archive-tg" in wheels
     assert "pip install telegram-archive==9.14.2" in wheels
     assert "pip install -U --find-links dist telegram-archive" in wheels
