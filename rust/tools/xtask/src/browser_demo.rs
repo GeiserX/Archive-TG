@@ -14,7 +14,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 
 use crate::files::{repo_root, walk};
-use crate::process::{ProcessTree, resolved, wait_for};
+use crate::process::{ProcessTree, clean_up_on_interrupt, resolved, wait_for};
 
 /// Copy a folder, with the files that its links point to.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
@@ -90,6 +90,7 @@ fn run_checks(command: &mut Command, limit: Duration) -> Result<()> {
 
 pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> {
     let (program, args) = viewer.split_first().context("no viewer given")?;
+    clean_up_on_interrupt();
     fs::create_dir_all(screenshots)?;
     let screenshots = resolved(screenshots);
     let folder = tempfile::tempdir()?;

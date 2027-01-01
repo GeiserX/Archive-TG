@@ -245,6 +245,77 @@ fn ps() -> Result<Vec<Running>> {
     Ok(rows)
 }
 
+/// What Ctrl+C has to reach on POSIX. A program in a process group of its own does not get the
+/// interrupt of the terminal.
+#[cfg(unix)]
+mod interrupt {
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
+
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+    /// The process group of each running [`super::ProcessTree`], or 0 for a free place.
+    static GROUPS: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
+
+    fn stop(group: i32) {
+        // SAFETY: killpg takes two integers, and a signal handler may call it.
+        unsafe { libc::killpg(group, libc::SIGTERM) };
+    }
+
+    extern "C" fn handle(_: libc::c_int) {
+        INTERRUPTED.store(true, SeqCst);
+        for group in &GROUPS {
+            match group.load(SeqCst) {
+                0 => {}
+                group => stop(group),
+            }
+        }
+    }
+
+    pub fn install() {
+        // SAFETY: an all-zero sigaction is valid, and the handler only uses atomics and killpg.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handle as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND;
+            libc::sigaction(libc::SIGINT, &raw const action, std::ptr::null_mut());
+        }
+    }
+
+    pub fn interrupted() -> bool {
+        INTERRUPTED.load(SeqCst)
+    }
+
+    pub fn add(group: i32) {
+        let free = |place: &&AtomicI32| place.compare_exchange(0, group, SeqCst, SeqCst).is_ok();
+        let _ = GROUPS.iter().find(free);
+        // The interrupt may have come between the start of the program and this call.
+        if interrupted() {
+            stop(group);
+        }
+    }
+
+    pub fn remove(group: i32) {
+        for place in &GROUPS {
+            let _ = place.compare_exchange(group, 0, SeqCst, SeqCst);
+        }
+    }
+}
+
+/// Let the first Ctrl+C stop the running programs instead of this one. The command then fails
+/// where it waits for them, and cleans up as after any other failure. A second Ctrl+C ends
+/// this program at once. On Windows the job object ends the programs together with this one.
+pub fn clean_up_on_interrupt() {
+    #[cfg(unix)]
+    interrupt::install();
+}
+
+/// Whether Ctrl+C came after [`clean_up_on_interrupt`].
+pub fn interrupted() -> bool {
+    #[cfg(unix)]
+    return interrupt::interrupted();
+    #[cfg(not(unix))]
+    false
+}
+
 /// What holds every process of a tree together when its process group does not.
 pub trait Job {
     fn members(&self) -> Result<Vec<String>>;
@@ -305,6 +376,8 @@ impl ProcessTree {
         let process = command
             .spawn()
             .with_context(|| format!("cannot start {}", shown(command)))?;
+        #[cfg(unix)]
+        interrupt::add(process.id().cast_signed());
         Ok(Self {
             process,
             job: None,
@@ -402,6 +475,8 @@ impl ProcessTree {
             );
         }
         self.stopped = true;
+        #[cfg(unix)]
+        interrupt::remove(self.process.id().cast_signed());
         Ok(())
     }
 
@@ -424,6 +499,8 @@ impl Drop for ProcessTree {
         if !self.stopped {
             let _ = self.stop();
         }
+        #[cfg(unix)]
+        interrupt::remove(self.process.id().cast_signed());
         let _ = self.close();
     }
 }
@@ -440,13 +517,18 @@ fn same_case(text: &str) -> String {
 /// `path` without links, as a command line shows it: Windows adds no `\\?\` there.
 /// An error if it does not lead to a file or folder.
 pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
-    let real = path.canonicalize()?;
-    Ok(
-        match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-            Some(plain) => plain.into(),
-            None => real,
-        },
-    )
+    Ok(plain(path.canonicalize()?))
+}
+
+/// `\\?\C:\x` as `C:\x`, and `\\?\UNC\server\share` as `\\server\share`.
+fn plain(path: PathBuf) -> PathBuf {
+    let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => rest.into(),
+    }
 }
 
 /// The canonical form of `path`, or `path` itself if it has none.

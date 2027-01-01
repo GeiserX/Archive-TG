@@ -20,7 +20,7 @@ use tar::{EntryType, Header};
 use zip::ZipArchive;
 
 use crate::files::{self, repo_root};
-use crate::process::{clean_env, command, resolved, run};
+use crate::process::{clean_env, clean_up_on_interrupt, command, resolved, run};
 use crate::wheel::{self, COMMAND, Entry, Format, PACKAGE, Source, Target, WEB_SUBDIRS};
 use crate::{py, release_notes};
 
@@ -204,6 +204,7 @@ fn program(app: &Path) -> Result<PathBuf> {
 
 /// Unpack the archive, then migrate an archive and open the viewer from another folder.
 pub fn smoke(archive: &Path, repo: &Path) -> Result<()> {
+    clean_up_on_interrupt();
     let folder = tempfile::tempdir()?;
     let root = resolved(folder.path());
     let app = root.join("app");

@@ -96,7 +96,12 @@ impl Cli {
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().run() {
+    let result = Cli::parse().run();
+    if process::interrupted() {
+        eprintln!("interrupted");
+        return ExitCode::from(130);
+    }
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {

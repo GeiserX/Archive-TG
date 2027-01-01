@@ -4,7 +4,14 @@
 //! The evidence these tools check comes from Python scripts, so a message shows a
 //! value the way the script that wrote it does.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde_json::Value;
+
+/// What Python's `str.isprintable` refuses, and the space, which it accepts.
+static NOT_PRINTABLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{C}\p{Z}]").expect("a valid pattern"));
 
 pub fn string(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
@@ -20,9 +27,10 @@ pub fn string(text: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if c == quote => out.extend(['\\', c]),
-            c if c == ' ' || !(c.is_control() || c.is_whitespace()) => out.push(c),
+            c if c == ' ' || !NOT_PRINTABLE.is_match(c.encode_utf8(&mut [0; 4])) => out.push(c),
             c if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
         }
     }
     out.push(quote);
@@ -77,6 +85,10 @@ mod tests {
         assert_eq!(string("it's"), "\"it's\"");
         assert_eq!(string("a'b\"c"), "'a\\'b\"c'");
         assert_eq!(string("é\n\u{a0}\u{2028}\\"), "'é\\n\\xa0\\u2028\\\\'");
+        assert_eq!(
+            string("v1\u{200b}\u{e000}\u{378}\u{e0001}😀"),
+            "'v1\\u200b\\ue000\\u0378\\U000e0001😀'"
+        );
         assert_eq!(
             value(&json!({"a": [1, null, true], "b": {"c": "d"}})),
             "{'a': [1, None, True], 'b': {'c': 'd'}}"

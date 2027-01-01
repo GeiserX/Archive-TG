@@ -48,6 +48,18 @@ fn wait_until_ready(ready: &Path, process: &mut Child) {
     assert!(ready.exists(), "the program never started");
 }
 
+#[test]
+fn a_windows_path_loses_its_prefix_and_stays_absolute() {
+    for (path, expected) in [
+        (r"\\?\C:\a\x.whl", r"C:\a\x.whl"),
+        (r"\\?\UNC\server\share\x.whl", r"\\server\share\x.whl"),
+        (r"\\server\share\x.whl", r"\\server\share\x.whl"),
+        ("/tmp/x.whl", "/tmp/x.whl"),
+    ] {
+        assert_eq!(plain(path.into()), PathBuf::from(expected));
+    }
+}
+
 /// A process that a failed test does not leave behind.
 struct Escaped(Child);
 

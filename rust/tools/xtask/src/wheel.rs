@@ -1095,6 +1095,7 @@ pub fn probe_viewer(program: &Path, cwd: &Path, env: &Env) -> Result<()> {
 
 /// Install the wheel in a fresh venv, offline, and use it from an empty directory.
 pub fn smoke(wheel: &Path, repo: &Path, real: bool) -> Result<()> {
+    process::clean_up_on_interrupt();
     let (_, version) = project(repo)?;
     let folder = tempfile::tempdir()?;
     let venv = folder.path().join("venv");
