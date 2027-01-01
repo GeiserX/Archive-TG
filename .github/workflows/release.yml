@@ -44,7 +44,7 @@ jobs:
           python rust/packaging/release_archives.py build "$GITHUB_REF_NAME" dist/*.whl --out archives
           python rust/packaging/release_archives.py smoke archives/*-linux-amd64.tar.gz
           cd archives && sha256sum --check checksums.txt
-      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           body_path: ${{ runner.temp }}/notes.md
           files: archives/*
