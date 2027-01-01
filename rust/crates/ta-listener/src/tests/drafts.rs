@@ -83,6 +83,7 @@ scenarios! {
     a_stored_draft_waits_until_its_state_is_known
     a_waiting_message_takes_only_the_draft_it_waits_for
     a_waiting_message_that_comes_again_takes_no_other_draft
+    a_waiting_message_that_comes_with_another_header_takes_no_other_draft
     a_waiting_message_explains_no_other_draft_that_is_emptied
     a_message_that_waited_in_vain_takes_no_other_draft
     a_message_waits_as_long_as_the_state_of_its_draft_is_unknown
@@ -1673,6 +1674,61 @@ async fn a_waiting_message_that_comes_again_takes_no_other_draft(db: Database) {
     assert_eq!(list(&db, MAIN_VERSIONS).await, kept);
     assert_eq!(consumed(&db).await, "100:10");
     assert!(l.unreconciled.waiting.is_empty());
+}
+
+/// The same start. One delivery of the message names the thread, and another has no
+/// reply header. Both fields count, whichever delivery comes first. The owner
+/// discards the draft that the message waits for, and the other field keeps its
+/// draft with all versions, however often the message comes then.
+async fn a_waiting_message_that_comes_with_another_header_takes_no_other_draft(db: Database) {
+    let cfg = on();
+    let named = comment(10);
+    let mut bare = named.clone();
+    bare.reply_to = None;
+    let (mut found, mut expected) = (vec![], vec![]);
+    for (first, again, gone, kept) in [(&named, &bare, 5, 0), (&bare, &named, 0, 5)] {
+        for told in ["message again", "live"] {
+            let name = format!("waits for {gone}, {told}");
+            let mut l = open(&db, &cfg, SAVED).await;
+            type_at(&mut l, SAVED, "old", -200).await;
+            type_same(&mut l, &BOTH).await;
+            let mut l = open(&db, &cfg, SAVED).await;
+            live(&mut l, vec![new(first.clone())]).await;
+            let state = text(DRAFT, i64::from(named.date) - 30);
+            let other = in_topic(SAVED, Some(kept), state);
+            live(&mut l, vec![other.into()]).await;
+            if told == "live" {
+                live(&mut l, vec![new(again.clone())]).await;
+            }
+            assert_eq!(l.unreconciled.waiting.len(), 1, "{name}");
+            let discard = format!("DELETE FROM drafts WHERE top_msg_id={gone}");
+            run(&db, &discard).await;
+            if told == "live" {
+                empty_field(&mut l, Some(gone)).await;
+            } else {
+                live(&mut l, vec![new(again.clone())]).await;
+            }
+            assert!(l.unreconciled.waiting.is_empty(), "{name}");
+            let took = consumed(&db).await;
+            for m in [&bare, &named] {
+                live(&mut l, vec![new(m.clone())]).await;
+            }
+            let fields = list(&db, FIELDS).await;
+            let left = format!(
+                "SELECT reason||':'||text FROM draft_versions
+                 WHERE top_msg_id={kept} ORDER BY captured_at,id"
+            );
+            let left = list(&db, &left).await;
+            found.push(format!("{name}: {took}|{fields}|{left}"));
+            let left = match kept {
+                0 => format!("initial:old,checkpoint:{DRAFT}"),
+                _ => format!("initial:{DRAFT}"),
+            };
+            expected.push(format!("{name}: 100:10|100/{kept}/0:active|{left}"));
+            run(&db, NOTHING).await;
+        }
+    }
+    assert_eq!(found, expected);
 }
 
 /// The same start. The owner discards the draft of the thread, and Telegram then
