@@ -871,5 +871,5 @@
   "Draft copied": "Borrador copiado",
   "Draft discarded": "Borrador descartado",
   "The archive deletes the text and all its versions. This cannot be undone.": "El archivo elimina el texto y todas sus versiones. Esta acción no se puede deshacer.",
-  "The archive deletes the text and all its versions. Telegram still holds this draft, so the archive saves it again after the next change or within an hour.": "El archivo elimina el texto y todas sus versiones. Telegram todavía conserva este borrador, así que el archivo lo volverá a guardar tras el próximo cambio o en una hora como máximo."
+  "The archive deletes the text and all its versions. Telegram still holds this draft. While draft listening is on and running, the archive saves it again after the next change or within an hour.": "El archivo elimina el texto y todas sus versiones. Telegram todavía conserva este borrador. Si la escucha de borradores está activada y en marcha, el archivo lo volverá a guardar tras el próximo cambio o en una hora como máximo."
 }

@@ -463,7 +463,7 @@ With [`LISTEN_DRAFTS=true`](../configuration/listener.md#drafts) the archive kee
 - **In the chat.** A bar at the bottom says **Saved draft** while Telegram still holds the text, or **Lost draft** when it disappeared without being sent. It gives the length, the number of versions and the last change.
 - **In the main menu.** **Drafts** lists the drafts of all chats, with their number beside it. Each row has the text, its state and, for a lost draft, the date it is deleted.
 
-**Versions** opens the current text and the earlier ones, newest first. Labels mark the latest and the longest text, and why each version was kept. **Copy** copies the whole text, so you can paste it in Telegram. **Discard** deletes the draft and all its versions from the archive, after a question. It changes nothing in Telegram: a draft that is still in the message field comes back after its next change or within an hour.
+**Versions** opens the current text and the earlier ones, newest first. Labels mark the latest and the longest text, and why each version was kept. **Copy** copies the whole text, so you can paste it in Telegram. **Discard** deletes the draft and all its versions from the archive, after a question. It changes nothing in Telegram: a draft that is still in the message field comes back after its next change or within an hour, while the listener runs with `LISTEN_DRAFTS` on.
 
 ## Export a chat
 

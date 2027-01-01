@@ -34,6 +34,8 @@ BAR = _element('<div v-if="chatDrafts.length', "div")
 DIALOG = _element('<div v-if="draftsOpen', "div")
 _START = HTML.index("                const drafts = ref([])\n")
 SCRIPT = HTML[_START : HTML.index("                // Admin settings takes focus when it opens", _START)]
+_TOPIC = HTML.index("                const activeTopicId = () => {\n")
+TOPIC = HTML[_TOPIC : HTML.index("\n                }\n", _TOPIC)] + "\n}\n"
 
 PRELUDE = (
     """
@@ -71,6 +73,7 @@ const selectedPaneTopic = ref(null)
 const multiAccount = ref(false)
 const accountLabel = (id) => `account ${id}`
 const mainMenuButton = ref(null)
+const mainMenuOpen = ref(false)
 const showPinnedOnly = ref(false)
 const chatSearchPanelOn = () => false
 const closeMainMenu = () => {}
@@ -89,6 +92,7 @@ const version = (id, text, reason, changes = {}) =>
     ({ id, text, reason, char_count: text.length, captured_at: `T${id}`, reply_to_json: null, ...changes })
 const settle = async () => { for (let i = 0; i < 20; i++) await nextTick() }
 """
+    + TOPIC
     + SCRIPT
     + """
 const root = mount("""
@@ -218,7 +222,8 @@ def test_a_topic_shows_its_own_draft() -> None:
         userRole.value = 'master'
         selectedChat.value = { ref: 'one' }
         const texts = () => chatDrafts.value.map(d => d.latest_text)
-        for (const [topic, expected] of [[5, ['five']], [1, ['general']], [6, []]]) {
+        // "All messages" is a pane of its own, with the id 'all'.
+        for (const [topic, expected] of [[5, ['five']], [1, ['general']], [6, []], ['all', ['five', 'general']]]) {
             selectedPaneTopic.value = { id: topic }
             await settle()
             assert.deepEqual(texts(), expected)
@@ -291,6 +296,50 @@ def test_the_versions_run_newest_first_with_their_tags() -> None:
     )
 
 
+def test_a_new_reply_target_with_the_same_text_is_the_latest() -> None:
+    _run(
+        """
+        VERSIONS = [version(1, 'a long text', 'initial', { reply_to_json: { reply_to_msg_id: 10 } })]
+        ROWS.push(draft({ reply_to_json: { reply_to_msg_id: 20 } }))
+        userRole.value = 'master'
+        selectedChat.value = { ref: 'one' }
+        await settle()
+        await press('Versions')
+        const entries = () => draftEntries.value.map(e => [e.replyTo, e.when, e.latest])
+        assert.deepEqual(entries(), [[20, 'T9', true], [10, 'T1', false]])
+        assert.ok(shown().includes('Reply to message 20'))
+        // The same target is the same state, so it is shown once.
+        ROWS[0].reply_to_json = { reply_to_msg_id: 10 }
+        await openDraftVersions(ROWS[0])
+        assert.deepEqual(entries(), [[10, 'T1', true]])
+        """
+    )
+
+
+def test_opening_the_menu_finds_the_first_draft_of_another_chat() -> None:
+    _run(
+        """
+        userRole.value = 'master'
+        selectedChat.value = { ref: 'one' }
+        await settle()
+        // No live signal comes for a chat that is not open.
+        ROWS.push(draft({ chat_id: 8, chat_ref: 'two' }))
+        REQUESTS.length = 0
+        mainMenuOpen.value = true
+        await settle()
+        assert.deepEqual(REQUESTS, ['GET /api/drafts'])
+        assert.equal(shown(), 'Drafts1')
+        mainMenuOpen.value = false
+        await settle()
+        assert.equal(REQUESTS.length, 1, 'closing it asks nothing')
+        userRole.value = 'viewer'
+        mainMenuOpen.value = true
+        await settle()
+        assert.equal(REQUESTS.length, 1, 'nobody else asks')
+        """
+    )
+
+
 @pytest.mark.parametrize("clipboard", ["true", "false"])
 def test_copy_takes_the_whole_text_and_says_so(clipboard: str) -> None:
     """A plain-http page has no clipboard API; the older command copies there."""
@@ -323,6 +372,7 @@ def test_discard_asks_first_and_then_deletes_that_draft_alone() -> None:
         await press('Discard')
         assert.equal(CONFIRMS.length, 1)
         assert.ok(CONFIRMS[0].body.includes('Telegram still holds this draft'))
+        assert.ok(CONFIRMS[0].body.includes('While draft listening is on and running'), 'no promise without it')
         assert.ok(!REQUESTS.some(r => r.startsWith('DELETE')), 'Cancel deletes nothing')
         CONFIRM = true
         STATUS = 503

@@ -4,6 +4,7 @@
 use super::*;
 use crate::drafts::{JUST_SENT, Newest, Reason, Sent, Slot, Text, freeze, surplus, was_sent};
 use chrono::TimeDelta;
+use std::ops::RangeInclusive;
 
 /// A draft can lose its text before its message arrives.
 const SENT_AFTER: TimeDelta = TimeDelta::seconds(60);
@@ -22,15 +23,21 @@ const NEVER: Time = chrono::NaiveDate::from_ymd_opt(9999, 12, 31)
     .unwrap()
     .and_time(chrono::NaiveTime::MIN);
 
-/// The earliest date of a message that this draft can have become. Telegram
-/// dates both, so a message with an earlier date is another one. Two cases need
-/// a tolerance: a draft that Telegram emptied has the date of that, which can
-/// come after its message, and one without a date has only our own clock.
-fn sent_from(active: bool, draft_date: Option<Time>, updated_at: Time) -> Time {
+/// The dates of a message that this draft can have become. Telegram dates both,
+/// so a message with an earlier date is another one. A draft that Telegram
+/// emptied, and dated that, has this date twice. Its message came at that moment
+/// or just before, and a later one is another message too. Without that date,
+/// only the time at which the message arrives limits this. A draft without any
+/// date has only our own clock.
+fn sent_between(
+    draft_date: Option<Time>,
+    cleared_at: Option<Time>,
+    updated_at: Time,
+) -> RangeInclusive<Time> {
     match draft_date {
-        Some(saved) if active => saved,
-        Some(emptied) => emptied - JUST_SENT,
-        None => updated_at - SKEW,
+        Some(emptied) if cleared_at == draft_date => emptied - JUST_SENT..=emptied,
+        Some(saved) => saved..=NEVER,
+        None => updated_at - SKEW..=NEVER,
     }
 }
 
@@ -39,7 +46,10 @@ struct Held {
     latest_text: String,
     entities_json: Option<String>,
     reply_to_json: Option<String>,
+    no_webpage: bool,
+    invert_media: bool,
     draft_date: Option<Time>,
+    cleared_at: Option<Time>,
     updated_at: Time,
 }
 
@@ -47,8 +57,8 @@ impl Held {
     fn active(&self) -> bool {
         self.status == "active"
     }
-    fn sent_from(&self) -> Time {
-        sent_from(self.active(), self.draft_date, self.updated_at)
+    fn sent_between(&self) -> RangeInclusive<Time> {
+        sent_between(self.draft_date, self.cleared_at, self.updated_at)
     }
     /// An update that Telegram sent before the stored one.
     fn newer_than(&self, date: Time) -> bool {
@@ -70,13 +80,17 @@ impl Tx {
             String,
             Option<String>,
             Option<String>,
+            i32,
+            i32,
+            Option<Time>,
             Option<Time>,
             Time,
         );
         let row: Option<Row> = rows!(
             self,
             fetch_optional,
-            "SELECT status,latest_text,entities_json,reply_to_json,draft_date,updated_at FROM drafts
+            "SELECT status,latest_text,entities_json,reply_to_json,no_webpage,invert_media,draft_date,
+                cleared_at,updated_at FROM drafts
              WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
             a,
             s.chat,
@@ -88,8 +102,11 @@ impl Tx {
             latest_text: row.1,
             entities_json: row.2,
             reply_to_json: row.3,
-            draft_date: row.4,
-            updated_at: row.5,
+            no_webpage: row.4 != 0,
+            invert_media: row.5 != 0,
+            draft_date: row.6,
+            cleared_at: row.7,
+            updated_at: row.8,
         }))
     }
 
@@ -205,26 +222,27 @@ impl Tx {
     }
 
     /// The message of the archive that this draft became, if Telegram dates one
-    /// `since` or later and it took no other draft. The time at which a row came
+    /// in `between` and it took no other draft. The time at which a row came
     /// says nothing: an import or a backup can add a message of last year today.
     async fn sent_draft(
         &mut self,
         (a, owner): (i32, i64),
         s: Slot,
         text: &str,
-        since: Time,
+        between: RangeInclusive<Time>,
     ) -> Result<Option<(i64, Time)>> {
         type Row = (i64, Time, String, Option<i64>, Option<i64>, Option<String>);
         let rows: Vec<Row> = rows!(
             self,
             fetch_all,
             "SELECT id,date,text,reply_to_top_id,reply_to_msg_id,raw_data FROM messages
-             WHERE account_id=$1 AND chat_id=$2 AND is_outgoing=1 AND date>=$3 AND text IS NOT NULL
+             WHERE account_id=$1 AND chat_id=$2 AND is_outgoing=1 AND date BETWEEN $3 AND $4 AND text IS NOT NULL
                AND NOT EXISTS(SELECT 1 FROM draft_consumptions c WHERE c.account_id=messages.account_id
                 AND c.chat_id=messages.chat_id AND c.message_id=messages.id)",
             a,
             s.chat,
-            Stamp(since)
+            Stamp(*between.start()),
+            Stamp(*between.end())
         );
         for (id, date, sent, topic, reply, raw) in rows {
             if !was_sent(text, &sent) {
@@ -244,7 +262,7 @@ impl Tx {
                 // One message is one draft. A likelier field has this text too.
                 let other = self.draft(a, field).await?;
                 if other.is_some_and(|held| {
-                    date >= held.sent_from() && was_sent(&held.latest_text, &sent)
+                    held.sent_between().contains(&date) && was_sent(&held.latest_text, &sent)
                 }) {
                     break;
                 }
@@ -282,6 +300,8 @@ impl Listener<'_> {
                     && held.latest_text == new.text
                     && held.entities_json == new.entities
                     && held.reply_to_json == new.reply_to
+                    && held.no_webpage == new.no_webpage
+                    && held.invert_media == new.invert_media
                     && held.draft_date == Some(new.date) =>
             {
                 return Ok(false);
@@ -338,6 +358,7 @@ impl Listener<'_> {
     /// Telegram no longer holds this draft. If the archive has it as a message
     /// that was sent after the draft was saved, and at most `within` before the
     /// draft disappeared, it goes away. Otherwise the text stays for the retention.
+    /// `date` is when Telegram says it disappeared. No later message counts then.
     pub(crate) async fn clear_draft(
         &self,
         s: Slot,
@@ -354,12 +375,12 @@ impl Listener<'_> {
             return Ok(false);
         }
         let text = &held.latest_text;
-        let since = held
-            .sent_from()
+        let since = (*held.sent_between().start())
             .max(date.unwrap_or(at) - within)
             .max(self.sent_cutoff(&mut tx, at).await?);
         let place = (a, self.owner);
-        if let Some(message) = tx.sent_draft(place, s, text, since).await? {
+        let between = since..=date.unwrap_or(NEVER);
+        if let Some(message) = tx.sent_draft(place, s, text, between).await? {
             let deleted = tx.consume_draft(a, s, message, at).await?;
             tx.commit().await?;
             return Ok(deleted);
@@ -377,7 +398,7 @@ impl Listener<'_> {
         }
         write!(
             &mut tx,
-            "UPDATE drafts SET status='cleared',cleared_at=$5,updated_at=$5,expires_at=$6,
+            "UPDATE drafts SET status='cleared',cleared_at=COALESCE($7,$5),updated_at=$5,expires_at=$6,
                 draft_date=COALESCE($7,draft_date)
              WHERE account_id=$1 AND chat_id=$2 AND top_msg_id=$3 AND saved_peer_id=$4",
             a,
@@ -416,7 +437,7 @@ impl Listener<'_> {
         at: Time,
     ) -> Result<Option<Slot>> {
         let a = self.account_id();
-        type Row = (i64, i64, String, String, Option<Time>, Time);
+        type Row = (i64, i64, String, Option<Time>, Option<Time>, Time);
         // The lock comes first: the owner can discard this draft in the viewer
         // at the same moment.
         let mut tx = self.writer().await?;
@@ -426,8 +447,8 @@ impl Listener<'_> {
         let held: Vec<Row> = rows!(
             &mut tx,
             fetch_all,
-            "SELECT top_msg_id,saved_peer_id,status,latest_text,draft_date,updated_at FROM drafts
-             WHERE account_id=$1 AND chat_id=$2 AND (status='active' OR cleared_at>=$3)
+            "SELECT top_msg_id,saved_peer_id,latest_text,draft_date,cleared_at,updated_at FROM drafts
+             WHERE account_id=$1 AND chat_id=$2 AND (status='active' OR updated_at>=$3)
                AND NOT EXISTS(SELECT 1 FROM draft_consumptions c
                 WHERE c.account_id=$1 AND c.chat_id=$2 AND c.message_id=$4)",
             a,
@@ -435,12 +456,13 @@ impl Listener<'_> {
             Stamp(at - SENT_AFTER),
             id
         );
-        // An old message that arrives again does not take a newer draft away.
+        // An old message that arrives again does not take a newer draft away, and
+        // one that was sent after Telegram emptied the draft does not take it.
         let has_text = |field: &&Slot| {
             held.iter()
-                .any(|(top, peer, status, text, draft_date, updated_at)| {
+                .any(|(top, peer, text, draft_date, cleared_at, updated_at)| {
                     (field.top, field.peer) == (*top, *peer)
-                        && date >= sent_from(status == "active", *draft_date, *updated_at)
+                        && sent_between(*draft_date, *cleared_at, *updated_at).contains(&date)
                         && was_sent(text, sent)
                 })
         };

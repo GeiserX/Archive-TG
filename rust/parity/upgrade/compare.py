@@ -915,7 +915,7 @@ def restamp(target: Target) -> None:
         with closing(sqlite3.connect(target.sqlite_file.as_uri() + "?mode=rw", uri=True)) as db, db:
             db.execute(statement)
         return
-    with closing(pg_connect(target.cluster, target.dbname, autocommit=True)) as db, db.cursor() as cursor:
+    with pg_connect(target.cluster, target.dbname, autocommit=True) as db, db.cursor() as cursor:
         cursor.execute(statement)
 
 

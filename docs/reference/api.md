@@ -760,7 +760,7 @@ These four numbers name one draft. `chat_id` is the Telegram ID of the chat. `to
 
 A version has `id`, `text`, `char_count`, `reason`, `captured_at`, `expires_at`, `reply_to_json` and `is_peak`. `reason` is `initial`, `checkpoint`, `growth`, `before_shrink` or `cleared`. `is_peak` marks the longest version, the newest one on a tie.
 
-`DELETE /api/drafts` removes the draft and all its versions from the archive and writes `draft_discarded` to the audit log. It refuses a request from another site with 403. Telegram keeps its own copy, so a draft that is still in the message field is stored again.
+`DELETE /api/drafts` removes the draft and all its versions from the archive and writes `draft_discarded` to the audit log. It refuses a request from another site with 403. Telegram keeps its own copy, so a draft that is still in the message field is stored again while the listener runs with `LISTEN_DRAFTS` on.
 
 ### Audit log and settings
 

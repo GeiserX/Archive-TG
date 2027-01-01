@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use ta_db::{Database, begin_viewer_write};
 use ta_scope::Principal;
 
-use crate::{Admin, Error, Params, Result, overview::display_title, timestamp};
+use crate::{Admin, Error, Params, Result, now, overview::display_title, timestamp};
 
 #[derive(sqlx::FromRow)]
 struct Draft {
@@ -222,6 +222,10 @@ pub async fn discard(
                     .execute(&mut *$tx)
                     .await?;
             }
+            // The draft and its audit row commit together, or both stay.
+            audit!(admin, "draft_discarded", "/api/drafts")
+                .execute(&mut *$tx)
+                .await?;
             $tx.commit().await?;
         }};
     }
@@ -241,6 +245,5 @@ pub async fn discard(
             remove!(tx);
         }
     }
-    admin.record("draft_discarded", "/api/drafts").await?;
     Ok(Json(json!({"success":true})))
 }

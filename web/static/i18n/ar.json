@@ -871,5 +871,5 @@
   "Draft copied": "تم نسخ المسودة",
   "Draft discarded": "تم تجاهل المسودة",
   "The archive deletes the text and all its versions. This cannot be undone.": "يحذف الأرشيف النص وكل إصداراته. لا يمكن التراجع عن ذلك.",
-  "The archive deletes the text and all its versions. Telegram still holds this draft, so the archive saves it again after the next change or within an hour.": "يحذف الأرشيف النص وكل إصداراته. ما زال تيليجرام يحتفظ بهذه المسودة، لذلك سيحفظها الأرشيف مجددًا بعد التغيير التالي أو خلال ساعة."
+  "The archive deletes the text and all its versions. Telegram still holds this draft. While draft listening is on and running, the archive saves it again after the next change or within an hour.": "يحذف الأرشيف النص وكل إصداراته. ما زال تيليجرام يحتفظ بهذه المسودة. إذا كان الاستماع إلى المسودات مفعّلًا وقيد التشغيل، فسيحفظها الأرشيف مجددًا بعد التغيير التالي أو خلال ساعة."
 }

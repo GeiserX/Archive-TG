@@ -1264,7 +1264,7 @@ impl<'a> Listener<'a> {
                         )
                         .await?;
                         if m.out && self.config.base.listener.listen_drafts {
-                            self.draft_sent(m, receipt.at).await?;
+                            self.draft_sent(m, &peers, receipt.at).await?;
                         }
                     }
                     Event::Edit(tl::Message::Message(m)) => {

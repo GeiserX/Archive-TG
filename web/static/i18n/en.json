@@ -871,5 +871,5 @@
   "Draft copied": "Draft copied",
   "Draft discarded": "Draft discarded",
   "The archive deletes the text and all its versions. This cannot be undone.": "The archive deletes the text and all its versions. This cannot be undone.",
-  "The archive deletes the text and all its versions. Telegram still holds this draft, so the archive saves it again after the next change or within an hour.": "The archive deletes the text and all its versions. Telegram still holds this draft, so the archive saves it again after the next change or within an hour."
+  "The archive deletes the text and all its versions. Telegram still holds this draft. While draft listening is on and running, the archive saves it again after the next change or within an hour.": "The archive deletes the text and all its versions. Telegram still holds this draft. While draft listening is on and running, the archive saves it again after the next change or within an hour."
 }

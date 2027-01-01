@@ -150,11 +150,13 @@ async fn delete_rows(store: &Store, chat: ExactExclusion) -> Result<Option<Vec<S
             .bind(chat)
             .fetch_all(&mut *tx)
             .await?;
-            // An unsent draft can belong to a chat with no row yet.
+            // An unsent draft can belong to a chat with no row yet. The rows of
+            // draft_consumptions hold no text and stay until they expire: a
+            // message that took a draft must take no other one when the chat is
+            // included again.
             for statement in [
                 "DELETE FROM draft_versions WHERE account_id=$1 AND chat_id=$2",
                 "DELETE FROM drafts WHERE account_id=$1 AND chat_id=$2",
-                "DELETE FROM draft_consumptions WHERE account_id=$1 AND chat_id=$2",
             ] {
                 sqlx::query(statement)
                     .bind(store.account)
@@ -917,9 +919,11 @@ mod tests {
             UNION ALL SELECT account_id FROM reactions UNION ALL SELECT account_id FROM sync_status
             UNION ALL SELECT account_id FROM forum_topics UNION ALL SELECT account_id FROM chat_folder_members
             UNION ALL SELECT account_id FROM drafts UNION ALL SELECT account_id FROM draft_versions
-            UNION ALL SELECT account_id FROM draft_consumptions
         ) AS remaining";
-        assert_eq!(count(&db, ROWS).await, 29);
+        // The messages that took a draft are remembered, without any text.
+        const TOOK: &str = "SELECT COUNT(*) FROM draft_consumptions";
+        assert_eq!(count(&db, ROWS).await, 27);
+        assert_eq!(count(&db, TOOK).await, 4);
         assert_eq!(
             count(
                 &db,
@@ -957,7 +961,8 @@ mod tests {
             account: 1,
         };
         catalog(&scope).apply_exclusions(&first, &scope).await;
-        assert_eq!(count(&db, ROWS).await, 12);
+        assert_eq!(count(&db, ROWS).await, 11);
+        assert_eq!(count(&db, TOOK).await, 4);
         assert_eq!(
             count(
                 &db,

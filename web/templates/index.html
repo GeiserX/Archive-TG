@@ -24605,9 +24605,9 @@
                 // The main field of a forum belongs to its General topic.
                 const chatDrafts = computed(() => {
                     if (userRole.value !== 'master' || !selectedChat.value) return []
-                    const topic = selectedPaneTopic.value
+                    const topic = activeTopicId()
                     return drafts.value.filter(draft => draft.chat_ref === selectedChat.value.ref &&
-                        (!topic || Number(draft.top_msg_id || 1) === Number(topic.id)))
+                        (!topic || Number(draft.top_msg_id || 1) === Number(topic)))
                 })
                 const draftStatus = (draft) => draft.status === 'cleared' ? t('Cleared') : t('Active')
                 const draftSizeLine = (draft) => [
@@ -24621,8 +24621,8 @@
                     draft.expires_at ? t('Kept until {time}', { time: formatDateTitle(draft.expires_at) }) : '',
                 ].filter(Boolean).join(' · ')
                 // The current text, then the versions, newest first. A version that
-                // is the current text is shown once. The longest is the newest of
-                // the longest ones.
+                // is the current text, as an answer to the same message, is shown
+                // once. The longest is the newest of the longest ones.
                 const DRAFT_TAGS = { initial: 'First', checkpoint: 'Checkpoint', growth: 'Growth', before_shrink: 'Before shrink', cleared: 'Cleared' }
                 const draftEntries = computed(() => {
                     const draft = draftView.value
@@ -24636,7 +24636,9 @@
                         tags: DRAFT_TAGS[version.reason] ? [t(DRAFT_TAGS[version.reason])] : [],
                         latest: false,
                     }))
-                    if (entries[0]?.text !== draft.latest_text) {
+                    const newest = draftVersions.value[0]
+                    const replyOf = (row) => JSON.stringify(row.reply_to_json ?? null)
+                    if (!newest || newest.text !== draft.latest_text || replyOf(newest) !== replyOf(draft)) {
                         entries.unshift({
                             key: 'latest',
                             text: draft.latest_text,
@@ -24744,13 +24746,14 @@
                     copiedDraftTimer = setTimeout(() => { copiedDraft.value = '' }, 2000)
                 }
                 // Discarding deletes the archive's copy only. Telegram keeps a draft
-                // that is still in the message field, so that one is archived again.
+                // that is still in the message field, so that one is archived again
+                // while the listener follows drafts.
                 const discardDraft = async (draft) => {
                     const sure = await askConfirm({
                         title: t('Discard this draft?'),
                         body: draft.status === 'cleared'
                             ? t('The archive deletes the text and all its versions. This cannot be undone.')
-                            : t('The archive deletes the text and all its versions. Telegram still holds this draft, so the archive saves it again after the next change or within an hour.'),
+                            : t('The archive deletes the text and all its versions. Telegram still holds this draft. While draft listening is on and running, the archive saves it again after the next change or within an hour.'),
                         action: t('Discard'),
                     })
                     if (!sure) return
@@ -24769,6 +24772,9 @@
                     if (draftView.value) backFromDrafts()
                     else if (draftsOpen.value) nextTick(() => draftsDialog.value?.focus())
                 }
+                // The menu shows its Drafts row only while there are drafts, and the
+                // first one can be in a chat that is not open.
+                watch(mainMenuOpen, (open) => { if (open) loadDrafts() })
                 // On sign-in as the owner, and again with each chat, since the live
                 // signal covers the open chat only.
                 watch([userRole, () => selectedChat.value?.ref], ([role]) => {

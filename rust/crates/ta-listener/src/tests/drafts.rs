@@ -65,6 +65,11 @@ scenarios! {
     the_list_of_telegram_corrects_the_archive
     a_missing_thread_is_gone_however_many_are_listed
     an_old_list_changes_nothing_newer
+    a_draft_that_is_excluded_later_stays
+    a_missing_draft_of_a_group_without_a_row
+    an_option_changed_in_the_same_second_is_stored
+    a_message_after_a_dated_clear_is_another_one
+    a_sent_message_takes_no_draft_after_its_chat_was_removed
 }
 
 fn on() -> Config {
@@ -376,6 +381,18 @@ async fn another_message_leaves_the_draft_alone(db: Database) {
     assert_eq!(drafts(&db).await, format!("active:{long}"));
 }
 
+/// The supergroup `GROUP`.
+fn room() -> e::Chat {
+    let mut bytes = vec![0; 8];
+    bytes.extend(9_i64.to_bytes());
+    bytes.extend("Room".to_owned().to_bytes());
+    bytes.extend(e::ChatPhoto::Empty.to_bytes());
+    bytes.extend(1_i32.to_bytes());
+    let mut group = t::Channel::from_bytes(&bytes).unwrap();
+    group.megagroup = true;
+    e::Chat::Channel(group)
+}
+
 async fn each_topic_has_its_own_draft(db: Database) {
     let cfg = on();
     let mut l = open(&db, &cfg, 100).await;
@@ -386,14 +403,7 @@ async fn each_topic_has_its_own_draft(db: Database) {
         draft
     };
     // The kind of the group decides if it is archived.
-    let mut bytes = vec![0; 8];
-    bytes.extend(9_i64.to_bytes());
-    bytes.extend("Room".to_owned().to_bytes());
-    bytes.extend(e::ChatPhoto::Empty.to_bytes());
-    bytes.extend(1_i32.to_bytes());
-    let mut group = t::Channel::from_bytes(&bytes).unwrap();
-    group.megagroup = true;
-    let chats = vec![e::Chat::Channel(group)];
+    let chats = vec![room()];
     let updates = vec![topic(None).into(), topic(Some(5)).into(), saved(21).into()];
     let envelope = batch(updates, vec![], chats.clone());
     l.apply(&mut Files, &envelope).await.unwrap();
@@ -705,6 +715,7 @@ async fn a_message_takes_no_draft_that_was_just_discarded(db: Database) {
     let then = Utc::now().timestamp() - 60;
     let answer = all(vec![update(7, text(DRAFT, then))]);
     let at = Utc::now().naive_utc();
+    let nobody = Peers::new(&[], &[]);
     macro_rules! discard {
         ($tx:ident) => {{
             let late = async {
@@ -715,7 +726,7 @@ async fn a_message_takes_no_draft_that_was_just_discarded(db: Database) {
                 }
                 $tx.commit().await.unwrap();
             };
-            tokio::join!(l.draft_sent(&m, at), late).0.unwrap();
+            tokio::join!(l.draft_sent(&m, &nobody, at), late).0.unwrap();
         }};
     }
     match &db {
@@ -1239,6 +1250,183 @@ async fn an_old_list_changes_nothing_newer(db: Database) {
     l.apply_drafts(&list_of, now.naive_utc()).await.unwrap();
     let expected = format!("cleared:{DRAFT},active:{DRAFT}");
     assert_eq!(drafts(&db).await, expected);
+}
+
+/// A filter can exclude a chat or a topic that has a stored draft. Its message
+/// is then in no archive, so the draft stays, whether new messages are stored or
+/// not. The last two lines exclude nothing, so each other line can fail.
+async fn a_draft_that_is_excluded_later_stays(db: Database) {
+    let named = format!(
+        "INSERT INTO chats(account_id,id,ref,type,title,first_name,last_synced_message_id) VALUES
+            (1,7,'seven','private',NULL,'Secret club',0),(1,{GROUP},'nine','supergroup','Room',NULL,0)"
+    );
+    run(&db, &named).await;
+    let (group, topic) = (GROUP.to_string(), format!("{GROUP}:5"));
+    let (mut found, mut expected) = (vec![], vec![]);
+    for (filter, chat, top, excluded) in [
+        (("GLOBAL_EXCLUDE_CHAT_IDS", "7"), 7, None, true),
+        (("PRIVATE_EXCLUDE_CHAT_IDS", "7"), 7, None, true),
+        (("EXCLUDE_CHAT_TITLE_PATTERNS", "Secret*"), 7, None, true),
+        (("SKIP_TOPIC_IDS", "7:1"), 7, None, true),
+        (("GROUPS_EXCLUDE_CHAT_IDS", &group), GROUP, Some(5), true),
+        (("SKIP_TOPIC_IDS", &topic), GROUP, Some(5), true),
+        (("SKIP_TOPIC_IDS", "7:5"), 7, None, false),
+        (("GLOBAL_EXCLUDE_CHAT_IDS", "8"), GROUP, Some(5), false),
+    ] {
+        for new_messages in ["true", "false"] {
+            for path in ["sent", "list"] {
+                let at = Utc::now().naive_utc() - TimeDelta::seconds(60);
+                let draft = in_topic(chat, top, text(DRAFT, at.and_utc().timestamp()));
+                let before = on();
+                let mut l = open(&db, &before, SAVED).await;
+                l.draft(&draft, &Peers::new(&[], &[]), at).await.unwrap();
+                assert_eq!(drafts(&db).await, format!("active:{DRAFT}"));
+                let cfg = config(&[
+                    ("LISTEN_DRAFTS", "true"),
+                    ("LISTEN_NEW_MESSAGES", new_messages),
+                    filter,
+                ]);
+                let mut l = open(&db, &cfg, SAVED).await;
+                if path == "sent" {
+                    let mut m = sent(chat, 1, DRAFT);
+                    m.reply_to = top.map(|top| answer(top, true));
+                    live(&mut l, vec![new(m)]).await;
+                } else {
+                    let at = Utc::now().naive_utc();
+                    l.apply_drafts(&all(vec![]), at).await.unwrap();
+                }
+                let case = format!("{filter:?} {new_messages} {path}");
+                let (left, kept) = (drafts(&db).await, versions(&db).await);
+                found.push(format!("{case}: {left} {kept}"));
+                expected.push(match (excluded, path) {
+                    (true, _) => format!("{case}: active:{DRAFT} initial:{DRAFT}"),
+                    (false, "sent") => format!("{case}:  "),
+                    (false, _) => format!("{case}: cleared:{DRAFT} initial:{DRAFT}"),
+                });
+                run(&db, NOTHING).await;
+            }
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// A chat that only has a draft has no row. When the draft is gone, the list
+/// does not describe the chat either, so nothing tells its type.
+async fn a_missing_draft_of_a_group_without_a_row(db: Database) {
+    let group = GROUP.to_string();
+    for (filter, left) in [
+        (("GROUPS_EXCLUDE_CHAT_IDS", group.as_str()), "active"),
+        (("CHANNELS_EXCLUDE_CHAT_IDS", group.as_str()), "active"),
+        (("GLOBAL_EXCLUDE_CHAT_IDS", group.as_str()), "active"),
+        (("GROUPS_EXCLUDE_CHAT_IDS", "-5"), "cleared"),
+    ] {
+        let before = on();
+        let mut l = open(&db, &before, SAVED).await;
+        let draft = in_topic(GROUP, None, text(DRAFT, 1_700_000_000));
+        let envelope = batch(vec![draft.into()], vec![], vec![room()]);
+        l.apply(&mut Files, &envelope).await.unwrap();
+        let cfg = config(&[("LISTEN_DRAFTS", "true"), filter]);
+        let mut l = open(&db, &cfg, SAVED).await;
+        let at = Utc::now().naive_utc();
+        l.apply_drafts(&all(vec![]), at).await.unwrap();
+        assert_eq!(drafts(&db).await, format!("{left}:{DRAFT}"), "{filter:?}");
+        run(&db, NOTHING).await;
+    }
+}
+
+/// Telegram dates a draft in whole seconds, so two changes can have one date.
+async fn an_option_changed_in_the_same_second_is_stored(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    let stored = "SELECT CAST(no_webpage AS TEXT)||CAST(invert_media AS TEXT) FROM drafts";
+    for (no_webpage, invert_media, expected) in [
+        (false, false, "00"),
+        (true, false, "10"),
+        (true, true, "11"),
+        (false, true, "01"),
+        (false, false, "00"),
+    ] {
+        let e::DraftMessage::Message(mut draft) = text(DRAFT, 1_700_000_000) else {
+            unreachable!()
+        };
+        (draft.no_webpage, draft.invert_media) = (no_webpage, invert_media);
+        let same = update(7, draft.into());
+        live(&mut l, vec![same.clone().into()]).await;
+        assert_eq!(list(&db, stored).await, expected);
+        // The same state again changes nothing.
+        let changed = "SELECT CAST(updated_at AS TEXT) FROM drafts";
+        let before = list(&db, changed).await;
+        live(&mut l, vec![same.into()]).await;
+        assert_eq!(list(&db, changed).await, before);
+    }
+    assert_eq!(versions(&db).await, format!("initial:{DRAFT}"));
+}
+
+/// Seconds from the moment at which Telegram emptied the draft. Its message
+/// came at that moment or just before. Without that moment, the time at which
+/// the message arrives decides.
+async fn a_message_after_a_dated_clear_is_another_one(db: Database) {
+    let (cfg, off) = (on(), config(&[]));
+    let (mut found, mut expected) = (vec![], vec![]);
+    for path in ["message last", "message first"] {
+        for (second, dated, left) in [
+            (-16, true, "cleared"),
+            (-15, true, ""),
+            (0, true, ""),
+            (1, true, "cleared"),
+            (30, true, "cleared"),
+            (30, false, ""),
+        ] {
+            let mut l = open(&db, &cfg, 100).await;
+            type_at(&mut l, 7, DRAFT, -90).await;
+            let at = Utc::now().naive_utc() - TimeDelta::seconds(40);
+            let date = i32::try_from(at.and_utc().timestamp()).unwrap();
+            let gone = t::DraftMessageEmpty {
+                date: dated.then_some(date),
+            };
+            let gone = update(7, gone.into());
+            let mut m = sent(7, 1, DRAFT);
+            m.date = date + second;
+            if path == "message first" {
+                live(&mut open(&db, &off, 100).await, vec![new(m.clone())]).await;
+            }
+            l.draft(&gone, &Peers::new(&[], &[]), at).await.unwrap();
+            if path == "message last" {
+                live(&mut l, vec![new(m)]).await;
+            }
+            let status = list(&db, "SELECT status FROM drafts").await;
+            found.push(format!("{path} {second} {dated}: {status}"));
+            expected.push(format!("{path} {second} {dated}: {left}"));
+            run(&db, NOTHING).await;
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// EXCLUDE_DELETE_EXISTING removed the chat and left what its message took, as
+/// ta-capture tests it. The chat is included again, and Telegram sends the
+/// message again.
+async fn a_sent_message_takes_no_draft_after_its_chat_was_removed(db: Database) {
+    let cfg = on();
+    let mut l = open(&db, &cfg, 100).await;
+    let m = sent(7, 1, DRAFT);
+    for (forget, left) in [
+        ("", format!("active:{DRAFT}")),
+        // Without that row the message takes the draft, so the row decides.
+        ("DELETE FROM draft_consumptions;", String::new()),
+    ] {
+        type_at(&mut l, 7, DRAFT, -5).await;
+        live(&mut l, vec![new(m.clone())]).await;
+        assert_eq!(drafts(&db).await, "");
+        assert_eq!(consumed(&db).await, "7:1");
+        let removed = format!("DELETE FROM messages; DELETE FROM chats; {forget}");
+        run(&db, &removed).await;
+        l = open(&db, &cfg, 100).await;
+        type_at(&mut l, 7, DRAFT, -5).await;
+        live(&mut l, vec![new(m.clone())]).await;
+        assert_eq!(drafts(&db).await, left, "{forget}");
+        run(&db, NOTHING).await;
+    }
 }
 
 /// The listener asks at the start and stores the answer beside the updates.

@@ -7,7 +7,7 @@ import json
 import os
 import sqlite3
 import stat
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -607,6 +607,35 @@ def test_window_type_matches_compare():
         ("2026-12-12 09:59:59", False),
     ]:
         assert answers.migration_time(text, (window,)) is inside
+
+
+def test_restamp_uses_the_connection_and_closes_it(monkeypatch):
+    compare = pytest.importorskip("rust.parity.upgrade.compare")
+    calls = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            return False
+
+        def execute(self, statement):
+            calls.append(statement)
+
+    class Connection:
+        cursor = Cursor
+
+    @contextmanager
+    def connect(cluster, dbname, *, autocommit=False):
+        calls.append((dbname, autocommit))
+        yield Connection()
+        calls.append("closed")
+
+    monkeypatch.setattr(compare, "pg_connect", connect)
+    compare.restamp(Target("postgres", Path("unused"), dbname="copy"))
+    statement = "UPDATE alembic_version SET version_num='044' WHERE version_num='045'"
+    assert calls == [("copy", True), statement, "closed"]
 
 
 def test_same_second_seed_and_timestamp_shaped_message_text():

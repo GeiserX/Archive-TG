@@ -214,7 +214,7 @@ Fix every error, and run the same check again. Until you finish steps 4 to 6, do
     docker compose exec -T postgres psql -U telegram -d telegram_backup -c "SELECT current_database(), current_schema(), current_setting('search_path');"
     ```
 
-2. Run `docker compose run --rm telegram-backup migrate --status`. For a 9.14.2 or later 9.x archive it must print `044`, and after the migration `045 (head)`. On SQLite and PostgreSQL, only the revision goes to stdout. Pending change-feed indexes are listed on stderr and do not change the exit code. A PostgreSQL index stays pending until the build is valid. With exclusive access, run `docker compose run --rm telegram-backup migrate` twice. After each pass, compare `docker compose run --rm telegram-backup status --json` and `docker compose run --rm telegram-backup stats` with your record. Stop on an unknown revision, a migration error or an unexpected difference. Never edit the schema stamp to proceed.
+2. Run `docker compose run --rm telegram-backup migrate --status`. For a 9.14.2 or later 9.x archive, the revision before the migration must be `044`. After the migration, it depends on the 10.x release from step 3: `044 (head)` for 10.0.x to 10.3.x, and `045 (head)` for 10.4.0 or later. `(head)` marks the newest revision that the release knows, so 10.0.x to 10.3.x print `044 (head)` before the migration too. On SQLite and PostgreSQL, only the revision goes to stdout. Pending change-feed indexes are listed on stderr and do not change the exit code. A PostgreSQL index stays pending until the build is valid. With exclusive access, run `docker compose run --rm telegram-backup migrate` twice. After each pass, compare `docker compose run --rm telegram-backup status --json` and `docker compose run --rm telegram-backup stats` with your record. Stop on an unknown revision, a migration error or an unexpected difference. Never edit the schema stamp to proceed.
 3. Run `docker compose run --rm telegram-backup check-media` without `--repair`. Investigate missing files and broken links.
 4. Run `docker compose run --rm --no-deps telegram-viewer config check` again. Do not start the viewer if it says that the database locations differ. Then start only the viewer with `docker compose up -d telegram-viewer` and check that it cannot see the Telegram logins:
 
@@ -289,14 +289,14 @@ Check the Telegram login before you start 9.x:
 
 #### Revoke viewer logins
 
-The helper requires revision 044 or 045. It sets 045 back to 044, the last revision 9.x knows, and leaves the three draft tables in place, where 9.x ignores them. Use the helper from 10.4.0 or later, because an older one refuses revision 045. If your snapshot predates 044, use 9.x to migrate the restored copy to revision 044 before you revoke sessions. Never migrate the untouched backup.
+The helper requires revision 044 or 045. It sets 045 back to 044, the last revision 9.x knows, and leaves the three draft tables in place, where 9.x ignores them. Use the helper from 10.4.0 or later, as the commands below do, whichever 10.x release you ran. An older helper refuses revision 045. If your snapshot predates 044, use 9.x to migrate the restored copy to revision 044 before you revoke sessions. Never migrate the untouched backup.
 
 Pin the restored viewer image to the exact 9.x release you ran before, 9.14.2 or later, for example `9.16.3` or `v9.16.3`. The script refuses an older release and a tag that can move, such as `9`, `9.16` or `latest`. A digest after the tag is fine, for example `9.16.3@sha256:<digest>`. A digest without such a tag is refused. In the restored project directory, download both helpers into the same folder. Stop if either download fails.
 
 ```sh
 mkdir -p ../ta-rollback
-curl -fsSLo ../ta-rollback/rollback-viewer.sh https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.3.0/scripts/rollback-viewer.sh
-curl -fsSLo ../ta-rollback/prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.3.0/scripts/prepare_viewer_rollback.py
+curl -fsSLo ../ta-rollback/rollback-viewer.sh https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.4.0/scripts/rollback-viewer.sh
+curl -fsSLo ../ta-rollback/prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.4.0/scripts/prepare_viewer_rollback.py
 ```
 
 The script needs `python3` on the host to read the viewer image from the Compose configuration. If you renamed either Compose service, append `--viewer-service NAME` or `--backup-service NAME` to the command below. The defaults are `telegram-viewer` and `telegram-backup`.
@@ -313,14 +313,14 @@ For a native rollback, run `python ../ta-rollback/prepare_viewer_rollback.py --r
 
 ```bat
 if not exist ..\ta-rollback mkdir ..\ta-rollback
-curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.3.0/scripts/prepare_viewer_rollback.py
+curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.4.0/scripts/prepare_viewer_rollback.py
 ```
 
 In PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force ..\ta-rollback | Out-Null
-curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.3.0/scripts/prepare_viewer_rollback.py
+curl.exe -fsSLo ..\ta-rollback\prepare_viewer_rollback.py https://raw.githubusercontent.com/GeiserX/Archive-TG/v10.4.0/scripts/prepare_viewer_rollback.py
 ```
 
 Type `curl.exe`, not `curl`: in Windows PowerShell 5.1, `curl` is another name for `Invoke-WebRequest`. Windows 10 version 1803 and later include `curl.exe`.

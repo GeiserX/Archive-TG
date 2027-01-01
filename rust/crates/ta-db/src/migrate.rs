@@ -615,6 +615,9 @@ impl Session<'_> {
         let sqlite = matches!(self, Self::Sqlite(_));
         let stamp = before.revision.clone();
         if matches!(stamp.as_deref(), Some(HEAD | LAST_9X)) {
+            if stamp.as_deref() == Some(LAST_9X) {
+                self.ignore_later_drafts(&mut before).await?;
+            }
             // Refuse a broken archive before any DDL or backfill touches it.
             validate(&before)?;
             // 9.x never writes a folder ref. Add the column and fill the refs
@@ -854,6 +857,37 @@ impl Session<'_> {
         };
         if affected != 1 || self.read_revision().await?.as_deref() != Some(HEAD) {
             return Err(Error::Incompatible);
+        }
+        Ok(())
+    }
+
+    /// A table of another schema on the search_path can have the name of a
+    /// draft table. Behind the archive's schema it does not matter: the new
+    /// table hides it, so it counts as absent. In front of it, every query
+    /// would use the other table, so refuse the archive.
+    async fn ignore_later_drafts(&mut self, before: &mut Capabilities) -> Result<()> {
+        let Self::Postgres(c) = self else {
+            return Ok(());
+        };
+        let others: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT t.relname::text,
+                array_position(current_schemas(true), tn.nspname)
+                    < array_position(current_schemas(true), mn.nspname)
+             FROM unnest($1::text[]) name
+             JOIN pg_class t ON t.oid = to_regclass(name)
+             JOIN pg_namespace tn ON tn.oid = t.relnamespace
+             JOIN pg_class m ON m.oid = to_regclass('messages')
+             JOIN pg_namespace mn ON mn.oid = m.relnamespace
+             WHERE t.relnamespace <> m.relnamespace",
+        )
+        .bind(DRAFT_TABLES.as_slice())
+        .fetch_all(&mut **c)
+        .await?;
+        for (table, in_front) in others {
+            if in_front {
+                return Err(Error::Incompatible);
+            }
+            before.columns.remove(&table);
         }
         Ok(())
     }
@@ -1416,6 +1450,85 @@ mod tests {
             msg,
             "Skipping index ix_media_transcripts_event_at on media_transcripts: another process holds its build lock."
         );
+    }
+
+    /// Another schema on the search_path has a table with the name of a draft
+    /// table, when an archive at 044 gets its own.
+    #[tokio::test]
+    #[ignore = "requires an empty disposable PostgreSQL database on TA_DB_TEST_SOCKET"]
+    async fn postgres_044_tells_its_draft_tables_from_namesakes() {
+        let socket = std::env::var("TA_DB_TEST_SOCKET").unwrap();
+        let url = format!("postgresql://fixture@localhost/draft_schemas_test?host={socket}");
+        let admin = crate::connect(&url).await.unwrap();
+        admin.migrate().await.unwrap();
+        let Database::Postgres(setup) = &admin else {
+            unreachable!()
+        };
+        const DROP: &str =
+            "DROP TABLE IF EXISTS public.draft_versions, public.drafts, public.draft_consumptions";
+        const OTHER: &str =
+            "CREATE TABLE extra.drafts (id INT); INSERT INTO extra.drafts VALUES (1);";
+        // The same columns as the real ones, so only its place tells it apart.
+        const ALIKE: &str = "CREATE TABLE extra.drafts (LIKE public.drafts INCLUDING ALL EXCLUDING DEFAULTS);
+            CREATE TABLE extra.draft_versions (LIKE public.draft_versions INCLUDING ALL EXCLUDING DEFAULTS);
+            CREATE TABLE extra.draft_consumptions (LIKE public.draft_consumptions INCLUDING ALL EXCLUDING DEFAULTS);";
+        const OWN: &str =
+            "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'draft%'";
+        for (path, namesake, left_by_rollback, accepted) in [
+            ("public, extra", OTHER, false, true),
+            ("public, extra", ALIKE, false, true),
+            ("public, extra", OTHER, true, true),
+            ("extra, public", OTHER, false, false),
+            ("extra, public", ALIKE, false, false),
+            ("extra, public", ALIKE, true, false),
+        ] {
+            let case = format!("{path}: {namesake} {left_by_rollback}");
+            let run = async |sql: &str| {
+                let sql = sqlx::AssertSqlSafe(sql.to_owned());
+                sqlx::raw_sql(sql).execute(setup).await.unwrap();
+            };
+            run("CREATE SCHEMA extra").await;
+            run(namesake).await;
+            if !left_by_rollback {
+                run(DROP).await;
+            }
+            run("UPDATE public.alembic_version SET version_num='044'").await;
+            run(&format!(
+                "ALTER DATABASE draft_schemas_test SET search_path = {path}"
+            ))
+            .await;
+            // A new session sees the database's search_path.
+            let db = crate::connect(&url).await.unwrap();
+            let migrated = db.migrate().await;
+            let stamp: String =
+                sqlx::query_scalar("SELECT version_num FROM public.alembic_version")
+                    .fetch_one(setup)
+                    .await
+                    .unwrap();
+            let own: i64 = sqlx::query_scalar(OWN).fetch_one(setup).await.unwrap();
+            if accepted {
+                assert_eq!(migrated, Ok(()), "{case}");
+                db.migrate().await.unwrap();
+                assert_eq!((stamp.as_str(), own), (HEAD, 3), "{case}");
+            } else {
+                assert_eq!(migrated, Err(Error::Incompatible), "{case}");
+                let kept = if left_by_rollback { 3 } else { 0 };
+                assert_eq!((stamp.as_str(), own), (LAST_9X, kept), "{case}");
+            }
+            if namesake == OTHER {
+                let rows = "SELECT count(*) FROM extra.drafts";
+                let rows: i64 = sqlx::query_scalar(rows).fetch_one(setup).await.unwrap();
+                assert_eq!(rows, 1, "{case}");
+            }
+            db.close().await;
+            run("DROP SCHEMA extra CASCADE; ALTER DATABASE draft_schemas_test RESET search_path")
+                .await;
+            // Back to a complete archive for the next case.
+            let db = crate::connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            db.close().await;
+        }
+        admin.close().await;
     }
 
     #[tokio::test]

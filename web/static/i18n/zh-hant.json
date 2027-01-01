@@ -871,5 +871,5 @@
   "Draft copied": "草稿已複製",
   "Draft discarded": "草稿已捨棄",
   "The archive deletes the text and all its versions. This cannot be undone.": "封存會刪除該文字及其所有版本。此操作無法復原。",
-  "The archive deletes the text and all its versions. Telegram still holds this draft, so the archive saves it again after the next change or within an hour.": "封存會刪除該文字及其所有版本。Telegram 仍保留此草稿，因此封存會在下次變更後或一小時內再次儲存它。"
+  "The archive deletes the text and all its versions. Telegram still holds this draft. While draft listening is on and running, the archive saves it again after the next change or within an hour.": "封存會刪除該文字及其所有版本。Telegram 仍保留此草稿。如果草稿監聽已開啟並正在執行，封存會在下次變更後或一小時內再次儲存它。"
 }

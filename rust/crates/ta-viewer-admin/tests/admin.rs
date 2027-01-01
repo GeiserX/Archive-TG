@@ -1952,6 +1952,34 @@ async fn drafts_are_listed_read_and_discarded(db: Database) {
     assert_eq!(log["action"], "draft_discarded");
     assert_eq!(log["endpoint"], "/api/drafts");
 
+    // Without its activity row, a discard deletes nothing.
+    let run = async |sql: &'static str| {
+        match &db {
+            Database::Sqlite(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+            Database::Postgres(pool) => sqlx::raw_sql(sql).execute(pool).await.map(drop),
+        }
+        .unwrap();
+    };
+    let second = "/api/drafts?account_id=2&chat_id=7";
+    let kept = async || {
+        let path = "/api/drafts/versions?account_id=2&chat_id=7";
+        let answer = get(&app, path).await;
+        (
+            answer["draft"]["latest_text"].clone(),
+            answer["versions"].as_array().unwrap().len(),
+        )
+    };
+    run("ALTER TABLE viewer_audit_log RENAME TO away").await;
+    call(&app, "DELETE", second, Value::Null, 500).await;
+    assert_eq!(kept().await, (json!("second account"), 1));
+    run("ALTER TABLE away RENAME TO viewer_audit_log").await;
+    assert_eq!(kept().await, (json!("second account"), 1));
+    call(&app, "DELETE", second, Value::Null, 200).await;
+    let logs = get(&app, "audit").await["logs"].clone();
+    let discarded = logs.as_array().unwrap().iter();
+    let discarded = discarded.filter(|log| log["action"] == "draft_discarded");
+    assert_eq!(discarded.count(), 2);
+
     // A grant that hides chats gives no administration.
     let restricted = router(db).layer(Extension(Principal {
         scope: ChatScope::from_columns([], Some("[1]"), None, false),
