@@ -150,7 +150,7 @@ When 10.0 is stable, complete these steps in order.
   script expect 9, so update that branch's `tests/test_image_tags.py` in the
   same change.
 - [ ] **Lead** sets `LATEST_MAJOR = 10` on `main` and updates
-  `tests/repo/test_image_tags.py`. In the same change, correct the `latest` texts in
+  `rust/tools/repo-tests/tests/image_tags.rs`. In the same change, correct the `latest` texts in
   `docs/operations/upgrading.md` and `docs/getting-started/unraid.md`.
   This merge moves no published tag. The `promote` job runs only for a pushed
   release tag, and the next stable 10.x release then gets `latest` by itself.

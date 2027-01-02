@@ -187,7 +187,7 @@ The required checks on `main` are `test`, `ruff`, `Analyze` and `build (strict)`
 
 Set `project.version` in `pyproject.toml`. `rust/crates/ta-export/build.rs` reads it for the native program.
 Update the image tags in `docker-compose.yml` and `README.md` in the same commit.
-Run `tests/repo/test_image_pins.py` and `tests/repo/test_release_name.py` to check pins and public names.
+Check pins and public names with `cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests --test image_pins --test release_name`.
 
 ### Release Workflow
 

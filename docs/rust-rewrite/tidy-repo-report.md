@@ -32,13 +32,13 @@ Every public contract surface was checked from `d5fedcc9` to `330a3f77`:
 Every guard below was proven to fail on the unfixed state before the fix landed:
 
 1. [rust-audit.yml](../../.github/workflows/rust-audit.yml): runs pinned `cargo-audit v0.23.0` (SHA-256 verified) without advisory exceptions.
-2. [test_workflow_pins.py](../../tests/repo/test_workflow_pins.py): enforces full commit SHA pins, `persist-credentials: false`, `timeout-minutes`, permissions, indentless `steps:` lists, and both `*.yml` and `*.yaml` workflows.
-3. [test_init_auth.py](../../tests/repo/test_init_auth.py): proves `init_auth.sh` propagates non-zero exit codes from `docker`.
-4. [test_release_name.py](../../tests/repo/test_release_name.py): forbids the old repository address in [README.md](../../README.md) and [upgrading.md](../operations/upgrading.md).
-5. [test_docs_links.py](../../tests/repo/test_docs_links.py): verifies relative Markdown links across all tracked `*.md` files, tracks code fence characters and lengths, reports unclosed fences, checks used reference-style links, and percent-decodes relative paths.
-6. [test_compose.py](../../rust/parity/upgrade/test_compose.py): guards `.dockerignore` hygiene entries (`.beads/`, `.worktrees/`, `.omc/`, `.venv*/`).
+2. [workflow_pins.rs](../../rust/tools/repo-tests/tests/workflow_pins.rs): enforces full commit SHA pins, `persist-credentials: false`, `timeout-minutes`, permissions, indentless `steps:` lists, and both `*.yml` and `*.yaml` workflows.
+3. [init_auth.rs](../../rust/tools/repo-tests/tests/init_auth.rs): proves `init_auth.sh` propagates non-zero exit codes from `docker`.
+4. [release_name.rs](../../rust/tools/repo-tests/tests/release_name.rs): forbids the old repository address in [README.md](../../README.md) and [upgrading.md](../operations/upgrading.md).
+5. [docs_links.rs](../../rust/tools/repo-tests/tests/docs_links.rs): verifies relative Markdown links across all tracked `*.md` files, tracks code fence characters and lengths, reports unclosed fences, checks used reference-style links, and percent-decodes relative paths.
+6. [compose.rs](../../rust/tools/repo-tests/tests/compose.rs): guards `.dockerignore` hygiene entries (`.beads/`, `.worktrees/`, `.omc/`, `.venv*/`).
 7. [test_wheel.py](../../rust/packaging/tests/test_wheel.py): checks 3-field `RECORD` rows and empty `RECORD` hash and size fields.
-8. [test_docs_round2.py](../../tests/repo/test_docs_round2.py), [test_docs_readme_docker.py](../../tests/repo/test_docs_readme_docker.py), [test_docs_ops_config.py](../../tests/repo/test_docs_ops_config.py), and [test_rollback_viewer_command.py](../../tests/repo/test_rollback_viewer_command.py): guard `9.16.3` mover docs, `--only-avatar-history`, `--entrypoint python`, rollback tags, the PostgreSQL sequence boundary, 9.x upgrade links, and checklist `raw_data` docs.
+8. [docs_round2.rs](../../rust/tools/repo-tests/tests/docs_round2.rs), [docs_readme_docker.rs](../../rust/tools/repo-tests/tests/docs_readme_docker.rs), [docs_ops_config.rs](../../rust/tools/repo-tests/tests/docs_ops_config.rs), and [rollback_viewer_command.rs](../../rust/tools/repo-tests/tests/rollback_viewer_command.rs): guard `9.16.3` mover docs, `--only-avatar-history`, `--entrypoint python`, rollback tags, the PostgreSQL sequence boundary, 9.x upgrade links, and checklist `raw_data` docs.
 9. Rust and viewer regression guards:
    - [merge.rs](../../rust/crates/ta-merge/tests/merge.rs): exhaustive per-account metadata key table including `refused_messages_`.
    - [open.rs](../../rust/crates/ta-viewer-media/src/open.rs): opener environment denylist.

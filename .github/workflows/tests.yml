@@ -26,10 +26,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # The rollback script's host block runs on a real Python 3.6. Skipping is
-      # correct on a laptop without Docker; here it is a failure.
-      TG_ARCHIVE_REQUIRE_PYTHON36: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,14 +38,12 @@ jobs:
           node-version: '24'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      # tests/repo/test_image_tags.py builds and runs the tool that the publish
-      # workflows use.
       - name: Install stable Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      # test_rollback_scripts_python_floor.py runs the host block of
+      # rollback_scripts_python_floor.rs runs the host block of
       # scripts/rollback-viewer.sh in this image. Same tag as in the test.
       - name: Pull Python 3.6 for the rollback script
         run: |
@@ -61,21 +55,19 @@ jobs:
           echo "::error::Python 3.6 is not available, so the rollback script's host block cannot be tested."
           exit 1
 
-      # Tests skip when a tool such as node is missing. That is right on a
-      # laptop; here it would leave the job green while proving nothing.
-      - name: Test the page, the docs and the release scripts
+      - name: Check the repository and render the Compose project
+        run: cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests --no-fail-fast
+
+      - name: Test the page and the upgrade fixtures
         run: |
           set -o pipefail
           uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \
-            python -m pytest -q -rs --confcutdir=tests/repo web/tests tests/repo \
+            python -m pytest -q -rs --confcutdir=. web/tests \
             rust/parity/upgrade/test_answers.py rust/parity/upgrade/test_images.py | tee "$RUNNER_TEMP/pytest.log"
           if grep '^SKIPPED' "$RUNNER_TEMP/pytest.log"; then
             echo "::error::A test was skipped. This job must run all of them."
             exit 1
           fi
-
-      - name: Check that the Compose file keeps Telegram secrets from the viewer
-        run: python -m unittest -v rust.parity.upgrade.test_compose
 
   # prepare_viewer_rollback.py prepares a v10 database for the 9.x viewer, so it
   # runs beside the released 9.16.2 code and that release's test fixtures.

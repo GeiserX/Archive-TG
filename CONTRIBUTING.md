@@ -70,8 +70,8 @@ BACKUP_PATH="$data/backups" VIEWER_HOST=127.0.0.1 VIEWER_PORT=8000 \
 ## Tests and lint
 
 Add a regression test for each fix. Use synthetic data. Run Rust checks
-from `rust/` and the Python checks from the repository root.
-Install [uv](https://docs.astral.sh/uv/) and Node.js 24 for the latter.
+from `rust/` and the repository checks from the root on Linux.
+Install [uv](https://docs.astral.sh/uv/), Node.js 24, Python 3 and Docker with Compose.
 
 ```sh
 cd rust
@@ -79,12 +79,12 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --no-fail-fast
 cd ..
+cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests --no-fail-fast
 uvx ruff@0.17.8 check .
 uvx ruff@0.17.8 format --check .
 uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \
-  python -m pytest -q -rs --confcutdir=tests/repo web/tests tests/repo \
+  python -m pytest -q -rs --confcutdir=. web/tests \
   rust/parity/upgrade/test_answers.py rust/parity/upgrade/test_images.py
-uv run --no-project --python 3.14 python -m unittest -v rust.parity.upgrade.test_compose
 ```
 
 The `test` job fails on skipped tests. See the [development guide](docs/development.md#tests)
