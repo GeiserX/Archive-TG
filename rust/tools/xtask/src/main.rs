@@ -3,7 +3,6 @@
 
 mod browser_demo;
 mod html;
-mod images;
 mod logo_sheet;
 #[cfg(test)]
 #[path = "process/tests/programs.rs"]
@@ -44,14 +43,6 @@ enum Task {
     },
     /// Write the changelog entry of a tag with absolute links
     ReleaseNotes { tag: String, out: PathBuf },
-    /// Fail unless the image index on standard input has amd64 and arm64, and the digest if given
-    CheckManifestArches {
-        #[arg(default_value = "<image>")]
-        tag: String,
-        digest: Option<String>,
-    },
-    /// Print the floating Docker tags that the release in GITHUB_REF moves
-    ReleaseAliases,
     /// Check a built documentation site for what the strict build does not enforce
     SiteCheck {
         site: PathBuf,
@@ -81,10 +72,6 @@ impl Cli {
             Task::Wheel { task } => wheel::main(task)?,
             Task::ReleaseArchives { task } => release_archives::main(task)?,
             Task::ReleaseNotes { tag, out } => release_notes::main(&tag, &out)?,
-            Task::CheckManifestArches { tag, digest } => {
-                return images::check_manifest_arches(&tag, digest.as_deref());
-            }
-            Task::ReleaseAliases => images::release_aliases()?,
             Task::SiteCheck { site, config } => return site_check::main(&site, &config),
             Task::UpgradeImages(args) => return Ok(upgrade_images::main(&args)),
             Task::BrowserDemo {

@@ -17,6 +17,7 @@ on:
       - 'pyproject.toml'
       - 'web/**'
       - '.github/workflows/docker-publish-viewer.yml'
+      - '.github/scripts/image-tags.sh'
       - 'rust/tools/xtask/**'
       - 'rust/tools/Cargo.*'
   workflow_dispatch:
@@ -42,8 +43,7 @@ jobs:
   resolve:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     outputs:
       resolved_sha: ${{ steps.resolve.outputs.sha }}
     steps:
@@ -203,36 +203,15 @@ jobs:
       contents: read
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The commit that was tested and built, for its manifest checker.
-          ref: ${{ needs.resolve.outputs.resolved_sha }}
-          persist-credentials: false
-
-      # Historical tags may lack the checker or ignore its digest argument.
-      # Keep the built context pinned to the release and use the workflow's
-      # own verifier for an explicitly requested rebuild.
-      - name: Get the current manifest checker for historical releases
-        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+      # Always take the helper from the workflow's own commit, including on
+      # historical tag rebuilds, with no repository build beside the login.
+      - name: Checkout image tag helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
-          path: manifest-tools
-          sparse-checkout: rust/tools
+          sparse-checkout: .github/scripts/image-tags.sh
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-
-      # Before the login, so no build script can read the registry credentials.
-      - name: Build the manifest checker
-        shell: bash
-        env:
-          DISPATCH_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          tools=rust/tools
-          if [[ -n ${DISPATCH_TAG:-} ]]; then tools="manifest-tools/$tools"; fi
-          rustup toolchain install stable --profile minimal
-          cargo +stable build --locked --manifest-path "$tools/Cargo.toml"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -272,7 +251,7 @@ jobs:
             args+=("$DOCKER_IMAGE@$digest")
           done
           docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index.json" "${args[@]}"
-          digest=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["containerimage.descriptor"]["digest"])' < "$RUNNER_TEMP/index.json")
+          digest=$(jq -er '.["containerimage.descriptor"].digest | select(type == "string" and length > 0)' "$RUNNER_TEMP/index.json")
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       # Green must mean "both architectures are actually in the registry".
@@ -284,17 +263,15 @@ jobs:
         shell: bash
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
-          DISPATCH_TAG: ${{ inputs.tag }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           test -n "$DIGEST"
-          checker=rust/tools/target/debug/ta-xtask
-          if [[ -n ${DISPATCH_TAG:-} ]]; then checker="manifest-tools/$checker"; fi
           test -n "$TAGS"
+          tool=.github/scripts/image-tags.sh
           for tag in $TAGS; do
             docker buildx imagetools inspect --format '{{json .Manifest}}' "$tag" \
-              | "$checker" check-manifest-arches "$tag" "$DIGEST"
+              | "$tool" check-manifest-arches "$tag" "$DIGEST"
           done
 
   promote:
@@ -310,14 +287,13 @@ jobs:
       group: release-aliases-viewer
       queue: max
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout image tag helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts/image-tags.sh
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      # Before the login, so no build script can read the registry credentials.
-      - name: Build the release checks
-        run: |
-          rustup toolchain install stable --profile minimal
-          cargo +stable build --locked --manifest-path rust/tools/Cargo.toml
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -335,10 +311,12 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$DIGEST"
-          tool=rust/tools/target/debug/ta-xtask
+          tool=.github/scripts/image-tags.sh
           # Check the verified digest again before any alias moves.
           docker buildx imagetools inspect --format '{{json .Manifest}}' "$DOCKER_IMAGE@$DIGEST" \
             | "$tool" check-manifest-arches "$DOCKER_IMAGE@$DIGEST" "$DIGEST"
+          # Query origin right before moving any floating tag inside the
+          # serialized promote job, so a newer release finishing in between wins.
           aliases=$("$tool" release-aliases)
           for alias in $aliases; do
             tag="$DOCKER_IMAGE:$alias"

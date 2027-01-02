@@ -92,19 +92,34 @@ cases!(
 
 fn historical_rebuild_uses_workflows_digest_check(matches: bool) {
     let text = workflow(NAME);
-    contains(
-        &text,
-        &["ref: ${{ github.workflow_sha }}", "path: manifest-tools"],
-    );
+    let doc = yaml(&text);
+    for job_name in ["build-and-push", "promote"] {
+        let checkouts: Vec<_> = doc["jobs"][job_name]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| {
+                step.get("uses")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|u| u.starts_with("actions/checkout@"))
+            })
+            .collect();
+        assert_eq!(checkouts.len(), 1, "{job_name}");
+        let with = &checkouts[0]["with"];
+        assert_eq!(with["ref"], "${{ github.workflow_sha }}");
+        assert_eq!(with["sparse-checkout"], TOOL);
+        assert_eq!(with["sparse-checkout-cone-mode"], false);
+        assert_eq!(with["persist-credentials"], false);
+    }
     let mut run = Registry::new(&text, VERIFY);
     let root = run.dir.path();
-    stub(root, TOOL, "exit 0");
-    install(&root.join("manifest-tools"));
-    let tag = "drumsergio/telegram-archive:v9.14.2";
+    // Even if a checked-out tree carried a permissive checker, the workflow uses its own script.
+    stub(root, OLD_XTASK, "exit 0");
+    install(root);
+    let tag = format!("{REPO}:v9.14.2");
     run.cmd
-        .env("TAGS", tag)
-        .env("DISPATCH_TAG", "v9.14.2")
-        .env("BAD", if matches { NEVER } else { tag });
+        .env("TAGS", &tag)
+        .env("BAD", if matches { NEVER } else { &tag });
     assert_eq!(run.run(matches), [format!("{INSPECT} {tag}")]);
 }
 
@@ -115,47 +130,59 @@ cases!(
 );
 
 #[test]
-fn the_tools_are_built_before_the_registry_login() {
+fn publish_and_promote_jobs_never_compile_or_run_rust_tools_or_python() {
     let text = workflow(NAME);
-    let (build, promote) = after(&text, "  build-and-push:\n")
+    let (join, promote) = after(&text, "  build-and-push:\n")
         .split_once("  promote:\n")
         .unwrap();
-    for (job, step) in [
-        (build, "Build the manifest checker"),
-        (promote, "Build the release checks"),
-    ] {
-        let login = "uses: docker/login-action@";
-        let cargo = "cargo +stable build --locked";
-        before(job, &format!("- name: {step}\n"), cargo);
-        before(job, cargo, login);
-        excludes(after(job, login), &["cargo"]);
+    for job in [join, promote] {
+        excludes(
+            job,
+            &[
+                "cargo",
+                "rustup",
+                "ta-xtask",
+                "rust/tools",
+                "python",
+            ],
+        );
     }
-    before(build, "path: manifest-tools", "Build the manifest checker");
 }
 
-fn the_manifest_checker_comes_from_the_workflow_for_a_historical_tag(tag: &str, folder: &str) {
-    let dir = tempdir().unwrap();
-    let root = dir.path();
-    for name in ["cargo", "rustup"] {
-        stub(root, name, &format!("echo \"{name} $*\" >> \"$CALLS\""));
-    }
-    let calls = root.join("calls");
-    success(
-        isolated("/bin/bash", root)
-            .args(["-c", &block(&workflow(NAME), "Build the manifest checker")])
-            .env("CALLS", &calls)
-            .env("DISPATCH_TAG", tag),
-    );
-    assert_eq!(
-        read(calls).lines().last().unwrap(),
-        format!("cargo +stable build --locked --manifest-path {folder}/Cargo.toml")
-    );
+fn promotion_fails_without_confirmed_remote_tag(script: &str) {
+    let mut run = Registry::new(&workflow(NAME), PROMOTE);
+    install(run.dir.path());
+    stub(run.dir.path(), "git", script);
+    run.cmd
+        .env("GITHUB_EVENT_NAME", "push")
+        .env("GITHUB_REF", "refs/tags/v10.0.0");
+    let calls = run.run(false);
+    assert_eq!(calls, [format!("{INSPECT} {REPO}@{}", digest('a'))]);
 }
 
 cases!(
-    the_manifest_checker_comes_from_the_workflow_for_a_historical_tag,
-    current("", "rust/tools"),
-    old("v9.14.2", "manifest-tools/rust/tools")
+    promotion_fails_without_confirmed_remote_tag,
+    git_error("exit 1"),
+    output_then_fail("echo 'abc\trefs/tags/v10.0.0'\nexit 1"),
+    absent("echo 'abc\trefs/tags/v9.10.0'")
+);
+
+fn promotion_skips_git_for_non_stable_or_non_push(event: &str, reference: &str) {
+    let mut run = Registry::new(&workflow(NAME), PROMOTE);
+    install(run.dir.path());
+    stub(run.dir.path(), "git", "exit 99");
+    run.cmd
+        .env("GITHUB_EVENT_NAME", event)
+        .env("GITHUB_REF", reference);
+    let calls = run.run(true);
+    assert_eq!(calls, [format!("{INSPECT} {REPO}@{}", digest('a'))]);
+}
+
+cases!(
+    promotion_skips_git_for_non_stable_or_non_push,
+    candidate("push", "refs/tags/v10.0.0-rc.1"),
+    manual("workflow_dispatch", "refs/tags/v10.0.0"),
+    main("push", "refs/heads/main")
 );
 
 #[test]
@@ -197,6 +224,24 @@ fn all_tags_get_one_list_of_the_two_built_digests() {
     );
     assert_eq!(output, format!("digest={}\n", digest('a')));
 }
+
+fn join_fails_when_index_metadata_lacks_digest(metadata: &str) {
+    let (_, output, _) = join_with_metadata(
+        &workflow(NAME),
+        &[("amd64", digest('1')), ("arm64", digest('2'))],
+        &format!("{REPO}:10.0.1"),
+        metadata,
+        false,
+    );
+    assert!(output.is_empty(), "{output:?}");
+}
+
+cases!(
+    join_fails_when_index_metadata_lacks_digest,
+    missing_descriptor("{}"),
+    null_digest(r#"{"containerimage.descriptor":{"digest":null}}"#),
+    empty_digest(r#"{"containerimage.descriptor":{"digest":""}}"#)
+);
 
 fn nothing_is_tagged_without_both_digests_and_a_tag(digests: &[(&str, String)], tags: &str) {
     let (calls, output, _) = join(&workflow(NAME), digests, tags, false);
