@@ -56,19 +56,51 @@ let FOLDER = [];
 let MORE = false;
 let COUNT_DELAY = 5;
 let LIST_DELAY = 0;
+let COUNT_WAIT = null;
+let LIST_WAIT = null;
+const hold = () => {
+    let enter, release;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const done = new Promise(resolve => { release = resolve; });
+    return { entered, release, wait: async () => { enter(); await done; } };
+};
+const inflight = new Set();
+const track = promise => {
+    const wrapped = promise.finally(() => inflight.delete(wrapped));
+    inflight.add(wrapped);
+    return wrapped;
+};
 const requests = [];
 const later = (ms, value) => ms === null ? new Promise(() => {}) : new Promise(resolve => setTimeout(() => resolve(value), ms));
 const fetch = async url => {
     requests.push(url);
     if (url === '/api/archived/count') {
         const count = ARCHIVED.length;
-        return later(COUNT_DELAY, { ok: true, status: 200, json: async () => ({ count }) });
+        const answer = { ok: true, status: 200, json: async () => ({ count }) };
+        if (COUNT_WAIT) {
+            const wait = COUNT_WAIT; COUNT_WAIT = null;
+            return track(wait().then(() => answer));
+        }
+        const p = later(COUNT_DELAY, answer);
+        return COUNT_DELAY === null ? p : track(p);
     }
     const rows = (url.includes('folder_id=') ? FOLDER : url.includes('archived=true') ? ARCHIVED : MAIN).slice();
+    const answer = { ok: true, status: 200, json: async () => ({ chats: rows, total: rows.length, has_more: MORE }) };
+    if (LIST_WAIT) {
+        const wait = LIST_WAIT; LIST_WAIT = null;
+        return track(wait().then(() => answer));
+    }
     // A fresh array per answer: loadChats keeps the first page and pushes later ones into it.
-    return later(LIST_DELAY, { ok: true, status: 200, json: async () => ({ chats: rows, total: rows.length, has_more: MORE }) });
+    const p = later(LIST_DELAY, answer);
+    return LIST_DELAY === null ? p : track(p);
 };
-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+const settle = async () => {
+    while (inflight.size) {
+        await Promise.all([...inflight]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
+};
 const countRequests = () => requests.filter(url => url === '/api/archived/count').length;
 const pageRequests = offset => requests.filter(url => url.startsWith('/api/chats?') && url.includes(`offset=${offset}&`)).length;
 const fail = error => { process.stderr.write(`${error.stack}\n`); process.exitCode = 1; };
@@ -91,7 +123,9 @@ const fail = error => { process.stderr.write(`${error.stack}\n`); process.exitCo
         );
         parts.push(&observer);
     }
-    let drive = format!("(async () => {{\n{body}\n}})().catch(fail);");
+    let drive = format!(
+        "let __finished = false; process.on('beforeExit', () => {{ if (!__finished) {{ process.stderr.write('test did not finish\\n'); process.exit(1); }} }});\n(async () => {{\n{body}\n__finished = true;\n}})().catch(fail);"
+    );
     parts.push(&drive);
     run_node(&parts.join("\n"), None);
 }
@@ -150,17 +184,34 @@ fn a_late_count_answer_cannot_overwrite_a_newer_one() {
 
     // Two All Chats reloads overlap and everything is unarchived between
     // them; the older count answer arrives last.
-    COUNT_DELAY = 30; loadChats();
-    ARCHIVED = []; COUNT_DELAY = 5; loadChats();
-    await settle(); await settle();
+    const staleCount = hold();
+    COUNT_WAIT = staleCount.wait;
+    const olderReload = loadChats();
+    await staleCount.entered;
+    ARCHIVED = [];
+    const newerCount = hold();
+    COUNT_WAIT = newerCount.wait;
+    await loadChats();
+    await newerCount.entered;
+    newerCount.release();
+    staleCount.release();
+    await olderReload;
+    await settle();
     assert.equal(archivedCount.value, 0, 'the older count answer must not win');
 
     // The same with the archived list's total: Archived Chats opens (slow),
     // the viewer goes back, a chat is archived meanwhile, and the stale total lands last.
-    LIST_DELAY = 30; navStack.value.push({ type: 'chatList', filter: 'archived' }); loadChats();
-    navStack.value.pop(); LIST_DELAY = 0;
-    ARCHIVED = [{ ref: 'Test Chat 1' }]; loadChats();
-    await settle(); await settle();
+    const staleList = hold();
+    LIST_WAIT = staleList.wait;
+    navStack.value.push({ type: 'chatList', filter: 'archived' });
+    const olderArchived = loadChats();
+    await staleList.entered;
+    navStack.value.pop();
+    ARCHIVED = [{ ref: 'Test Chat 1' }];
+    await loadChats();
+    staleList.release();
+    await olderArchived;
+    await settle();
     assert.equal(archivedCount.value, 1, 'the stale archived total must not win');
 ",
         false,

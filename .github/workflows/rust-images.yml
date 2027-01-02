@@ -13,7 +13,6 @@ on:
       - '!rust/tools/web-tests/**'
       - 'pyproject.toml'
       - 'web/**'
-      - '!web/tests/**'
   workflow_dispatch:
     inputs:
       version:

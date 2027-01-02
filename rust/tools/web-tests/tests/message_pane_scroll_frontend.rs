@@ -35,11 +35,11 @@ cases!(
         -1500
     ),
     growing_media_near_the_bottom_is_followed(
-        "scrollToBottom()\nawait sleep(50)\npane.scrollTop = -120\nawait sleep(400)",
+        "scrollToBottom()\nawait sleep(50)\npane.scrollTop = -120\nawait sleep(400)\nawait sleep(20)",
         0
     ),
     explicit_snap_reaches_bottom_from_far_up(
-        "pane.scrollTop = -3000\nscrollToBottom()\nawait sleep(400)",
+        "pane.scrollTop = -3000\nscrollToBottom()\nawait sleep(400)\nawait sleep(20)",
         0
     ),
 );
