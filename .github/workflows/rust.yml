@@ -9,7 +9,6 @@ on:
       - 'rust/**'
       - '!rust/tools/web-tests/**'
       - 'web/**'
-      - '!web/tests/**'
       - 'pyproject.toml'
       - '.github/workflows/rust.yml'
   workflow_dispatch:

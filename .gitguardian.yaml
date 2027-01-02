@@ -1,6 +1,5 @@
 paths-ignore:
   - "tests/**"
-  - "web/tests/**"
   - "rust/tools/web-tests/tests/**"
   - "rust/crates/*/src/tests.rs"
   - "rust/crates/*/src/tests/**"

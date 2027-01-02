@@ -146,7 +146,7 @@ Run the required `test` job from the repository root. CI uses Python 3.14 and No
 ```sh
 cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests -p ta-web-tests --no-fail-fast
 uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \
-  python -m pytest -q -rs --confcutdir=. web/tests \
+  python -m pytest -q -rs --confcutdir=. \
   rust/parity/upgrade/test_answers.py rust/parity/upgrade/test_images.py
 ```
 

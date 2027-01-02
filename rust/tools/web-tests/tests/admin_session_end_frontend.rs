@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use ta_web_tests::*;
 
-const FINISH: &str =
-    "\n})().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });\n";
+const FINISH: &str = "\n__finished = true;\n})().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });\n";
 
 const PRELUDE: &str = r#"
 "use strict";
@@ -84,7 +83,7 @@ fn run(epilogue: &str, extra: &str) {
         &parts.join("\n"),
         "\n;\n",
         extra,
-        "\n;(async () => {\n",
+        "\n;let __finished = false; process.on('beforeExit', () => { if (!__finished) { process.stderr.write('test did not finish\\n'); process.exit(1); } });\n(async () => {\n",
         epilogue,
         FINISH,
     ]
@@ -214,35 +213,47 @@ cases!(
 );
 
 fn a_401_beside_another_answer_still_says_the_session_ended(other: &str, ended_first: bool) {
-    let (ended_delay, other_delay) = if ended_first {
-        ("1", "15")
+    let order = if ended_first {
+        "[ended, second]"
     } else {
-        ("15", "1")
+        "[second, ended]"
     };
     run(
         &concat!(
             r"
         adminAuditFilter.value = 'signin';
-        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const hold = () => {
+            let enter, release;
+            const entered = new Promise((resolve) => { enter = resolve; });
+            const done = new Promise((resolve) => { release = resolve; });
+            return { entered, release, wait: async () => { enter(); await done; } };
+        };
+        const ended = hold();
+        const second = hold();
         FETCH = async (url) => {
             if (url.includes('token_auth_success')) {
-                await wait(__ENDED_DELAY__);
+                await ended.wait();
                 return { ok: false, status: 401, json: async () => ({ detail: 'Unauthorized' }) };
             }
-            await wait(__OTHER_DELAY__);
+            await second.wait();
             if (__OTHER__ === 'rejected') throw new TypeError('offline');
             return { ok: __OK__, status: __STATUS__, json: async () => ({ logs: [{ id: 1, created_at: '2026-01-01' }] }) };
         };
-        await real_loadAdminAudit();
-        await wait(30);
+        const loading = real_loadAdminAudit();
+        await Promise.all([ended.entered, second.entered]);
+        const [firstGate, lastGate] = __ORDER__;
+        firstGate.release();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        lastGate.release();
+        await loading;
+        await new Promise((resolve) => setTimeout(resolve, 5));
         assert.equal(isAuthenticated.value, false);
         assert.equal(adminError.value, __ENDED__, 'the other answer hid the ended session');
         assert.deepEqual(adminAuditLogs.value, ['old']);
 ",
             "        "
         )
-        .replace("__ENDED_DELAY__", ended_delay)
-        .replace("__OTHER_DELAY__", other_delay)
+        .replace("__ORDER__", order)
         .replace("__OTHER__", &dumps(&json!(other)))
         .replace("__OK__", if other == "200" { "true" } else { "false" })
         .replace("__STATUS__", if other == "200" { "200" } else { "500" })

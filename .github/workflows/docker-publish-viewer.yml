@@ -16,7 +16,6 @@ on:
       - 'rust/docker/start-viewer.sh'
       - 'pyproject.toml'
       - 'web/**'
-      - '!web/tests/**'
       - '.github/workflows/docker-publish-viewer.yml'
       - 'rust/tools/xtask/**'
       - 'rust/tools/Cargo.*'

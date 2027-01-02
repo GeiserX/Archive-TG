@@ -1,1 +1,1 @@
-- Run the first viewer page tests with Cargo and Node.js 24. The development guide lists the remaining pytest checks.
+- Run the viewer page tests with Cargo and Node.js 24. The development guide lists the remaining pytest checks.

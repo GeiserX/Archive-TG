@@ -46,7 +46,7 @@ Every guard below was proven to fail on the unfixed state before the fix landed:
    - [http.rs](../../rust/crates/ta-viewer-media/tests/http.rs): SQLite `EXPLAIN QUERY PLAN` guard on gallery transcripts.
    - [mtproxy/tests.rs](../../rust/crates/ta-telegram/src/mtproxy/tests.rs): accept-loop error recovery.
    - [archive.rs](../../rust/crates/ta-import-store/tests/archive.rs): deleted-message media skip on SQLite and PostgreSQL.
-   - [test_frontend_audit_fixes.py](../../web/tests/test_frontend_audit_fixes.py): completion markers on async Node viewer tests.
+   - [frontend_audit_fixes.rs](../../rust/tools/web-tests/tests/frontend_audit_fixes.rs): completion markers on async Node viewer tests.
 
 ## Open decisions and deferred items
 
