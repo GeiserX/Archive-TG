@@ -91,8 +91,10 @@ pub fn run(command: &mut Command, stdin: Stdio, limit: Duration) -> Result<Ran> 
     let stdout = read(Box::new(child.stdout.take().expect("piped")));
     let stderr = read(Box::new(child.stderr.take().expect("piped")));
     let left = || limit.saturating_sub(start.elapsed());
-    let closed = (0..2).all(|_| finished.recv_timeout(left()).is_ok());
-    let status = if closed {
+    let closed = (0..2)
+        .take_while(|_| finished.recv_timeout(left()).is_ok())
+        .count();
+    let status = if closed == 2 {
         wait_for(&mut child, left())?
     } else {
         None
@@ -101,7 +103,10 @@ pub fn run(command: &mut Command, stdin: Stdio, limit: Duration) -> Result<Ran> 
         let _ = child.kill();
         let _ = child.wait();
         // What the program wrote before it was stopped is still on its way.
-        let _ = finished.recv_timeout(Duration::from_secs(5));
+        let stop = Instant::now() + Duration::from_secs(5);
+        for _ in closed..2 {
+            let _ = finished.recv_timeout(stop.saturating_duration_since(Instant::now()));
+        }
     }
     if interrupted() {
         bail!("interrupted");
@@ -191,6 +196,23 @@ mod tests {
         assert_eq!(killed.unwrap_err(), "killed: exit -9: ");
         // A program that does not exist is a broken setup, not a finding.
         assert!(step(runner.step("none", &mut Command::new("/nonexistent/x"), &[])).is_err());
+    }
+
+    #[test]
+    fn a_stopped_program_keeps_what_both_streams_still_held() {
+        // Standard output ends with the program. Its child writes to standard error after that.
+        let script = "(sleep 1; echo late >&2) >/dev/null & echo begun; exec sleep 60";
+        let ran = run(
+            &mut shell(script),
+            Stdio::null(),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert_eq!(ran.code, None);
+        assert_eq!(
+            (ran.stdout.as_str(), ran.stderr.as_str()),
+            ("begun\n", "late\n")
+        );
     }
 
     #[test]

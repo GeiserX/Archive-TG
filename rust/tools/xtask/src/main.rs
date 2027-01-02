@@ -12,7 +12,7 @@ mod release_notes;
 mod site_check;
 mod test_log;
 mod upgrade_images;
-use ta_xtask::{files, process, py, url};
+use ta_xtask::{files, process, py, upgrade_report, url};
 mod wheel;
 
 use std::ffi::OsString;

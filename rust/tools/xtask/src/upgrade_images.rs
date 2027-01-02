@@ -23,25 +23,12 @@ use serde_json::{Map, Value, json};
 use crate::files::{self, read_text};
 use crate::process::{capture, resolved};
 use crate::py;
+use crate::upgrade_report::EXPECTED_VERSION;
+#[cfg(test)]
+use crate::upgrade_report::{BACKENDS, PUBLISHED_9_SECTION, PUBLISHED_9_TAG, SECTIONS};
 
 const SCHEMA: &str = "ta-upgrade-images/1";
 const MATRIX: &str = "rust/parity/upgrade/images.json";
-const BACKENDS: [&str; 2] = ["postgres", "sqlite"];
-/// Every section that `ta-parity compare` writes with --viewer. The viewer sections prove the
-/// native viewer really ran; a report without them is not a pass.
-const SECTIONS: [&str; 7] = [
-    "media-unchanged",
-    "migrations",
-    "python-opens-rust",
-    "python-vs-rust",
-    "rust-repeat",
-    "viewer-after-migrations",
-    "viewer-after-reopen",
-];
-/// The published 9.14.2 image also starts on a Rust-upgraded archive and must
-/// refuse or change nothing (`ta-parity compare --published-9`).
-const PUBLISHED_9_TAG: &str = "v9.14.2";
-const PUBLISHED_9_SECTION: &str = "published-9-start";
 const SEED: &str = "rust/parity/upgrade/seed.py";
 
 fn pattern(text: &str) -> Regex {
@@ -197,55 +184,7 @@ struct Trusted<'a> {
 }
 
 fn check_report(report: &Value, rust: &str, tag: &str) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut add = |problem: String| problems.push(problem);
-    let mut required = BTreeSet::from(SECTIONS);
-    if tag == PUBLISHED_9_TAG {
-        required.insert(PUBLISHED_9_SECTION);
-    }
-    if report["telegram_archive"] != "9.14.2" {
-        add("migration and rollback must run on Python 9.14.2".into());
-    }
-    if report["passed"] != true {
-        add("report.passed is not true".into());
-    }
-    if report.get("error").is_some() {
-        add("report has an error".into());
-    }
-    if report["rust"]["sha256"] != rust {
-        add("report names a different Rust binary".into());
-    }
-    let empty = Map::new();
-    let backends = report["backends"].as_object().unwrap_or(&empty);
-    let mut names: Vec<_> = backends.keys().collect();
-    names.sort();
-    if names != BACKENDS {
-        let (names, expected) = (py::list(names), py::list(BACKENDS));
-        add(format!("report covers {names}, expected {expected}"));
-        return problems;
-    }
-    for (backend, outcome) in backends {
-        let Some(sections) = outcome["sections"].as_object() else {
-            add(format!("{backend}: no sections"));
-            continue;
-        };
-        if outcome["failed"] != false {
-            add(format!("{backend}: failed is not false"));
-        }
-        let missing: Vec<_> = required
-            .iter()
-            .filter(|s| !sections.contains_key(**s))
-            .collect();
-        if !missing.is_empty() {
-            add(format!("{backend}: missing sections {}", py::list(missing)));
-        }
-        for (name, part) in sections {
-            if part["passed"] != true || part["findings"] != json!([]) {
-                add(format!("{backend} {name}: not a clean pass"));
-            }
-        }
-    }
-    problems
+    crate::upgrade_report::check_report(report, rust, tag, Some(EXPECTED_VERSION))
 }
 
 /// Every reason this shard's evidence is not a complete pass of exactly `tags`.
