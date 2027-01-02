@@ -129,10 +129,10 @@ In Archive-TG-iOS:
 
 ## Draw the pictures again
 
-Each proposal is one file, `logo/<key>/mark.svg`. The script puts it on the plate, recolours it, and writes the sheets and the icon files:
+Each proposal is one file, `logo/<key>/mark.svg`. `ta-xtask logo-sheet` puts it on the plate, recolours it, and writes the sheets and the icon files:
 
 ```bash
-python3 docs/design/rig/logo-sheet.py
+cargo run --locked --manifest-path rust/tools/Cargo.toml -- logo-sheet
 ```
 
 It needs `rsvg-convert` and ImageMagick.

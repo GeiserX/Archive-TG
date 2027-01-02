@@ -35,6 +35,9 @@ env/
 .worktrees/
 .omc/
 
+# Packaging, release and CI tools: no image uses them.
+rust/tools
+
 # Documentation
 README.md
 *.md

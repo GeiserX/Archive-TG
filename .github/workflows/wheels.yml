@@ -47,14 +47,20 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
+      - name: Build the packaging tool
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --locked --manifest-path rust/tools/Cargo.toml
+          echo "$GITHUB_WORKSPACE/rust/tools/target/debug" >> "$GITHUB_PATH"
       - name: Test the wheel builder and the Python shim offline
-        run: python -m unittest discover -s rust/packaging/tests -v
+        run: cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-xtask --no-fail-fast
 
       # The archive-tg wheel holds no program, so one build serves every platform.
       - name: Build the archive-tg wheel
         run: |
-          python rust/packaging/wheel.py wrapper --out dist
-          python rust/packaging/wheel.py check dist/*.whl
+          ta-xtask wheel wrapper --out dist
+          ta-xtask wheel check dist/*.whl
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Check its metadata as PyPI will
         run: uvx twine@7.0.0 check --strict dist/*.whl
@@ -85,7 +91,7 @@ jobs:
         shell: bash
     env:
       CARGO_INCREMENTAL: '0'
-      # Must match the wheel's macosx_* tag; wheel.py refuses a newer minimum.
+      # Must match the wheel's macosx_* tag; ta-xtask refuses a newer minimum.
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,24 +120,31 @@ jobs:
         with:
           python-version: '3.14'
 
+      # For this runner, not for the target: the tool packs and tests the program here.
+      - name: Build the packaging tool
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --locked --manifest-path rust/tools/Cargo.toml
+          echo "$GITHUB_WORKSPACE/rust/tools/target/debug" >> "$GITHUB_PATH"
+
       - name: Build the wheel
         run: |
           exe=telegram-archive
           if [ "${{ runner.os }}" = Windows ]; then exe=telegram-archive.exe; fi
-          python rust/packaging/wheel.py build --target "${{ matrix.target }}" \
+          ta-xtask wheel build --target "${{ matrix.target }}" \
             --binary "rust/target/${{ matrix.target }}/release/$exe" --out dist
 
       - name: Check the wheel against the release source
-        run: python rust/packaging/wheel.py check dist/*.whl
+        run: ta-xtask wheel check dist/*.whl
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Check the metadata as PyPI will
         run: uvx twine@7.0.0 check --strict dist/*.whl
 
-      # The Linux test jobs only see Windows paths as relative names and never run
-      # the Windows process cleanup, so test both here. A filter that matches no
-      # test must fail, not pass.
-      - name: Test Windows archive paths and process cleanup
+      # The Linux test jobs only see Windows paths as relative names, so test them
+      # here. A filter that matches no test must fail, not pass.
+      - name: Test Windows archive paths
         if: runner.os == 'Windows'
         run: |
           # Each crate must run at least one test: ta-db names the file, and
@@ -140,10 +153,14 @@ jobs:
             (cd rust && cargo test --locked -p "$crate" --lib sqlite_url_) | tee "$RUNNER_TEMP/sqlite-url-$crate.log"
             grep -E 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/sqlite-url-$crate.log"
           done
-          python -m unittest discover -s rust/packaging/tests -k ProcessCleanup -k CleanEnv -v
+
+      # Each system ends the programs of the smoke test in its own way, so the process
+      # cleanup and the clean environment are tested on all of them. No filter here.
+      - name: Test the packaging tool on this system
+        run: cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-xtask --no-fail-fast
 
       - name: Install the wheel in a clean venv and use it
-        run: python rust/packaging/wheel.py smoke dist/*.whl --real
+        run: ta-xtask wheel smoke dist/*.whl --real
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

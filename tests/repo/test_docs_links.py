@@ -15,6 +15,9 @@ REF_DEF = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>\n]+)>|([^\s]+))")
 REF_FULL_OR_COLLAPSED = re.compile(r"\[([^\]]+)\]\[([^\]]*)\]")
 REF_SHORT = re.compile(r"\[([^\]]+)\]")
 URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# This report records past work as it was, so its links to files that were removed later stay.
+HISTORY = ROOT / "docs" / "rust-rewrite" / "tidy-repo-report.md"
+REMOVED_LATER = ("../../rust/packaging/wheel.py", "../../rust/packaging/tests/test_wheel.py")
 
 
 def _normalize_ref(label: str) -> str:
@@ -159,7 +162,10 @@ def test_tracked_markdown_relative_links_exist():
     files = [ROOT / line for line in output.splitlines() if line]
     assert files, "expected tracked Markdown files"
     broken = [issue for path in files for issue in check_markdown_links(path, path.read_text(encoding="utf-8"))]
-    assert not broken, "Broken relative Markdown links:\n" + "\n".join(broken)
+    known = [f"{HISTORY}: broken relative link {raw!r}" for raw in REMOVED_LATER]
+    unexpected = [issue for issue in broken if issue not in known]
+    assert not unexpected, "Broken relative Markdown links:\n" + "\n".join(unexpected)
+    assert sorted(broken) == sorted(known), "REMOVED_LATER names a link that works again"
 
 
 def test_broken_relative_link_is_caught(tmp_path):

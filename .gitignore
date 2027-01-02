@@ -79,6 +79,9 @@ error.log
 # MkDocs build output
 site/
 
+# Build output of the repository tools
+rust/tools/target/
+
 # Local viewer design rig (docs/design/rig)
 .ui-data/
 

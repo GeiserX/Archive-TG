@@ -1,5 +1,5 @@
 # The release version and the package metadata. The Rust build, the wheel builder
-# and the release checks read them from here. rust/packaging/wheel.py builds the
+# and the release checks read them from here. ta-xtask in rust/tools builds the
 # PyPI packages, so there is no build backend and there are no dependencies.
 [project]
 name = "telegram-archive"

@@ -29,7 +29,8 @@ on:
       - '.github/workflows/docs.yml'
       - '.github/pages-redirect.html'
       - '.github/scripts/check-pages-redirect.cjs'
-      - '.github/scripts/site-check.py'
+      - 'rust/tools/xtask/**'
+      - 'rust/tools/Cargo.*'
       # getting-started/docker.md includes docker-compose.yml word for word
       # with pymdownx.snippets: a change to it must rebuild the site.
       - 'docker-compose.yml'
@@ -107,11 +108,18 @@ jobs:
           done
           exit 1
 
+      - name: Build the site check
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --locked --manifest-path rust/tools/Cargo.toml
+          echo "$GITHUB_WORKSPACE/rust/tools/target/debug" >> "$GITHUB_PATH"
+
       # What the strict build does not check: a page in no nav entry, a nav
       # entry for a missing file, a missing image, a /rooted link, a raw <title>
       # in a page. Each one was proven to turn this step red (validate-zensical.sh).
       - name: Check the built site
-        run: python -I .github/scripts/site-check.py site
+        run: ta-xtask site-check site
 
       - name: Check bookmarked links on the account Pages site
         run: node .github/scripts/check-pages-redirect.cjs

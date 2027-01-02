@@ -1,5 +1,8 @@
 # Binary wheels
 
+`ta-xtask` in `rust/tools/` builds and checks the packages. This folder holds the
+Python files that go into the wheel.
+
 Install `telegram-archive` from PyPI. The native wheel provides
 `archive-tg`, `telegram-archive` and `python -m telegram_archive`. Both
 commands invoke `telegram_archive._binary:main`.
@@ -31,7 +34,7 @@ Telegram client or `account_id` raises `TypeError`.
 
 There is one source for the version: `[project].version` in the root
 `pyproject.toml`. `ta-export/build.rs` compiles it into
-`archive-tg --version`, and `wheel.py` reads it for the file name, the
+`archive-tg --version`, and `ta-xtask wheel` reads it for the file name, the
 metadata and `__version__`. The checks below make sure all of these agree:
 
 - `build` refuses a program that does not contain the version. This catches stale builds.
@@ -57,13 +60,17 @@ minimum version is newer than its tag.
 ## Commands
 
 ```sh
-python rust/packaging/wheel.py build --target aarch64-apple-darwin \
+cargo build --locked --manifest-path rust/tools/Cargo.toml
+xtask=rust/tools/target/debug/ta-xtask
+$xtask wheel build --target aarch64-apple-darwin \
     --binary rust/target/aarch64-apple-darwin/release/telegram-archive --out dist
-python rust/packaging/wheel.py smoke dist/*.whl --real
-python rust/packaging/wheel.py wrapper --out dist
-python rust/packaging/wheel.py check dist/*.whl
-python -m unittest discover -s rust/packaging/tests -v
+$xtask wheel smoke dist/telegram_archive-*.whl --real
+$xtask wheel wrapper --out dist
+$xtask wheel check dist/*.whl
+cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-xtask
 ```
+
+`smoke` and the tests need Python 3 with `venv` and `pip` on `PATH`.
 
 `smoke --real` also migrates a temporary SQLite archive and starts the
 installed viewer on a free loopback port. All commands work offline.
@@ -79,10 +86,10 @@ environment. The stable release workflow requires those jobs. It then uploads
 
 ## Release downloads
 
-`release_archives.py build vX.Y.Z --out DIR dist/*.whl` checks the full set of
+`ta-xtask release-archives build vX.Y.Z --out DIR dist/*.whl` checks the full set of
 wheels and packs each program for the GitHub Release page: `linux-amd64`,
 `linux-arm64`, `macos-amd64` and `macos-arm64` as `.tar.gz`, `windows-amd64` as
 `.zip`, and `checksums.txt`. It compiles nothing. Each archive keeps `_bin/`
 beside `web/`, because the program finds the viewer page only in that layout.
-`release_archives.py smoke ARCHIVE` unpacks one, migrates a temporary archive
+`ta-xtask release-archives smoke ARCHIVE` unpacks one, migrates a temporary archive
 and opens the viewer.

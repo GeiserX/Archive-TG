@@ -134,7 +134,7 @@ The workspace is in `rust/`. Find these crates under `rust/crates/`.
 
 Publish the native wheels as `telegram-archive`. Keep the `telegram_archive` import and both command names for 9.x upgrades.
 The `archive-tg` wheel depends on that exact version. Never put program files or commands in it.
-See `rust/packaging/wheel.py` and `rust/packaging/tests/`.
+See `rust/packaging/python/` and `rust/tools/xtask/src/wheel.rs`. `ta-xtask` holds the packaging, release, CI and docs commands.
 
 ### Forum Topic Filtering
 
@@ -192,7 +192,7 @@ Run `tests/repo/test_image_pins.py` and `tests/repo/test_release_name.py` to che
 ### Release Workflow
 
 Never create releases manually. A pushed `v*.*.*` tag starts `.github/workflows/release.yml`.
-`rust/packaging/release_notes.py` requires the version or its numbered `-rc.N` candidate and a matching changelog section.
+`ta-xtask release-notes` requires the version or its numbered `-rc.N` candidate and a matching changelog section.
 Only stable tags publish wheels to PyPI through the `pypi` environment. Publish `telegram-archive` first and `archive-tg` second.
 
 ## Database Migrations

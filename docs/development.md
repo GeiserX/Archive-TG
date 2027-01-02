@@ -63,10 +63,11 @@ cd ..
 | `ta-viewer` and `ta-viewer-*` | HTTP routes, access checks and WebSocket updates |
 | `web/templates/index.html`, `web/static/` | Viewer page, scripts, styles and assets |
 | `rust/parity/` | Search comparison, upgrades from released images and the browser demo |
-| `rust/packaging/` | Native wheels, Python entry points and release archives |
+| `rust/packaging/` | Python entry points of the native wheels |
+| `rust/tools/` | `ta-xtask`: wheels, release archives and notes, image tags, CI verdicts and the site check |
 | `scripts/rollback-viewer.sh`, `scripts/prepare_viewer_rollback.py` | Viewer rollback tools for 9.x |
 
-Find each `ta-` crate under `rust/crates/`. Keep Rust dependencies in the Cargo manifests and commit changes to `rust/Cargo.lock`.
+Find each `ta-` crate under `rust/crates/`. Keep Rust dependencies in the Cargo manifests and commit changes to `rust/Cargo.lock`. `rust/tools/` is a workspace of its own with its own lock file.
 
 ## Run the backup and the viewer from a checkout
 
@@ -130,7 +131,10 @@ cd rust
 cargo test --locked -p ta-db --test archive
 cargo test --locked --workspace --no-fail-fast
 cd ..
+cargo test --locked --manifest-path rust/tools/Cargo.toml --workspace
 ```
+
+The tests of `rust/tools/` need Python 3 with `venv` and `pip` on `PATH`.
 
 Run the `test` job's suites from the repository root. CI uses Python 3.14 and Node.js 24.
 
@@ -179,6 +183,8 @@ cd rust
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cd ..
+cargo fmt --manifest-path rust/tools/Cargo.toml --all -- --check
+cargo clippy --locked --manifest-path rust/tools/Cargo.toml --workspace --all-targets -- -D warnings
 uvx ruff@0.17.8 check .
 uvx ruff@0.17.8 format --check .
 uvx pre-commit@4.6.2 run --all-files --show-diff-on-failure
@@ -215,7 +221,7 @@ uv venv --no-project --python 3.13 --seed .venv-docs
 source .venv-docs/bin/activate
 pip install -r docs/requirements-docs.txt
 python -m zensical build --clean --strict
-python -I .github/scripts/site-check.py site
+cargo run --locked --manifest-path rust/tools/Cargo.toml -- site-check site
 node .github/scripts/check-pages-redirect.cjs
 ```
 
