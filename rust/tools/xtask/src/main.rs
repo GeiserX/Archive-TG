@@ -2,7 +2,6 @@
 //! The packaging, release, CI and documentation tools of Archive-TG.
 
 mod browser_demo;
-mod files;
 mod html;
 mod images;
 mod logo_sheet;
@@ -12,7 +11,7 @@ mod release_archives;
 mod release_notes;
 mod site_check;
 mod upgrade_images;
-mod url;
+use ta_xtask::{files, url};
 mod wheel;
 
 use std::ffi::OsString;

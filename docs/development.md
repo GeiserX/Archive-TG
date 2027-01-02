@@ -64,10 +64,11 @@ cd ..
 | `web/templates/index.html`, `web/static/` | Viewer page, scripts, styles and assets |
 | `rust/parity/` | Search comparison, upgrades from released images and the browser demo |
 | `rust/packaging/` | Python entry points of the native wheels |
-| `rust/tools/` | `ta-xtask`: wheels, release archives and notes, image tags, CI verdicts and the site check |
+| `rust/tools/xtask` | Wheels, release archives and notes, image tags, CI verdicts and the site check |
+| `rust/tools/repo-tests` | Documentation, workflows, Compose settings and rollback commands |
 | `scripts/rollback-viewer.sh`, `scripts/prepare_viewer_rollback.py` | Viewer rollback tools for 9.x |
 
-Find each `ta-` crate under `rust/crates/`. Keep Rust dependencies in the Cargo manifests and commit changes to `rust/Cargo.lock`. `rust/tools/` is a workspace of its own with its own lock file.
+Find the application crates under `rust/crates/`. Keep Rust dependencies in the Cargo manifests and commit changes to `rust/Cargo.lock`. `rust/tools/` is a workspace of its own with its own lock file.
 
 ## Run the backup and the viewer from a checkout
 
@@ -131,22 +132,24 @@ cd rust
 cargo test --locked -p ta-db --test archive
 cargo test --locked --workspace --no-fail-fast
 cd ..
-cargo test --locked --manifest-path rust/tools/Cargo.toml --workspace
+cargo test --locked --manifest-path rust/tools/Cargo.toml --workspace --no-fail-fast
 ```
 
-The tests of `rust/tools/` need Python 3 with `venv` and `pip` on `PATH`.
+The `ta-xtask` tests need Python 3 with `venv` and `pip` on `PATH`.
+Run `ta-repo-tests` on Linux with Git, Bash, GNU coreutils, Python 3 and Docker with Compose.
+The rollback check runs the shell script’s embedded code on `python3.6` from `PATH` or in `python:3.6.15-slim`.
+The check fails if neither is available.
 
-Run the `test` job's suites from the repository root. CI uses Python 3.14 and Node.js 24.
+Run the required `test` job from the repository root. CI uses Python 3.14 and Node.js 24.
 
 ```sh
+cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests --no-fail-fast
 uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \
-  python -m pytest -q -rs --confcutdir=tests/repo web/tests tests/repo \
+  python -m pytest -q -rs --confcutdir=. web/tests \
   rust/parity/upgrade/test_answers.py rust/parity/upgrade/test_images.py
-uv run --no-project --python 3.14 python -m unittest -v rust.parity.upgrade.test_compose
 ```
 
-CI rejects skipped tests. It pulls `python:3.6.15-slim` and sets `TG_ARCHIVE_REQUIRE_PYTHON36=1` for the rollback shell script.
-That test can skip locally without Docker. A separate job runs `tests/rollback/test_prepare_viewer_rollback.py` with the 9.16.2 source and fixtures.
+CI rejects skipped tests. A separate job runs `tests/rollback/test_prepare_viewer_rollback.py` with the 9.16.2 source and fixtures.
 
 ### SQLite and PostgreSQL
 

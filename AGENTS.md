@@ -23,6 +23,11 @@ bd close <id>         # Complete work
 bd dolt push          # Push beads data to remote
 ```
 
+## Repository checks
+
+Run `cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests` on Linux.
+See [Development](docs/development.md#tests) for the required tools and the remaining pytest checks.
+
 ## Non-Interactive Shell Commands
 
 **ALWAYS use non-interactive flags** with file operations to avoid hanging on confirmation prompts.

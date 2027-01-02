@@ -6,7 +6,6 @@ on:
     paths:
       - '.dockerignore'
       - 'docker-compose.yml'
-      - 'rust/parity/upgrade/test_compose_render.py'
       - 'rust/Cargo.toml'
       - 'rust/Cargo.lock'
       - 'rust/crates/**'
@@ -55,9 +54,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the Compose upgrade with synthetic settings
-        if: matrix.arch == 'amd64'
-        run: python3 rust/parity/upgrade/test_compose_render.py
       # Docker Hub refuses many anonymous pulls from hosted runners. Sign in
       # before buildx pulls its builder and the base images. Fork pull
       # requests have no secrets and pull anonymously.

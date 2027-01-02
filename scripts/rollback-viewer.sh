@@ -45,7 +45,7 @@ if [ -n "$running" ]; then
 fi
 # Compose can include dependencies in the selected service's configuration.
 # This runs on the host's python3: keep it to Python 3.6 (RHEL 8), as
-# tests/repo/test_rollback_scripts_python_floor.py checks.
+# rust/tools/repo-tests/tests/rollback_scripts_python_floor.rs checks.
 image=$(python3 -I - "$viewer" <<'PY'
 import json
 import os

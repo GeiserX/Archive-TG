@@ -30,14 +30,21 @@ jobs:
       - name: Test the image tags and the viewer rollback command
         shell: bash
         run: |
-          if [[ ! -d tests/repo ]]; then
-            echo "::notice::This release is older than tests/repo. Its own release ran these tests."
-            exit 0
+          if [[ -f rust/tools/repo-tests/Cargo.toml ]]; then
+            rustup update stable --no-self-update
+            cargo +stable test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests \
+              --test image_tags --test rollback_viewer_command
+          elif [[ -d tests/repo ]]; then
+            # Older tags carry their own pytest checks.
+            rustup update stable --no-self-update
+            uv run --no-project --python 3.14 --with pytest==9.2.0 python -m pytest -q --confcutdir=tests/repo \
+              tests/repo/test_image_tags.py tests/repo/test_rollback_viewer_command.py
+          elif [[ -f rust/tools/Cargo.toml ]]; then
+            echo "::error::The tools workspace is missing its repository checks."
+            exit 1
+          else
+            echo "::notice::This release predates the repository checks."
           fi
-          # The tests build the tool that checks and moves the image tags.
-          rustup update stable --no-self-update
-          uv run --no-project --python 3.14 --with pytest==9.2.0 python -m pytest -q --confcutdir=tests/repo \
-            tests/repo/test_image_tags.py tests/repo/test_rollback_viewer_command.py
       - name: Test locked Rust workspace and media encoders
         shell: bash
         run: |
