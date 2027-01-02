@@ -4,11 +4,13 @@ use std::path::Path;
 use ta_repo_tests::*;
 use ta_xtask::url::unquote;
 
+/// Both steps together fold cases that lowercase alone keeps apart, such as ß and SS.
 fn normalize(label: &str) -> String {
     label
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+        .to_uppercase()
         .to_lowercase()
 }
 
@@ -178,6 +180,14 @@ fn short_and_collapsed_reference_links() {
     sample(
         "See [Short Ref] and [Collapsed Ref][].\n\n[short ref]: missing-short.md\n[collapsed ref]: missing-collapsed.md\n",
         &["missing-collapsed.md", "missing-short.md"],
+    );
+}
+
+#[test]
+fn reference_labels_match_in_any_case() {
+    sample(
+        "See [STRASSE] and [ΣΑΣ].\n\n[Straße]: missing-street.md\n[σας]: missing-greek.md\n",
+        &["missing-greek.md", "missing-street.md"],
     );
 }
 
