@@ -5,4 +5,5 @@ pub mod capture;
 pub mod files;
 pub mod process;
 pub mod py;
+pub mod upgrade_report;
 pub mod url;

@@ -164,14 +164,12 @@ fn audit_dockerhub_isolation(text: &str) -> Vec<String> {
             continue;
         }
         let mut texts = Vec::new();
-        if let Some(defaults) = doc.get("defaults") {
-            texts.push(defaults.to_string());
-        }
-        if let Some(defaults) = job.get("defaults") {
-            texts.push(defaults.to_string());
-        }
-        if let Some(env) = job.get("env") {
-            texts.push(env.to_string());
+        for scope in [&doc, job] {
+            for key in ["defaults", "env"] {
+                if let Some(val) = scope.get(key) {
+                    texts.push(val.to_string());
+                }
+            }
         }
         for step in steps {
             if let Some(action) = step.get("uses").and_then(|v| v.as_str())
@@ -190,7 +188,8 @@ fn audit_dockerhub_isolation(text: &str) -> Vec<String> {
                 }
             }
         }
-        let combined = texts.join("\n");
+        // JSON writes a line break as `\n`, and its `n` would join the next word.
+        let combined = texts.join("\n").replace("\\n", "\n");
         for (label, pattern) in &forbidden {
             if pattern.is_match(&combined) {
                 issues.push(format!(
@@ -420,6 +419,23 @@ jobs:
     contains(
         &audit_dockerhub_isolation(job_env_bad).join("\n"),
         &["publish: uses Docker Hub secrets and references python"],
+    );
+
+    let inherited_env_bad = job_env_bad
+        .replace("    env:\n      HELPER: python3\n", "")
+        .replace("jobs:\n", "env:\n  HELPER: python3\njobs:\n");
+    contains(
+        &audit_dockerhub_isolation(&inherited_env_bad).join("\n"),
+        &["publish: uses Docker Hub secrets and references python"],
+    );
+
+    let second_line_bad = job_env_bad.replace(
+        "HELPER: python3",
+        "HELPER: |\n        echo ok\n        cargo build",
+    );
+    contains(
+        &audit_dockerhub_isolation(&second_line_bad).join("\n"),
+        &["publish: uses Docker Hub secrets and references cargo"],
     );
 
     let step_shell_bad = "name: Bad Step Shell

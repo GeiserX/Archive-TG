@@ -447,6 +447,7 @@ impl Test {
             .current_dir(&self.package);
         command
             .env_remove("DATABASE_URL")
+            .env_remove("PGPORT")
             .env("BACKUP_PATH", &self.folder);
         command
             .env("TA_DB_FIXTURES", &self.folder)
@@ -626,7 +627,7 @@ impl Server {
             "initdb",
             &["-U", "fixture", "-A", "trust", "--no-locale", "-E", "UTF8"],
         )?;
-        let options = format!("-h '' -k {}", folder.display());
+        let options = format!("-h '' -p 5432 -k {}", folder.display());
         server.tool(
             "pg_ctl",
             &[

@@ -190,6 +190,13 @@ pub fn unbind(text: &str, refs: &Refs) -> String {
     WORDS.replace_all(text, bound).into_owned()
 }
 
+const GRANT_TABLES: [&str; 4] = [
+    "viewer_accounts",
+    "viewer_sessions",
+    "viewer_tokens",
+    "push_subscriptions",
+];
+
 // `json-raw` is left alone: rewriting 22-digit integers could hide a change, while a real ref fails safely.
 fn unbind_cell(cell: Cell, refs: &Refs) -> Cell {
     match cell[0].as_str() {
@@ -274,6 +281,86 @@ fn undated_baselines(original: &Dump) -> BTreeSet<ReactionKey> {
     undated.difference(&dated).cloned().collect()
 }
 
+fn custom_emoji_id(emoji: &str) -> Option<i64> {
+    let digits = emoji.strip_prefix("custom_")?;
+    if digits.is_empty() || digits.len() > 19 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Check newly migrated `custom_emoji.first_seen` values against the database's own `MIN` over
+/// `reactions.created_at` and `reaction_history.observed_at` (matching migration 040).
+fn check_emoji_first_seen(
+    target: &Target,
+    tables: &BTreeMap<String, crate::archive::Table>,
+    original: Option<&Dump>,
+    windows: &[Window],
+) -> Result<Vec<String>> {
+    let Some(emoji_table) = tables.get("custom_emoji").filter(|t| !t.rows.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let existing: BTreeSet<i64> = original
+        .and_then(|dump| dump.rows.get("custom_emoji"))
+        .into_iter()
+        .flat_map(Counts::keys)
+        .filter_map(|row| {
+            record(row)
+                .get("document_id")
+                .and_then(|cell| cell_text(cell).parse().ok())
+        })
+        .collect();
+    let mut expected = BTreeMap::<i64, Stamp>::new();
+    for (table, column) in [
+        ("reactions", "created_at"),
+        ("reaction_history", "observed_at"),
+    ] {
+        if !tables.contains_key(table) {
+            continue;
+        }
+        let sql = format!(
+            "SELECT emoji, MIN({column}) FROM {table} WHERE emoji LIKE 'custom_%' GROUP BY emoji"
+        );
+        for row in target.query(&sql)?.rows {
+            if let (Some(id), Some(seen)) =
+                (custom_emoji_id(cell_text(&row[0])), cell_time(&row[1]))
+            {
+                expected
+                    .entry(id)
+                    .and_modify(|cur| *cur = (*cur).min(seen))
+                    .or_insert(seen);
+            }
+        }
+    }
+    let (Some(doc_idx), Some(seen_idx)) = (
+        emoji_table.columns.iter().position(|c| c == "document_id"),
+        emoji_table.columns.iter().position(|c| c == "first_seen"),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut errors = Vec::new();
+    for row in &emoji_table.rows {
+        let Ok(id) = cell_text(&row[doc_idx]).parse::<i64>() else {
+            continue;
+        };
+        if existing.contains(&id) {
+            continue;
+        }
+        let actual = cell_time(&row[seen_idx]);
+        match expected.get(&id) {
+            Some(want) if actual == Some(*want) => {}
+            Some(_) => {
+                errors.push("custom_emoji.first_seen does not match earliest source time".into())
+            }
+            None if actual.is_some_and(|at| windows.iter().any(|w| w.contains(at))) => {}
+            None => errors
+                .push("custom_emoji.first_seen without dated source lies outside window".into()),
+        }
+    }
+    errors.sort();
+    Ok(errors)
+}
+
 /// The time of a 037 baseline, if it lies strictly inside the migration.
 fn baseline_clock(cell: &Cell, windows: &[Window]) -> Option<String> {
     let at = cell_time(cell)?;
@@ -326,6 +413,14 @@ pub fn dump(
     }
     out.checks.insert("chat_ref_errors".into(), json!(errors));
     let original = original.filter(|_| !windows.is_empty());
+    let emoji_errors = if windows.is_empty() {
+        Vec::new()
+    } else {
+        check_emoji_first_seen(target, &found.tables, original, windows)?
+    };
+    out.checks
+        .insert("emoji_first_seen_errors".into(), json!(emoji_errors));
+    let mut grant_ref_errors = Vec::new();
     let undated = original.map(undated_baselines).unwrap_or_default();
     for (name, table) in &found.tables {
         let mut columns = table.columns.clone();
@@ -351,6 +446,12 @@ pub fn dump(
                     let place = resolve_path(value, &target.media(), prefixes)?;
                     let path = json!([name, column, value, place]).to_string();
                     *out.paths.entry(path).or_default() += 1;
+                }
+                if column == "allowed_chat_refs"
+                    && GRANT_TABLES.contains(&name.as_str())
+                    && cell_text(cell).contains("<ref:")
+                {
+                    grant_ref_errors.push(format!("{name}.allowed_chat_refs contains <ref:"));
                 }
                 *cell = unbind_cell(cell.take(), &refs);
                 let old = (column.clone(), cell_text(cell).to_owned());
@@ -379,6 +480,9 @@ pub fn dump(
         }
         out.rows.insert(name.clone(), rows);
     }
+    grant_ref_errors.sort();
+    out.checks
+        .insert("grant_ref_errors".into(), json!(grant_ref_errors));
     out.files = files::manifest(&target.backups(), &target.database_files())?;
     Ok(out)
 }
@@ -583,6 +687,8 @@ pub fn own_checks(dump: &Dump, side: &str) -> Vec<Value> {
     }
     for (check, kind) in [
         ("chat_ref_errors", "chat-refs"),
+        ("emoji_first_seen_errors", "emoji-first-seen"),
+        ("grant_ref_errors", "grant-refs"),
         ("sequences_behind_rows", "sequence-behind-rows"),
     ] {
         if let Some(found) = dump.checks.get(check).filter(|found| **found != json!([])) {
@@ -1032,5 +1138,121 @@ mod tests {
         assert_eq!(unbind_cell(a.clone(), &refs), a);
         assert_eq!(unbind_cell(b.clone(), &refs), b);
         assert_ne!(unbind_cell(a, &refs), unbind_cell(b, &refs));
+    }
+
+    #[test]
+    fn custom_emoji_first_seen_matches_source_min_or_window() {
+        let make = |sql: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let target = Target::sqlite(folder.path());
+            fs::create_dir_all(target.media()).unwrap();
+            let crate::archive::Store::Sqlite(file) = &target.store else {
+                unreachable!()
+            };
+            rusqlite::Connection::open(file)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+            (folder, target)
+        };
+        let schema = "CREATE TABLE reactions (account_id, chat_id, message_id, emoji, count, created_at, removed_at);
+            CREATE TABLE reaction_history (account_id, chat_id, message_id, emoji, count, source, observed_at);
+            CREATE TABLE custom_emoji (document_id, first_seen);";
+
+        // Matching DB MIN passes (including SQLite text MIN order T vs space).
+        let (_f1, good) = make(&format!(
+            "{schema}
+             INSERT INTO reactions VALUES
+               (1, 7, 1, 'custom_73', 1, '2020-01-01T00:00:00.123456', NULL),
+               (1, 7, 1, 'custom_73', 1, '2020-01-01 01:00:00.123456', NULL);
+             INSERT INTO custom_emoji VALUES (73, '2020-01-01 01:00:00.123456');"
+        ));
+        let d = dump(&good, &[], &[window()], None).unwrap();
+        assert!(
+            own_checks(&d, "rust").is_empty(),
+            "{:?}",
+            own_checks(&d, "rust")
+        );
+
+        // Migration-clock time in first_seen where a real one exists fails own_checks even if masked.
+        let (_f2, wrong) = make(&format!(
+            "{schema}
+             INSERT INTO reactions VALUES (1, 7, 1, 'custom_73', 1, '2020-01-01 00:00:00', NULL);
+             INSERT INTO custom_emoji VALUES (73, '2026-12-12 10:00:01.000000');"
+        ));
+        let d = dump(&wrong, &[], &[window()], None).unwrap();
+        assert!(
+            own_checks(&d, "rust")
+                .iter()
+                .any(|f| f["kind"] == "emoji-first-seen"),
+            "{:?}",
+            own_checks(&d, "rust")
+        );
+
+        // No source row: inside window passes, outside window fails.
+        let (_f3, in_win) = make(&format!(
+            "{schema}
+             INSERT INTO custom_emoji VALUES (73, '2026-12-12 10:00:01.000000');"
+        ));
+        assert!(own_checks(&dump(&in_win, &[], &[window()], None).unwrap(), "rust").is_empty());
+        let (_f4, out_win) = make(&format!(
+            "{schema}
+             INSERT INTO custom_emoji VALUES (73, '2020-01-01 00:00:00.000000');"
+        ));
+        assert!(
+            own_checks(&dump(&out_win, &[], &[window()], None).unwrap(), "rust")
+                .iter()
+                .any(|f| f["kind"] == "emoji-first-seen")
+        );
+    }
+
+    #[test]
+    fn literal_ref_placeholder_in_any_grant_table_fails() {
+        let one = "a".repeat(22);
+        let make = |sql: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let target = Target::sqlite(folder.path());
+            fs::create_dir_all(target.media()).unwrap();
+            let crate::archive::Store::Sqlite(file) = &target.store else {
+                unreachable!()
+            };
+            rusqlite::Connection::open(file)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+            (folder, target)
+        };
+        let schema = "CREATE TABLE chats (account_id, id, ref);
+            CREATE TABLE viewer_accounts (id, allowed_chat_refs);
+            CREATE TABLE viewer_sessions (token, allowed_chat_refs);
+            CREATE TABLE viewer_tokens (id, allowed_chat_refs);
+            CREATE TABLE push_subscriptions (id, allowed_chat_refs);";
+
+        for (table, row) in [
+            ("viewer_accounts", "(1, '[\"<ref:1:1001>\"]')"),
+            ("viewer_sessions", "('s1', '[\"<ref:1:1001>\"]')"),
+            ("viewer_tokens", "(1, '[\"<ref:1:1001>\"]')"),
+            ("push_subscriptions", "(1, '[\"<ref:1:1001>\"]')"),
+        ] {
+            let (_f, bad) = make(&format!(
+                "{schema}
+                 INSERT INTO chats VALUES (1, 1001, '{one}');
+                 INSERT INTO {table} VALUES {row};"
+            ));
+            let d = dump(&bad, &[], &[], None).unwrap();
+            let oc = own_checks(&d, "rust");
+            assert!(
+                oc.iter().any(|f| f["kind"] == "grant-refs"),
+                "{table}: {oc:?}"
+            );
+        }
+
+        // Valid refs and NULL pass without grant-refs findings.
+        let (_f, ok) = make(&format!(
+            "{schema}
+             INSERT INTO chats VALUES (1, 1001, '{one}');
+             INSERT INTO viewer_accounts VALUES (1, '[\"{one}\"]'), (2, NULL);"
+        ));
+        assert!(own_checks(&dump(&ok, &[], &[], None).unwrap(), "rust").is_empty());
     }
 }

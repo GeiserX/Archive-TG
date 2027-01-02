@@ -12,7 +12,7 @@
 //! `--out` gets one folder per tag (logs, `probe.json`, `compare.json`, `result.json`) and
 //! `summary.json` and `summary.tsv`. `ta-xtask upgrade-images` checks these files again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
@@ -49,17 +49,9 @@ const ROWS: [(&str, i64); 5] = [
 ];
 /// The same, for tables that the first releases do not have.
 const LATER_ROWS: [(&str, i64); 2] = [("chat_folders", 1), ("chat_folder_members", 1)];
-/// The release whose published image must refuse a v10 archive or leave it unchanged.
-const PUBLISHED_9_TAG: &str = "v9.14.2";
-const SECTIONS: [&str; 7] = [
-    "migrations",
-    "python-vs-rust",
-    "media-unchanged",
-    "viewer-after-migrations",
-    "rust-repeat",
-    "python-opens-rust",
-    "viewer-after-reopen",
-];
+#[cfg(test)]
+use ta_xtask::upgrade_report::SECTIONS;
+use ta_xtask::upgrade_report::{EXPECTED_VERSION, PUBLISHED_9_TAG, check_report};
 const CLIP: usize = 600;
 
 #[derive(Arguments)]
@@ -688,51 +680,6 @@ pub fn check_seed(facts: &Value, orm: bool, backend: &str) -> Vec<String> {
     problems
 }
 
-/// What is missing in a report that should be a complete pass of exactly this Rust binary.
-pub fn check_report(report: &Value, rust: &str, tag: &str) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut need = |ok: bool, problem: String| {
-        if !ok {
-            problems.push(problem);
-        }
-    };
-    need(report["passed"] == true, "report.passed is not true".into());
-    need(
-        report.get("error").is_none(),
-        format!("report error: {}", short(&report["error"].to_string())),
-    );
-    need(
-        report["rust"]["sha256"] == rust,
-        "the report names a different Rust binary".into(),
-    );
-    let empty = Map::new();
-    let backends = report["backends"].as_object().unwrap_or(&empty);
-    let names: BTreeSet<_> = backends.keys().map(String::as_str).collect();
-    need(
-        names == BTreeSet::from(["postgres", "sqlite"]),
-        format!("the report covers {names:?}"),
-    );
-    for (backend, outcome) in backends {
-        let sections = outcome["sections"].as_object().unwrap_or(&empty);
-        let mut required = SECTIONS.to_vec();
-        if tag == PUBLISHED_9_TAG {
-            required.push("published-9-start");
-        }
-        required.retain(|name| !sections.contains_key(*name));
-        need(
-            required.is_empty(),
-            format!("{backend}: missing {required:?}"),
-        );
-        need(outcome["failed"] == false, format!("{backend}: failed"));
-        for (name, part) in sections {
-            let found = part["findings"].as_array().map_or(0, Vec::len);
-            let clean = part["passed"] == true && part["findings"] == json!([]);
-            need(clean, format!("{backend} {name}: {found} findings"));
-        }
-    }
-    problems
-}
-
 // --- one tag -------------------------------------------------------------
 
 /// What every tag of a run shares.
@@ -1047,7 +994,12 @@ impl Tag<'_> {
             self.problem("compare changed the SQLite archive".into());
         }
         let text_of = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-        for problem in check_report(&report, &text_of(&context["rust"]["sha256"]), self.tag) {
+        for problem in check_report(
+            &report,
+            &text_of(&context["rust"]["sha256"]),
+            self.tag,
+            Some(args.expect_version.as_deref().unwrap_or(EXPECTED_VERSION)),
+        ) {
             self.problem(problem);
         }
         if report["viewer_sha256"] != context["viewer"]["sha256"] {
@@ -1450,20 +1402,58 @@ mod tests {
     fn a_report_passes_only_if_it_is_complete() {
         let digest = "2".repeat(64);
         let clean = json!({"passed": true, "findings": [], "notes": []});
-        let sections: Map<_, _> = SECTIONS
+        let viewer_part = |stage: &str| {
+            json!({
+                "passed": true,
+                "findings": [],
+                "notes": [{
+                    "kind": "note",
+                    "stage": stage,
+                    "note": "viewer-answers",
+                    "answers": {
+                        "python/python": 12,
+                        "python/native": 12,
+                        "rust/python": 12,
+                        "rust/native": 12,
+                    }
+                }]
+            })
+        };
+        let mut sections: Map<_, _> = SECTIONS
             .iter()
             .map(|name| ((*name).to_owned(), clean.clone()))
             .collect();
+        sections.insert("viewer-after-migrations".into(), viewer_part("migrated"));
+        sections.insert("viewer-after-reopen".into(), viewer_part("reopened"));
         let backend = json!({"failed": false, "sections": sections});
-        let old = json!({"passed": true, "rust": {"sha256": digest}, "backends": {"postgres": backend, "sqlite": backend}});
-        assert!(check_report(&old, &digest, "v9.10.0").is_empty());
+        let old = json!({
+            "passed": true,
+            "telegram_archive": EXPECTED_VERSION,
+            "rust": {"sha256": digest},
+            "backends": {"postgres": backend, "sqlite": backend},
+        });
+        assert!(check_report(&old, &digest, "v9.10.0", Some(EXPECTED_VERSION)).is_empty());
+        // Missing or wrong telegram_archive fails; explicit --expect-version wins.
+        let mut missing_ver = old.clone();
+        missing_ver
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("telegram_archive");
+        assert!(!check_report(&missing_ver, &digest, "v9.10.0", Some(EXPECTED_VERSION)).is_empty());
+        let mut wrong_ver = old.clone();
+        wrong_ver["telegram_archive"] = "9.14.1".into();
+        assert!(!check_report(&wrong_ver, &digest, "v9.10.0", Some(EXPECTED_VERSION)).is_empty());
+        assert!(check_report(&wrong_ver, &digest, "v9.10.0", Some("9.14.1")).is_empty());
         // Only 9.14.2 also starts the published image on a v10 archive, and it must.
-        assert_eq!(check_report(&old, &digest, "v9.14.2").len(), 2);
+        assert_eq!(
+            check_report(&old, &digest, "v9.14.2", Some(EXPECTED_VERSION)).len(),
+            2
+        );
         let mut good = old.clone();
         for backend in ["postgres", "sqlite"] {
             good["backends"][backend]["sections"]["published-9-start"] = clean.clone();
         }
-        assert!(check_report(&good, &digest, "v9.14.2").is_empty());
+        assert!(check_report(&good, &digest, "v9.14.2", Some(EXPECTED_VERSION)).is_empty());
         for (place, value) in [
             ("/passed", json!(false)),
             ("/passed", json!("true")),
@@ -1473,6 +1463,14 @@ mod tests {
             ("/backends/sqlite/failed", json!(null)),
             ("/backends/sqlite/sections", json!({})),
             ("/backends/sqlite/sections/rust-repeat/passed", json!(false)),
+            (
+                "/backends/sqlite/sections/viewer-after-migrations/notes",
+                json!([]),
+            ),
+            (
+                "/backends/sqlite/sections/viewer-after-reopen/notes/0/answers/rust~1native",
+                json!(0),
+            ),
             (
                 "/backends/sqlite/sections/published-9-start/findings",
                 json!([{"kind": "rows"}]),
@@ -1485,18 +1483,18 @@ mod tests {
             let mut bad = good.clone();
             *bad.pointer_mut(place).expect(place) = value;
             assert!(
-                !check_report(&bad, &digest, "v9.14.2").is_empty(),
+                !check_report(&bad, &digest, "v9.14.2", Some(EXPECTED_VERSION)).is_empty(),
                 "{place}"
             );
         }
         let mut bad = good.clone();
         bad["error"] = "x".into();
-        assert!(!check_report(&bad, &digest, "v9.14.2").is_empty());
+        assert!(!check_report(&bad, &digest, "v9.14.2", Some(EXPECTED_VERSION)).is_empty());
         good["backends"]
             .as_object_mut()
             .unwrap()
             .shift_remove("postgres");
-        assert!(!check_report(&good, &digest, "v9.14.2").is_empty());
+        assert!(!check_report(&good, &digest, "v9.14.2", Some(EXPECTED_VERSION)).is_empty());
     }
 
     #[test]

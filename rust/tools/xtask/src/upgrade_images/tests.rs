@@ -25,10 +25,35 @@ fn tags(text: &str) -> Vec<String> {
     split_tags(text).unwrap()
 }
 
+fn viewer_answers(stage: &str) -> Value {
+    json!([{
+        "kind": "note",
+        "stage": stage,
+        "note": "viewer-answers",
+        "fixture": "seed",
+        "answers": {
+            "python/python": 12,
+            "python/native": 12,
+            "rust/python": 12,
+            "rust/native": 12,
+        }
+    }])
+}
+
 /// A clean report of both databases with `sections`.
 fn report(sections: &[&str]) -> Value {
-    let clean = |name: &&str| ((*name).to_owned(), json!({"passed": true, "findings": []}));
-    let sections: Map<_, _> = sections.iter().map(clean).collect();
+    let clean = |name: &&str| {
+        let notes = match *name {
+            "viewer-after-migrations" => viewer_answers("migrated"),
+            "viewer-after-reopen" => viewer_answers("reopened"),
+            _ => json!([]),
+        };
+        (
+            (*name).to_owned(),
+            json!({"passed": true, "findings": [], "notes": notes}),
+        )
+    };
+    let sections: serde_json::Map<_, _> = sections.iter().map(clean).collect();
     let backend = json!({"failed": false, "sections": sections});
     json!({
         "passed": true,
@@ -83,6 +108,54 @@ mod reports {
             json!({"passed": false, "findings": [{"kind": "rows", "table": "messages"}]});
         let expected = ["sqlite published-9-start: not a clean pass"];
         assert_eq!(problems(&report, PUBLISHED_9_TAG), expected);
+    }
+
+    #[test]
+    fn missing_or_zero_viewer_answer_counts_fail() {
+        for section in ["viewer-after-migrations", "viewer-after-reopen"] {
+            for backend in BACKENDS {
+                let mut no_notes = report(&SECTIONS);
+                no_notes["backends"][backend]["sections"][section]["notes"] = json!([]);
+                assert_eq!(
+                    problems(&no_notes, ""),
+                    [format!(
+                        "{backend} {section}: missing or zero viewer answer counts"
+                    )]
+                );
+
+                for pair in [
+                    "python/python",
+                    "python/native",
+                    "rust/python",
+                    "rust/native",
+                ] {
+                    for bad in [json!(0), Value::Null] {
+                        let mut one = report(&SECTIONS);
+                        one["backends"][backend]["sections"][section]["notes"][0]["answers"]
+                            [pair] = bad;
+                        assert_eq!(
+                            problems(&one, ""),
+                            [format!(
+                                "{backend} {section}: missing or zero viewer answer counts"
+                            )],
+                            "{backend} {section} {pair}"
+                        );
+                    }
+                    let mut missing = report(&SECTIONS);
+                    missing["backends"][backend]["sections"][section]["notes"][0]["answers"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(pair);
+                    assert_eq!(
+                        problems(&missing, ""),
+                        [format!(
+                            "{backend} {section}: missing or zero viewer answer counts"
+                        )],
+                        "{backend} {section} missing {pair}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
