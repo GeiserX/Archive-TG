@@ -26,7 +26,7 @@ bd dolt push          # Push beads data to remote
 ## Repository checks
 
 Run `cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests -p ta-web-tests` on Linux with Node.js 24.
-See [Development](docs/development.md#tests) for the required tools and the remaining pytest checks.
+See [Development](docs/development.md#tests) for the required tools.
 
 ## Non-Interactive Shell Commands
 

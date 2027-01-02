@@ -11,7 +11,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cd ..
 git worktree add --detach /tmp/python-9.14.2 v9.14.2
-TA_PYTHON_REFERENCE=/tmp/python-9.14.2 uv run --no-project --python 3.14 python rust/parity/search.py
+uv sync --project /tmp/python-9.14.2 --locked --extra dev --no-install-project
+cargo run --locked --manifest-path rust/tools/Cargo.toml -p ta-parity -- search --reference /tmp/python-9.14.2
 ```
 
 The comparison checks word detection and SQLite FTS5 query text against [the Python builder of 9.14.2](https://github.com/GeiserX/Archive-TG/blob/v9.14.2/telegram_archive/db/fts.py). It covers each Unicode scalar individually and in a block and includes separate punctuation and mixed-language inputs. It does not measure database results or HTTP behavior. The PostgreSQL query uses the server's parser and needs separate database tests.

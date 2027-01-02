@@ -153,34 +153,29 @@ pub fn main(demo: &Path, screenshots: &Path, viewer: &[OsString]) -> Result<()> 
 mod tests {
     use super::*;
     use crate::process::assert_none_running;
-    use crate::process::tests::{PROGRAM, folder, python_with};
+    use crate::programs::{PROGRAM, folder, python_with};
 
     /// Starts PROGRAM twice and waits until both run.
     /// Then it ends with the status it was given, or never.
     const PARENT: &str = r#"
-import pathlib, subprocess, sys, time
-here = pathlib.Path(__file__).parent
-ready = [here / "ready-1", here / "ready-2"]
+import os, subprocess, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+ready = [os.path.join(here, "ready-1"), os.path.join(here, "ready-2")]
 for path in ready:
-    subprocess.Popen([sys.executable, here / "program.py", path])
-while not all(path.exists() for path in ready):
+    subprocess.Popen([sys.executable, "-S", os.path.join(here, "program.py"), path])
+while not all(os.path.exists(path) for path in ready):
     time.sleep(0.05)
 if sys.argv[1] == "hang":
     time.sleep(120)
 sys.exit(int(sys.argv[1]))
 "#;
 
-    fn free_port() -> u16 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        listener.local_addr().unwrap().port()
-    }
-
     /// Run `start` on a parent of two programs that ignore SIGTERM, and require `message`
     /// and no program after it. The limit is long enough for both to start.
     fn leaves_nothing(end: &str, message: &str, start: impl FnOnce(&mut Command) -> Result<()>) {
         let tmp = folder(&[("program.py", PROGRAM), ("parent.py", PARENT)]);
         let parent = tmp.path().join("parent.py");
-        let mut command = python_with([parent.as_os_str(), end.as_ref()]);
+        let mut command = python_with(["-S".as_ref(), parent.as_os_str(), end.as_ref()]);
         let result = start(&mut command);
         for name in ["ready-1", "ready-2"] {
             assert!(tmp.path().join(name).exists(), "{name}: never started");
@@ -214,7 +209,8 @@ sys.exit(int(sys.argv[1]))
             ("3", Duration::from_secs(60), "viewer failed to start"),
         ] {
             leaves_nothing(end, message, |command| {
-                start_viewer(command, free_port(), limit).map(drop)
+                // Port 0 can never be bound by another test, so connect_timeout always refuses it.
+                start_viewer(command, 0, limit).map(drop)
             });
         }
     }

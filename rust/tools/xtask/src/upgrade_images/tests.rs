@@ -139,16 +139,11 @@ mod evidence {
         fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
             let repo = folder.path();
-            let files = DRIVER_FILES.iter().chain(&[("matrix", MATRIX)]);
-            let files: Map<_, _> = files
-                .map(|(key, relative)| {
-                    write(&repo.join(relative), &json!(relative));
-                    (
-                        (*key).to_owned(),
-                        sha256(&repo.join(relative)).unwrap().into(),
-                    )
-                })
-                .collect();
+            let mut files = json!({"driver": hex('5', 64)});
+            for (key, relative) in [("seed", SEED), ("matrix", MATRIX)] {
+                write(&repo.join(relative), &json!(relative));
+                files[key] = sha256(&repo.join(relative)).unwrap().into();
+            }
             let mut report = published();
             report["viewer_sha256"] = hex('2', 64).into();
             report["sqlite_source_sha256"] = hex('3', 64).into();
@@ -207,13 +202,14 @@ mod evidence {
         }
 
         fn check(&self) -> Result<Vec<String>> {
-            let (rust, viewer) = (&hex('1', 64), &hex('2', 64));
+            let (rust, viewer, parity) = (&hex('1', 64), &hex('2', 64), &hex('5', 64));
             let trusted = Trusted {
                 repo: self.folder.path(),
                 matrix: &self.matrix,
                 commits: self.commits.clone(),
                 rust,
                 viewer,
+                parity,
             };
             check_shard(&self.folder.path().join("shard"), &[TAG.into()], &trusted)
         }
@@ -323,6 +319,11 @@ mod evidence {
                 "summary used a different rust/parity/upgrade/seed.py",
             ),
             (
+                "/files/driver",
+                json!("x"),
+                "summary names a different ta-parity binary",
+            ),
+            (
                 "/results",
                 json!([]),
                 "summary results do not list exactly the shard's tags",
@@ -379,13 +380,13 @@ mod evidence {
             shard.problems(),
             format!("{TAG}: error or problems recorded")
         );
-        let mut shard = Shard::new();
-        let argv = &mut shard.summary["results"][0]["steps"][0]["argv"];
-        argv.as_array_mut()
-            .unwrap()
-            .push("--published-9-command".into());
-        let expected = "compare ran a red-control command for the 9.14.2 start";
-        assert_eq!(shard.problems(), format!("{TAG}: {expected}"));
+        for word in ["--published-9-command", "--published-9-command=sh"] {
+            let mut shard = Shard::new();
+            let argv = &mut shard.summary["results"][0]["steps"][0]["argv"];
+            argv.as_array_mut().unwrap().push(word.into());
+            let expected = "compare ran a red-control command for the 9.14.2 start";
+            assert_eq!(shard.problems(), format!("{TAG}: {expected}"), "{word}");
+        }
     }
 
     #[test]

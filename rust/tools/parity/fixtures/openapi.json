@@ -1,0 +1,744 @@
+{
+  "about": "What v10 adds to the OpenAPI document of 9.16.2. `ta-parity openapi` puts it in.",
+  "request_bodies": [
+    {
+      "route": "/api/login",
+      "method": "post",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "LoginRequest",
+              "properties": {
+                "username": {
+                  "type": "string",
+                  "title": "Username"
+                },
+                "password": {
+                  "type": "string",
+                  "title": "Password"
+                }
+              },
+              "required": [
+                "username",
+                "password"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/auth/token",
+      "method": "post",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "TokenAuthRequest",
+              "properties": {
+                "token": {
+                  "type": "string",
+                  "title": "Token"
+                }
+              },
+              "required": [
+                "token"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/push/subscribe",
+      "method": "post",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "PushSubscribeRequest",
+              "properties": {
+                "endpoint": {
+                  "type": "string",
+                  "title": "Endpoint"
+                },
+                "keys": {
+                  "type": "object",
+                  "title": "PushSubscriptionKeys",
+                  "properties": {
+                    "p256dh": {
+                      "type": "string",
+                      "title": "P256dh"
+                    },
+                    "auth": {
+                      "type": "string",
+                      "title": "Auth"
+                    }
+                  },
+                  "required": [
+                    "p256dh",
+                    "auth"
+                  ]
+                },
+                "chat_ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Chat Ref"
+                }
+              },
+              "required": [
+                "endpoint",
+                "keys"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/push/unsubscribe",
+      "method": "post",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "PushUnsubscribeRequest",
+              "properties": {
+                "endpoint": {
+                  "type": "string",
+                  "title": "Endpoint"
+                }
+              },
+              "required": [
+                "endpoint"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/internal/push",
+      "method": "post",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "InternalPushRequest",
+              "properties": {
+                "chat_id": {
+                  "type": "integer",
+                  "title": "Chat Id"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/admin/viewers",
+      "method": "post",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "CreateViewerRequest",
+              "properties": {
+                "username": {
+                  "type": "string",
+                  "title": "Username"
+                },
+                "password": {
+                  "type": "string",
+                  "title": "Password"
+                },
+                "allowed_accounts": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Allowed Accounts"
+                },
+                "allowed_chat_refs": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Allowed Chat Refs"
+                },
+                "is_active": {
+                  "type": "boolean",
+                  "title": "Is Active"
+                },
+                "no_download": {
+                  "type": "boolean",
+                  "title": "No Download"
+                }
+              },
+              "required": [
+                "username",
+                "password"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/admin/viewers/{viewer_id}",
+      "method": "put",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "UpdateViewerRequest",
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password"
+                },
+                "allowed_accounts": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Allowed Accounts"
+                },
+                "allowed_chat_refs": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Allowed Chat Refs"
+                },
+                "is_active": {
+                  "type": "boolean",
+                  "title": "Is Active"
+                },
+                "no_download": {
+                  "type": "boolean",
+                  "title": "No Download"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/admin/tokens",
+      "method": "post",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "CreateTokenRequest",
+              "properties": {
+                "allowed_chat_refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Allowed Chat Refs"
+                },
+                "label": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Label"
+                },
+                "no_download": {
+                  "type": "boolean",
+                  "title": "No Download"
+                },
+                "expires_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Expires At"
+                }
+              },
+              "required": [
+                "allowed_chat_refs"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/admin/tokens/{token_id}",
+      "method": "put",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "UpdateTokenRequest",
+              "properties": {
+                "label": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Label"
+                },
+                "allowed_chat_refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Allowed Chat Refs"
+                },
+                "is_revoked": {
+                  "type": "boolean",
+                  "title": "Is Revoked"
+                },
+                "no_download": {
+                  "type": "boolean",
+                  "title": "No Download"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/admin/sessions/end-all",
+      "method": "post",
+      "body": {
+        "required": false,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "EndAllSessionsRequest",
+              "description": "Optional JSON alternative to the keep_current query parameter.",
+              "properties": {
+                "keep_current": {
+                  "type": "boolean",
+                  "title": "Keep Current"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "route": "/api/admin/settings/{key}",
+      "method": "put",
+      "body": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "title": "SetSettingRequest",
+              "properties": {
+                "value": {
+                  "title": "Value"
+                }
+              },
+              "required": [
+                "value"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "route": "/api/chats",
+      "before": "viewer_auth",
+      "parameter": {
+        "name": "folder",
+        "in": "query",
+        "required": false,
+        "description": "Opaque account-qualified folder reference. Prefer this over folder_id.",
+        "schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Folder"
+        }
+      }
+    },
+    {
+      "route": "/api/chats",
+      "before": "folder",
+      "parameter": {
+        "name": "folder_account_id",
+        "in": "query",
+        "required": false,
+        "description": "Legacy account id paired with folder_id.",
+        "schema": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Folder Account Id"
+        }
+      }
+    },
+    {
+      "route": "/api/chats/{chat_ref}/messages",
+      "before": "after_id",
+      "parameter": {
+        "name": "after_date",
+        "in": "query",
+        "required": false,
+        "description": "UTC date paired with after_id for a symmetric date-and-id cursor.",
+        "schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "After Date"
+        }
+      }
+    }
+  ],
+  "descriptions": [
+    {
+      "route": "/api/chats",
+      "text": "\n\nv10 also accepts the opaque folder reference `folder`; `folder_id` remains for legacy clients."
+    },
+    {
+      "route": "/api/folders",
+      "text": "\n\nv10 returns an opaque `ref` for each account-qualified folder. The numeric `id` is retained for legacy clients."
+    },
+    {
+      "route": "/api/chats/{chat_ref}/messages",
+      "text": "\n\nv10 clients should pair before_date with before_id and after_date with after_id. Jump windows use the same date-and-id ordering in both directions."
+    }
+  ],
+  "folders_schema": {
+    "type": "object",
+    "required": [
+      "folders"
+    ],
+    "properties": {
+      "folders": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "ref",
+            "id",
+            "title",
+            "sort_order",
+            "chat_count"
+          ],
+          "properties": {
+            "ref": {
+              "type": "string",
+              "description": "Opaque account-qualified folder reference."
+            },
+            "id": {
+              "type": "integer"
+            },
+            "title": {
+              "type": "string"
+            },
+            "emoticon": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sort_order": {
+              "type": "integer"
+            },
+            "chat_count": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/drafts": {
+      "get": {
+        "summary": "Get Drafts",
+        "description": "List the saved drafts. Administrators only.",
+        "operationId": "get_drafts_api_drafts_get",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          },
+          {
+            "name": "chat_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chat Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Discard Draft",
+        "description": "Delete one draft and all its versions from the archive. Administrators only.",
+        "operationId": "discard_draft_api_drafts_delete",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Account Id"
+            }
+          },
+          {
+            "name": "chat_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Chat Id"
+            }
+          },
+          {
+            "name": "top_msg_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "title": "Top Msg Id",
+              "default": 0
+            }
+          },
+          {
+            "name": "saved_peer_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "title": "Saved Peer Id",
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/drafts/versions": {
+      "get": {
+        "summary": "Get Draft Versions",
+        "description": "Get one draft and its versions, newest first. Administrators only.",
+        "operationId": "get_draft_versions_api_drafts_versions_get",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Account Id"
+            }
+          },
+          {
+            "name": "chat_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Chat Id"
+            }
+          },
+          {
+            "name": "top_msg_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "title": "Top Msg Id",
+              "default": 0
+            }
+          },
+          {
+            "name": "saved_peer_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "title": "Saved Peer Id",
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

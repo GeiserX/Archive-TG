@@ -11,11 +11,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+pub use crate::capture::{Output, capture, code, shown, wait_for};
 #[cfg(test)]
 use crate::files;
-#[cfg(all(test, unix))]
-pub use ta_xtask::capture::Output;
-pub use ta_xtask::capture::{capture, shown, wait_for};
 
 pub type Env = BTreeMap<OsString, OsString>;
 

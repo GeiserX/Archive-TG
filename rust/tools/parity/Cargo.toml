@@ -1,0 +1,22 @@
+[package]
+name = "ta-parity"
+description = "Compares Archive-TG with the released Python versions"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+
+# The comparison needs Unix sockets, links and file modes, so it is empty on Windows.
+[target.'cfg(unix)'.dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+getrandom = "0.4"
+libc = "0.2"
+postgres = "0.19"
+regex = "1"
+rusqlite = { version = "0.44", default-features = false, features = ["backup", "bundled"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.11"
+ta-xtask = { path = "../xtask" }
+tempfile = "3"
+ureq = { version = "3", default-features = false }

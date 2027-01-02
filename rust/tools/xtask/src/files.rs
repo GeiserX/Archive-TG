@@ -8,8 +8,19 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The checkout this program was built from.
+fn is_repo_root(path: &Path) -> bool {
+    path.join("rust/tools/Cargo.toml").is_file() && path.join("rust/Cargo.toml").is_file()
+}
+
+/// The checkout this program is running in, or the one it was built from.
 pub fn repo_root() -> PathBuf {
+    if let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR")
+        && let Some(found) = Path::new(&manifest)
+            .ancestors()
+            .find(|path| is_repo_root(path))
+    {
+        return found.to_path_buf();
+    }
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")); // rust/tools/xtask
     manifest
         .ancestors()

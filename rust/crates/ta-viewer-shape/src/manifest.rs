@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Every field v10 changes or checks, per route and per WebSocket frame.
-//! This is the Rust copy of `ROUTES` and `FRAMES` in
-//! `rust/parity/viewer/v10_shapes.py`, and `docs/rust-rewrite/API-10.md` lists
-//! the same rows. A test compares this table with the document.
+//! `docs/rust-rewrite/API-10.md` lists the same rows, and the comparison with 9.14.2 in
+//! `rust/tools/parity` reads them there. A test compares this table with the document.
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,8 +561,7 @@ fn is_parameter(segment: &str) -> bool {
 
 /// The fields of the route a request reaches, or `None` when v10 changes nothing there.
 /// `path` is the request path without its query. A template parameter matches one
-/// non-empty segment. When two templates match, the one with more literal text wins,
-/// as in `v10_shapes._route`.
+/// non-empty segment. When two templates match, the one with more literal text wins.
 pub fn route(method: &str, path: &str) -> Option<&'static [Field]> {
     let path = path.split_once('?').map_or(path, |(head, _)| head);
     let mut best: Option<(usize, &'static Route)> = None;

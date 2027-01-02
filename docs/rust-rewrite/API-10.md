@@ -4,7 +4,7 @@
 
 v10 sends every timestamp in the viewer's JSON API in one form, in UTC, and every boolean as a JSON `true` or `false`. In 9.14.2 most timestamps had no offset, a few had `Z` or `+00:00`, one was in the backup's local time, and about twenty flags were `0` or `1`. A client had to guess which was which. 9.14.2 also sent the chat's `avatar_photo_id`, a 64-bit Telegram id, as a JSON number, which a browser rounds. v10 sends it as a string of digits.
 
-This is the only intended difference between the 9.14.2 and v10 API payloads. The parity harness names it `v10-api-types` and checks it field by field with `rust/parity/viewer/v10_shapes.py`. Every field the table below does not list keeps its 9.14.2 type and value.
+This is the only intended difference between the 9.14.2 and v10 API payloads. The upgrade comparison reads the table below and checks it field by field (`rust/tools/parity/src/shapes.rs`). Every field the table below does not list keeps its 9.14.2 type and value.
 
 ## The rules
 

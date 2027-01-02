@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Synthetic payloads only. Where `rust/parity/viewer/v10_shapes.py` raises
-//! `ShapeError`, the Rust boundary keeps the value and reports its path.
+//! Synthetic payloads only. Where the comparison with 9.14.2 in `rust/tools/parity`
+//! stops with an error, this boundary keeps the value and reports its path.
 use crate::{frame_in, http, manifest, route_in};
 use axum::{
     Router,
