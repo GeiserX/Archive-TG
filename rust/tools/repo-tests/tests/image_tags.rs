@@ -4,61 +4,42 @@
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::LazyLock;
 use ta_repo_tests::*;
 use tempfile::{TempDir, tempdir};
 
 const IMAGE: &str = "drumsergio/telegram-archive";
 const UI: &str = "drumsergio/telegram-archive-viewer";
-const TOOL: &str = "rust/tools/target/debug/ta-xtask";
+const TOOL: &str = ".github/scripts/image-tags.sh";
+const OLD_XTASK: &str = "rust/tools/target/debug/ta-xtask";
 const NEVER: &str = "@@matches-no-argument@@";
 const INSPECT: &str = "buildx imagetools inspect --format {{json .Manifest}}";
 const PROMOTE: &str = "Promote the verified digest";
 const VERIFY: &str = "Verify every pushed tag";
 const JOIN: &str = "Join both architectures";
+
 fn digest(c: char) -> String {
     format!("sha256:{}", c.to_string().repeat(64))
 }
 
 fn platforms() -> Vec<Value> {
-    ["amd64","arm64","unknown"].map(|arch|json!({"platform":{"os":if arch=="unknown"{"unknown"}else{"linux"},"architecture":arch}})).to_vec()
-}
-
-// Ask Cargo for the actual executable even with an external CARGO_TARGET_DIR.
-// Build before the first invocation so a stale local binary cannot satisfy a check.
-static BINARY: LazyLock<PathBuf> = LazyLock::new(|| {
-    let out = success(Command::new(env!("CARGO")).current_dir(repo_root()).args([
-        "build",
-        "--locked",
-        "--manifest-path",
-        "rust/tools/Cargo.toml",
-        "-p",
-        "ta-xtask",
-        "--message-format=json",
-    ]));
-    String::from_utf8(out.stdout)
-        .unwrap()
-        .lines()
-        .filter_map(|line| {
-            let item: Value = serde_json::from_str(line).unwrap();
-            (item["target"]["name"] == "ta-xtask")
-                .then(|| item["executable"].as_str().map(PathBuf::from))
-                .flatten()
+    ["amd64", "arm64", "unknown"]
+        .map(|arch| {
+            json!({"platform":{"os":if arch=="unknown"{"unknown"}else{"linux"},"architecture":arch}})
         })
-        .next()
-        .expect("cargo did not build ta-xtask")
-});
+        .to_vec()
+}
 
 fn install(root: &Path) {
     let dest = root.join(TOOL);
     fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    let src = repo_root().join(TOOL);
     // A copy across filesystems can leave a writable descriptor in a concurrent fork.
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&*BINARY, dest).unwrap();
+    std::os::unix::fs::symlink(src, dest).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file(&*BINARY, dest).unwrap();
+    std::os::windows::fs::symlink_file(src, dest).unwrap();
 }
 
 fn git(root: &Path, tags: &[&str]) {
@@ -155,19 +136,35 @@ fn the_workflows_name_only_the_two_image_repositories() {
     assert_eq!(names, BTreeSet::from([IMAGE.into(), UI.into()]));
 }
 
-fn aliases(event: &str, reference: &str, script: Option<&str>) -> Output {
+fn run_script(tool: &Path, root: &Path, args: &[&str], stdin_data: Option<&str>) -> Output {
+    let mut cmd = isolated("/bin/bash", root);
+    cmd.arg(tool).args(args);
+    if let Some(data) = stdin_data {
+        let input = root.join("stdin.json");
+        fs::write(&input, data).unwrap();
+        cmd.stdin(fs::File::open(input).unwrap());
+    }
+    cmd.output().unwrap()
+}
+
+fn aliases_with_script(tool: &Path, event: &str, reference: &str, script: Option<&str>) -> Output {
     let dir = tempdir().unwrap();
     if let Some(script) = script {
         stub(dir.path(), "git", script);
     } else {
         git(dir.path(), &["10.0.0"]);
     }
-    isolated(BINARY.to_str().unwrap(), dir.path())
+    isolated("/bin/bash", dir.path())
+        .arg(tool)
         .arg("release-aliases")
         .env("GITHUB_EVENT_NAME", event)
         .env("GITHUB_REF", reference)
         .output()
         .unwrap()
+}
+
+fn aliases(event: &str, reference: &str, script: Option<&str>) -> Output {
+    aliases_with_script(&repo_root().join(TOOL), event, reference, script)
 }
 
 fn no_alias_outside_a_stable_tag_push(event: &str, reference: &str) {
@@ -191,8 +188,18 @@ fn cannot_promote_without_a_confirmed_release(script: &str) {
 cases!(
     cannot_promote_without_a_confirmed_release,
     git_error("exit 1"),
+    output_then_fail("echo 'abc\trefs/tags/v10.0.0'\nexit 1"),
     absent("echo 'abc\trefs/tags/v9.10.0'")
 );
+
+fn run_check_manifest(input: &str, tag: &str, expected: Option<&str>) -> Output {
+    let dir = tempdir().unwrap();
+    let mut args = vec!["check-manifest-arches", tag];
+    if let Some(arg) = expected {
+        args.push(arg);
+    }
+    run_script(&repo_root().join(TOOL), dir.path(), &args, Some(input))
+}
 
 fn manifest_check(
     got: Option<char>,
@@ -204,15 +211,7 @@ fn manifest_check(
     if let Some(c) = got {
         index["digest"] = json!(digest(c));
     }
-    let mut cmd = Command::new(&*BINARY);
-    cmd.args(["check-manifest-arches", "repo/image:tag"]);
-    if let Some(arg) = expected {
-        cmd.arg(arg);
-    }
-    let dir = tempdir().unwrap();
-    let input = dir.path().join("index.json");
-    fs::write(&input, index.to_string()).unwrap();
-    let result = cmd.stdin(fs::File::open(input).unwrap()).output().unwrap();
+    let result = run_check_manifest(&index.to_string(), "repo/image:tag", expected.as_deref());
     assert_eq!(result.status.success(), ok, "{result:?}");
 }
 
@@ -227,10 +226,201 @@ cases!(
     no_amd(None, None, 1..3, false)
 );
 
-fn join(
+fn index_json(architectures: &[&str], digest_val: Option<&str>) -> Value {
+    let platforms = architectures
+        .iter()
+        .map(|name| ("linux", *name))
+        .chain([("unknown", "unknown")]);
+    let manifests: Vec<_> = platforms
+        .map(|(os, name)| json!({"platform": {"os": os, "architecture": name}}))
+        .collect();
+    let mut index = json!({ "manifests": manifests });
+    if let Some(d) = digest_val {
+        index["digest"] = d.into();
+    }
+    index
+}
+
+#[test]
+fn both_architectures_are_required() {
+    let out = run_check_manifest(
+        &index_json(&["arm64", "amd64"], None).to_string(),
+        "v1",
+        None,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        "v1: linux/amd64, linux/arm64"
+    );
+
+    let out = run_check_manifest(&index_json(&["amd64"], None).to_string(), "v1", None);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "v1: linux/amd64\n::error::v1 is missing linux/arm64\n"
+    );
+
+    for empty in [index_json(&[], None), json!({}), json!({"manifests": null})] {
+        let out = run_check_manifest(&empty.to_string(), "v1", None);
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "v1: no platform manifests\n::error::v1 is missing linux/amd64, linux/arm64\n"
+        );
+    }
+}
+
+#[test]
+fn the_index_must_be_the_expected_digest() {
+    let both = &["amd64", "arm64"];
+    let d = digest('a');
+    let other = digest('b');
+
+    let out = run_check_manifest(&index_json(both, Some(&d)).to_string(), "v1", Some(&d));
+    assert!(out.status.success(), "{out:?}");
+
+    for (actual, expected, msg) in [
+        (
+            Some(other.as_str()),
+            d.as_str(),
+            format!("v1 is {other}, expected {d}"),
+        ),
+        (
+            None,
+            d.as_str(),
+            format!("v1 is an index without a digest, expected {d}"),
+        ),
+        (
+            None,
+            "",
+            "v1 is an index without a digest, expected a digest".to_owned(),
+        ),
+        (Some("x"), "x", "v1 is x, expected x".to_owned()),
+    ] {
+        let out = run_check_manifest(&index_json(both, actual).to_string(), "v1", Some(expected));
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("v1: linux/amd64, linux/arm64\n::error::{msg}\n")
+        );
+    }
+}
+
+#[test]
+fn malformed_or_empty_manifest_json_is_rejected() {
+    let d = digest('a');
+    let trailing = format!("{}{{}}", index_json(&["amd64", "arm64"], Some(&d)));
+    for bad in ["", "   \n", "{", "not json", "{}{}", trailing.as_str()] {
+        let out = run_check_manifest(bad, "v1", Some(&d));
+        assert!(
+            !out.status.success(),
+            "expected failure for {bad:?}: {out:?}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "unexpected stdout for {bad:?}: {out:?}"
+        );
+    }
+}
+
+fn moved_with(tool: &Path, tag: &str, others: &[&str]) -> Vec<String> {
+    let mut git_script = String::from("set -eu\n[ \"$*\" = 'ls-remote --refs --tags origin' ]\n");
+    for t in std::iter::once(tag).chain(others.iter().copied()) {
+        git_script.push_str(&format!("echo 'abc\trefs/tags/{t}'\n"));
+    }
+    let out = aliases_with_script(tool, "push", &format!("refs/tags/{tag}"), Some(&git_script));
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_release_moves_only_the_tags_it_is_the_newest_of() {
+    let tool = repo_root().join(TOOL);
+    assert_eq!(
+        moved_with(&tool, "v10.1.0", &["v10.0.9", "v9.14.2"]),
+        ["latest", "10", "10.1"]
+    );
+    // 10.10 is newer than 10.9, and a candidate of the next release does not count.
+    assert_eq!(
+        moved_with(&tool, "v10.10.0", &["v10.9.9", "v10.11.0-rc.1"]),
+        ["latest", "10", "10.10"]
+    );
+    // A patch of an older minor moves only its own minor.
+    assert_eq!(moved_with(&tool, "v10.0.9", &["v10.1.0"]), ["10.0"]);
+    assert_eq!(
+        moved_with(&tool, "v10.0.1", &["v10.0.2", "v10.1.0"]),
+        [""; 0]
+    );
+    // Another major never moves latest, whichever is newer.
+    assert_eq!(moved_with(&tool, "v9.15.0", &["v9.14.2"]), ["9", "9.15"]);
+    assert_eq!(moved_with(&tool, "v11.0.0", &["v10.5.0"]), ["11", "11.0"]);
+}
+
+#[test]
+fn changing_one_constant_moves_latest() {
+    let dir = tempdir().unwrap();
+    let copy = dir.path().join("image-tags.sh");
+    let source = read(TOOL);
+    assert_eq!(source.matches("readonly LATEST_MAJOR=10").count(), 1);
+    fs::write(
+        &copy,
+        source.replace("readonly LATEST_MAJOR=10", "readonly LATEST_MAJOR=11"),
+    )
+    .unwrap();
+    let all = ["v9.16.3", "v10.0.0", "v10.0.1", "v11.0.0"];
+    assert_eq!(moved_with(&copy, "v11.0.0", &all), ["latest", "11", "11.0"]);
+    assert_eq!(moved_with(&copy, "v10.0.1", &all), ["10", "10.0"]);
+    assert_eq!(moved_with(&copy, "v10.0.0", &all), [""; 0]);
+    assert_eq!(moved_with(&copy, "v9.16.3", &all), ["9", "9.16"]);
+}
+
+#[test]
+fn only_a_pushed_stable_tag_asks_origin() {
+    let never = Some("exit 99");
+    for (event, reference) in [
+        ("workflow_dispatch", "refs/tags/v10.0.0"),
+        ("push", "refs/heads/main"),
+        ("push", "refs/tags/v10.0.0-rc.1"),
+        ("push", "refs/tags/v10.00.0"),
+        ("push", "refs/tags/v10.0"),
+        ("push", "v10.0.0"),
+    ] {
+        let out = aliases(event, reference, never);
+        assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    }
+}
+
+#[test]
+fn a_release_that_origin_does_not_have_changes_nothing() {
+    for tags in [&[][..], &["v10.0.0-rc.1", "v10.0.1"]] {
+        let mut git_script = String::from("set -eu\n");
+        for tag in tags {
+            git_script.push_str(&format!("echo 'abc\trefs/tags/{tag}'\n"));
+        }
+        let out = aliases("push", "refs/tags/v10.0.0", Some(&git_script));
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains("missing from origin. No floating tag was changed."),
+            "{err}"
+        );
+    }
+    let out = aliases("push", "refs/tags/v10.0.0", Some("exit 128"));
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("exited 128"), "{err}");
+}
+
+fn join_with_metadata(
     text: &str,
     digests: &[(&str, String)],
     tags: &str,
+    metadata: &str,
     ok: bool,
 ) -> (Vec<String>, String, TempDir) {
     let mut run = Registry::new(text, JOIN);
@@ -247,21 +437,47 @@ fn join(
         "docker",
         r#"echo "$*" >> "$CALLS"
 [ "$4" = --metadata-file ] || exit 1
-printf '{"containerimage.descriptor":{"digest":"%s"}}' "$JOINED" > "$5""#,
+printf '%s' "$METADATA" > "$5""#,
     );
     run.cmd
         .env_remove("DIGEST")
         .env("RUNNER_TEMP", runner)
         .env("GITHUB_OUTPUT", &output)
         .env("TAGS", tags)
-        .env("JOINED", digest('a'));
+        .env("METADATA", metadata);
     (run.run(ok), fs::read_to_string(output).unwrap(), run.dir)
+}
+
+fn join(
+    text: &str,
+    digests: &[(&str, String)],
+    tags: &str,
+    ok: bool,
+) -> (Vec<String>, String, TempDir) {
+    let metadata = json!({"containerimage.descriptor": {"digest": digest('a')}}).to_string();
+    join_with_metadata(text, digests, tags, &metadata, ok)
 }
 
 fn shape(text: &str, image: &str, role: &str) {
     let doc = yaml(text);
     assert_eq!(doc["env"], json!({"DOCKER_IMAGE":image}));
+    let push_paths: Vec<_> = doc["on"]["push"]["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        push_paths.contains(&TOOL),
+        "missing {TOOL} in on.push.paths: {push_paths:?}"
+    );
     let jobs = &doc["jobs"];
+    assert_eq!(jobs["resolve"]["permissions"], json!({}));
+    assert_eq!(
+        jobs["build-and-push"]["permissions"],
+        json!({"contents":"read"})
+    );
+    assert_eq!(jobs["promote"]["permissions"], json!({"contents":"read"}));
     let build = &jobs["build"];
     assert_eq!(
         build["if"],
@@ -500,7 +716,12 @@ fi"#,
 }
 
 fn candidate_images_are_pushed_once_to_their_repository(version: &str) {
-    assert_eq!(candidate(version,NEVER,true),["telegram-archive","telegram-archive-viewer"].map(|image|format!("podman manifest push --all --digestfile {image}.digest localhost/{image}:{version} docker://docker.io/drumsergio/{image}:{version}")));
+    assert_eq!(
+        candidate(version, NEVER, true),
+        ["telegram-archive", "telegram-archive-viewer"].map(|image| format!(
+            "podman manifest push --all --digestfile {image}.digest localhost/{image}:{version} docker://docker.io/drumsergio/{image}:{version}"
+        ))
+    );
 }
 
 cases!(

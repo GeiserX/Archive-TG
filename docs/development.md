@@ -138,7 +138,7 @@ cargo test --locked --manifest-path rust/tools/Cargo.toml --workspace --no-fail-
 ```
 
 The `ta-xtask` tests need Python 3 with `venv` and `pip` on `PATH`.
-Run `ta-repo-tests` on Linux with Git, Bash, GNU coreutils, Python 3 and Docker with Compose.
+Run `ta-repo-tests` on Linux with Git, Bash, GNU coreutils, `jq`, Python 3 and Docker with Compose.
 The rollback check runs the shell script’s embedded code on `python3.6` from `PATH` or in `python:3.6.15-slim`.
 The check fails if neither is available.
 

@@ -134,26 +134,28 @@ wheel that depends on the same version of it.
 ## After the release: move `latest` to 10.x
 
 `latest` stays on 9.x until 10.0 has proved stable. `LATEST_MAJOR` in
-`.github/scripts/release_aliases.py` names the major that owns it. A release
-tag runs the script from its own commit, so the 9.x line and the 10.x line each
-need the right value.
+`.github/scripts/image-tags.sh` (on `main`) and `.github/scripts/release_aliases.py`
+(on `release/9.x`) names the major that owns it. A release tag runs the script
+from its own commit, so the 9.x line and the 10.x line each need the right
+value.
 
-- [ ] **Lead** adds the script with `LATEST_MAJOR = 9` and its tests to the
-  `release/9.x` branch before the first 9.x release after `v10.0.0`. The
-  script in 9.16.2 gives `latest` only to the highest release of all, so a
-  9.x fix would not get it.
+- [ ] **Lead** adds `.github/scripts/release_aliases.py` with `LATEST_MAJOR = 9`
+  and its tests to the `release/9.x` branch before the first 9.x release after
+  `v10.0.0`. The script in 9.16.2 gives `latest` only to the highest release of
+  all, so a 9.x fix would not get it.
 
 When 10.0 is stable, complete these steps in order.
 
-- [ ] **Lead** sets `LATEST_MAJOR = 10` on `release/9.x` first.
-  Otherwise the next 9.x fix takes `latest` back. The tests that came with the
-  script expect 9, so update that branch's `tests/test_image_tags.py` in the
-  same change.
-- [ ] **Lead** sets `LATEST_MAJOR = 10` on `main` and updates
-  `rust/tools/repo-tests/tests/image_tags.rs`. In the same change, correct the `latest` texts in
-  `docs/operations/upgrading.md` and `docs/getting-started/unraid.md`.
-  This merge moves no published tag. The `promote` job runs only for a pushed
-  release tag, and the next stable 10.x release then gets `latest` by itself.
+- [ ] **Lead** sets `LATEST_MAJOR = 10` in `.github/scripts/release_aliases.py`
+  on `release/9.x` first. Otherwise the next 9.x fix takes `latest` back. The
+  tests that came with the script expect 9, so update that branch's
+  `tests/test_image_tags.py` in the same change.
+- [ ] **Lead** sets `LATEST_MAJOR=10` in `.github/scripts/image-tags.sh` on
+  `main` and updates `rust/tools/repo-tests/tests/image_tags.rs`. In the same
+  change, correct the `latest` texts in `docs/operations/upgrading.md` and
+  `docs/getting-started/unraid.md`. This merge moves no published tag. The
+  `promote` job runs only for a pushed release tag, and the next stable 10.x
+  release then gets `latest` by itself.
 - [ ] **Lead** moves the tag by hand if no 10.x release is due. A manual run of
   the image workflows does not help: it rebuilds the image and skips `promote`.
   Check that no release is running, log in to Docker Hub and run:
@@ -162,10 +164,10 @@ When 10.0 is stable, complete these steps in order.
   set -eu
   for image in drumsergio/telegram-archive drumsergio/telegram-archive-viewer; do
     digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$image:10" |
-      python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')
+      jq -er .digest)
     docker buildx imagetools create --tag "$image:latest" "$image@$digest"
     docker buildx imagetools inspect --format '{{json .Manifest}}' "$image:latest" |
-      python3 .github/scripts/check_manifest_arches.py "$image:latest" "$digest"
+      .github/scripts/image-tags.sh check-manifest-arches "$image:latest" "$digest"
   done
   ```
 

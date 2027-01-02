@@ -1,0 +1,1 @@
+- Move Docker Hub tag verification and release alias checks into `.github/scripts/image-tags.sh` so publishing jobs never compile or run Rust tools or Python beside Docker Hub credentials. Repository tests now require `jq` on `PATH`.
