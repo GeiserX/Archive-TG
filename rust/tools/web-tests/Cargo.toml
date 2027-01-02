@@ -1,0 +1,17 @@
+[package]
+name = "ta-web-tests"
+description = "Checks for the viewer page and its JavaScript"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+ta-repo-tests = { path = "../repo-tests" }
+ta-xtask = { path = "../xtask" }
+tempfile = "3"
+
+[dev-dependencies]
+html5gum = "0.9"

@@ -10,6 +10,7 @@ on:
       - '.dockerignore'
       - 'Dockerfile'
       - 'rust/**'
+      - '!rust/tools/web-tests/**'
       - 'pyproject.toml'
       - 'web/**'
       - '!web/tests/**'

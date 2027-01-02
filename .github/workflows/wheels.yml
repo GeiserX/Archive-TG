@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - 'rust/**'
+      - '!rust/tools/web-tests/**'
       - 'web/templates/**'
       - 'web/static/**'
       - 'pyproject.toml'
@@ -17,6 +18,7 @@ on:
     branches: [main]
     paths:
       - 'rust/**'
+      - '!rust/tools/web-tests/**'
       - 'web/templates/**'
       - 'web/static/**'
       - 'pyproject.toml'
