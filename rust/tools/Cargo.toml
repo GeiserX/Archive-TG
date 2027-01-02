@@ -1,7 +1,7 @@
 # The release, CI and documentation tools. They have their own workspace and lock
 # file, so nothing here reaches the program, the wheels or the Docker images.
 [workspace]
-members = ["xtask", "repo-tests", "web-tests"]
+members = ["xtask", "repo-tests", "web-tests", "parity"]
 # A plain build in a publishing workflow only needs the release tool.
 default-members = ["xtask"]
 resolver = "3"

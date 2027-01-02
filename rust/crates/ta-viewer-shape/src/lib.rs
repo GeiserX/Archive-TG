@@ -4,7 +4,7 @@
 //! The viewer's handlers keep writing the 9.14.2 payloads the parity harness compares.
 //! This crate rewrites the listed fields at the two places a payload leaves the viewer:
 //! the HTTP response ([`http::layer`]) and the WebSocket frame ([`frame`]). The list is
-//! `docs/rust-rewrite/API-10.md`, kept equal to `rust/parity/viewer/v10_shapes.py`.
+//! `docs/rust-rewrite/API-10.md`, which `ta-parity` in `rust/tools/parity` also reads.
 //!
 //! Request parsing, `raw_data`, exports, streams, non-JSON bodies and error responses are
 //! never touched. A listed field holding a value v10 has no rule for is sent as it was and

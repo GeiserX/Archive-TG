@@ -77,8 +77,24 @@ jobs:
           rustup default stable
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # tests.yml runs ta-repo-tests with Docker Compose and Python 3.6.
-      - run: cargo test --locked -p ta-xtask -p ta-web-tests --no-fail-fast
+      # tests.yml runs ta-repo-tests with Docker Compose and Python 3.6. The workspace job
+      # and rust-upgrade.yml run what ta-parity compares with the released Python versions.
+      # The 75 settings tests need the built program. The workspace job runs and counts them.
+      - name: Test the tools
+        shell: bash
+        run: |
+          cargo build --locked --bin ta-xtask
+          gate=target/debug/ta-xtask
+          failed=0
+          for crate in ta-xtask ta-web-tests; do
+            cargo test --locked -p "$crate" --no-fail-fast | tee "$RUNNER_TEMP/$crate.log" || failed=1
+            "$gate" check-test-log "$RUNNER_TEMP/$crate.log" --min-passed 1 --ignored 0 || failed=1
+          done
+          cargo test --locked -p ta-parity --no-fail-fast | tee "$RUNNER_TEMP/ta-parity.log" || failed=1
+          "$gate" check-test-log "$RUNNER_TEMP/ta-parity.log" --min-passed 1 --ignored 75 || failed=1
+          cargo test --locked -p ta-parity --test config --no-fail-fast | tee "$RUNNER_TEMP/ta-parity-config.log" || failed=1
+          "$gate" check-test-log "$RUNNER_TEMP/ta-parity-config.log" --min-passed 0 --ignored 75 || failed=1
+          exit "$failed"
 
   workspace:
     name: Rust workspace
@@ -134,6 +150,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Import sessions written by Telethon 1.1 to the locked release
         working-directory: .
+        shell: bash
         run: |
           fixtures="$RUNNER_TEMP/telethon"
           script=rust/crates/ta-telegram/tests/telethon_fixtures.py
@@ -157,21 +174,27 @@ jobs:
           git archive 47ba67af12a1dfc44c9a6dc0ea8549036fdb1d82 telegram_archive tests pyproject.toml uv.lock |
             tar -x -C "$reference"
           uv sync --project "$reference" --locked --extra dev --no-install-project
-          export TA_PYTHON_REFERENCE="$reference"
-          "$reference/.venv/bin/python" rust/parity/search.py
+          cargo build --locked --manifest-path rust/tools/Cargo.toml -p ta-parity
+          rust/tools/target/debug/ta-parity search --reference "$reference"
           # On SQLite and on a temporary PostgreSQL cluster.
-          "$reference/.venv/bin/python" rust/crates/ta-db/tests/parity.py
+          rust/tools/target/debug/ta-parity migrations --reference "$reference"
       - name: Exercise the PostgreSQL writer and merge target on isolated clusters
         working-directory: .
+        shell: bash
         run: |
           pg_bin=$(pg_config --bindir)
           export PATH="$pg_bin:$PATH"
-          cargo test --locked --manifest-path rust/Cargo.toml -p ta-backup --test engine postgres_capture -- --ignored --exact | tee "$RUNNER_TEMP/writer.log"
-          grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/writer.log"
-          cargo test --locked --manifest-path rust/Cargo.toml -p ta-merge --test backends postgres_target_ -- --ignored | tee "$RUNNER_TEMP/merge.log"
-          grep -F 'test result: ok. 2 passed' "$RUNNER_TEMP/merge.log"
+          cargo build --locked --manifest-path rust/tools/Cargo.toml --bin ta-xtask
+          gate=rust/tools/target/debug/ta-xtask
+          failed=0
+          cargo test --locked --manifest-path rust/Cargo.toml -p ta-backup --test engine postgres_capture -- --ignored --exact | tee "$RUNNER_TEMP/writer.log" || failed=1
+          "$gate" check-test-log "$RUNNER_TEMP/writer.log" --exact-passed 1 --ignored 0 --allow-filtered || failed=1
+          cargo test --locked --manifest-path rust/Cargo.toml -p ta-merge --test backends postgres_target_ -- --ignored | tee "$RUNNER_TEMP/merge.log" || failed=1
+          "$gate" check-test-log "$RUNNER_TEMP/merge.log" --exact-passed 2 --ignored 0 --allow-filtered || failed=1
+          exit "$failed"
       - name: Verify settings and database identity without modifying an archive
         working-directory: .
+        shell: bash
         run: |
           pg_bin=$(pg_config --bindir)
           export PATH="$pg_bin:$PATH"
@@ -179,7 +202,8 @@ jobs:
           export TA_UPGRADE_ENTRYPOINTS="$PWD/rust/docker"
           export TA_UPGRADE_CLI="$PWD/rust/target/debug/telegram-archive"
           bash rust/ci/check-revision.sh "$TA_UPGRADE_CLI"
-          python -m unittest -v rust.parity.upgrade.test_v10_config
+          cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-parity --test config -- --ignored | tee "$RUNNER_TEMP/config.log"
+          rust/tools/target/debug/ta-xtask check-test-log "$RUNNER_TEMP/config.log" --exact-passed 75 --ignored 0
       - name: Browse a generated archive and play its attachments
         working-directory: .
         env:

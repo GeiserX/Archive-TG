@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Rewrite the listed fields of one JSON payload in place.
-//! The rules match `v10_shapes.py`: nulls stay null, absent keys stay absent,
+//! The rules match `rust/tools/parity/src/shapes.rs`: nulls stay null, absent keys stay absent,
 //! and every value that is not listed is left alone, type and all.
 use crate::manifest::{Field, Kind, Step};
 use chrono::{
@@ -228,7 +228,7 @@ fn digits(bytes: &[u8]) -> Option<u32> {
 }
 
 /// The date, time and offset in seconds east of UTC, or `None` when the text does not
-/// have the exact shape `v10_shapes._TIME` accepts or names no real date and time.
+/// have the exact shape of a 9.x time or names no real date and time.
 fn parse(text: &str) -> Option<(NaiveDateTime, Option<i64>)> {
     let b = text.as_bytes();
     if b.len() < 19

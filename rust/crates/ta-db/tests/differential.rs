@@ -1,4 +1,4 @@
-//! Invoked by parity.py with disposable SQLite files and a socket-only
+//! Run by `ta-parity migrations` with disposable SQLite files and a socket-only
 //! PostgreSQL cluster. Never read DATABASE_URL or a developer's archive.
 use ta_db::{Database, HEAD};
 
@@ -58,7 +58,7 @@ macro_rules! push_ownership {
 }
 
 #[tokio::test]
-#[ignore = "requires fixtures from tests/parity.py"]
+#[ignore = "requires fixtures from ta-parity migrations"]
 async fn python_archives() {
     let dir = std::env::var("TA_DB_FIXTURES").unwrap();
     assert!(std::path::Path::new(&dir).join("fixture-marker").is_file());

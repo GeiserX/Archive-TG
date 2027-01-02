@@ -67,6 +67,7 @@ cd ..
 | `rust/tools/xtask` | Wheels, release archives and notes, image tags, CI verdicts and the site check |
 | `rust/tools/repo-tests` | Documentation, workflows, Compose settings and rollback commands |
 | `rust/tools/web-tests` | Viewer markup, assets and JavaScript under Node.js 24 |
+| `rust/tools/parity` | Comparison of upgrades, viewer answers and searches with the released Python versions |
 | `scripts/rollback-viewer.sh`, `scripts/prepare_viewer_rollback.py` | Viewer rollback tools for 9.x |
 
 Find the application crates under `rust/crates/`. Keep Rust dependencies in the Cargo manifests and commit changes to `rust/Cargo.lock`. `rust/tools/` is a workspace of its own with its own lock file.
@@ -145,12 +146,9 @@ Run the required `test` job from the repository root. CI uses Python 3.14 and No
 
 ```sh
 cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests -p ta-web-tests --no-fail-fast
-uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \
-  python -m pytest -q -rs --confcutdir=. \
-  rust/parity/upgrade/test_answers.py rust/parity/upgrade/test_images.py
 ```
 
-CI rejects skipped tests. A separate job runs `tests/rollback/test_prepare_viewer_rollback.py` with the 9.16.2 source and fixtures.
+A separate job runs `tests/rollback/test_prepare_viewer_rollback.py` with the 9.16.2 source and fixtures. It rejects skipped tests.
 
 ### SQLite and PostgreSQL
 
@@ -166,9 +164,33 @@ cd ..
 
 The script creates a temporary PostgreSQL cluster with `initdb`.
 It listens only on a private Unix socket. The script creates test databases, runs the selected ignored tests serially and stops and removes the cluster on exit.
-The migration comparison in `rust/crates/ta-db/tests/parity.py` creates its own fixtures.
-It runs `tests/differential.rs` in that crate against SQLite and PostgreSQL.
-Follow `.github/workflows/rust.yml` to set `TA_PYTHON_REFERENCE` and use the environment of the separate 9.14.2 checkout.
+
+### Comparison with Python 9.x
+
+`ta-parity` in `rust/tools/parity` compares this program with the released Python versions.
+It needs a checkout of that release with its locked packages, and never uses a real archive.
+Only the code that must run inside the old program is Python: `rust/parity/oracle.py`, `rust/parity/viewer/reference.py`, and `seed.py` and `probe.py` in `rust/parity/upgrade/`.
+
+```sh
+git worktree add --detach /tmp/python-9.14.2 v9.14.2
+uv sync --project /tmp/python-9.14.2 --locked --extra dev --no-install-project
+export PATH="$(pg_config --bindir):$PATH"
+cargo build --locked --manifest-path rust/tools/Cargo.toml -p ta-parity
+rust/tools/target/debug/ta-parity search --reference /tmp/python-9.14.2
+rust/tools/target/debug/ta-parity migrations --reference /tmp/python-9.14.2
+```
+
+`migrations` makes its own archives and runs the ignored fixture tests of `ta-db` on SQLite and PostgreSQL. Add `--sqlite-only` to leave PostgreSQL out.
+`.github/workflows/rust-upgrade.yml` runs `ta-parity images` on every released image.
+`ta-parity openapi --check` compares `rust/crates/ta-viewer/api/openapi.json` with a checkout of 9.16.2 and the additions in `rust/tools/parity/fixtures/openapi.json`. Without `--check` it writes the file.
+
+The settings tests need a built program. Run them as an ordinary user and outside a container.
+
+```sh
+cargo build --locked --manifest-path rust/Cargo.toml --bin telegram-archive
+TA_UPGRADE_CLI="$PWD/rust/target/debug/telegram-archive" TA_UPGRADE_ENTRYPOINTS="$PWD/rust/docker" \
+  cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-parity --test config -- --ignored
+```
 
 ### FFmpeg
 
@@ -207,7 +229,7 @@ An archive at `044` can still lack v10 additions.
 
 1. Update the relevant SQLite and PostgreSQL definitions in `sql/`. Keep `sql/columns.txt` in sync with columns and ordered primary keys.
 2. Handle both older archives and the separate `HEAD` path in `Session::upgrade`. Check what exists before each change. Make backfills safe to repeat. Follow `chat_folders.ref` for a column added to an existing 9.x table.
-3. Keep `V10_COLUMNS` in `src/migrate.rs` and `tests/parity.py` in sync. Check the index comparisons there and the demo schema in `../ta-demo/fixtures/schema.sql`.
+3. Keep `V10_COLUMNS` in `src/migrate.rs` and `tests/v10_additions.json` in sync. That file also lists the tables and indexes that v10 adds. Check the demo schema in `../ta-demo/fixtures/schema.sql`.
 4. Test fresh creation, upgrades, a second run and rollback on both engines. Start with `tests/archive.rs` and `tests/legacy.rs`. Preserve unknown-revision rejection. Never edit a stamp by hand.
 
 Scope queries by account. Convert chat IDs to the marked Bot API form before storage.

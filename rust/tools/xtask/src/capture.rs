@@ -18,7 +18,7 @@ pub fn shown(command: &Command) -> String {
 }
 
 /// The exit status as a number, negative for the signal that ended the program.
-fn code(status: ExitStatus) -> i32 {
+pub fn code(status: ExitStatus) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;

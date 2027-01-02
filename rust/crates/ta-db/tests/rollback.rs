@@ -1,9 +1,9 @@
-//! Invoked by parity.py after Python 9.x wrote to a SQLite archive that v10
+//! Run by `ta-parity migrations` after Python 9.x wrote to a SQLite archive that v10
 //! had upgraded. Never read DATABASE_URL or a developer's archive.
 use ta_db::{Database, HEAD};
 
 #[tokio::test]
-#[ignore = "requires fixtures from tests/parity.py"]
+#[ignore = "requires fixtures from ta-parity migrations"]
 async fn reopens_an_archive_python_wrote_after_a_rollback() {
     let dir = std::env::var("TA_DB_FIXTURES").unwrap();
     let db = Database::connect(&format!("sqlite+aiosqlite:///{dir}/fresh.db"))

@@ -5,13 +5,15 @@ mod browser_demo;
 mod html;
 mod images;
 mod logo_sheet;
-mod process;
-mod py;
+#[cfg(test)]
+#[path = "process/tests/programs.rs"]
+mod programs;
 mod release_archives;
 mod release_notes;
 mod site_check;
+mod test_log;
 mod upgrade_images;
-use ta_xtask::{files, url};
+use ta_xtask::{files, process, py, url};
 mod wheel;
 
 use std::ffi::OsString;
@@ -68,6 +70,8 @@ enum Task {
     },
     /// Draw the comparison pictures for the logo proposals
     LogoSheet,
+    /// Verify libtest summary lines in a captured cargo test log
+    CheckTestLog(test_log::CheckArgs),
 }
 
 impl Cli {
@@ -89,6 +93,7 @@ impl Cli {
                 viewer,
             } => browser_demo::main(&demo, &screenshots, &viewer)?,
             Task::LogoSheet => logo_sheet::main()?,
+            Task::CheckTestLog(args) => test_log::main(&args)?,
         }
         Ok(true)
     }

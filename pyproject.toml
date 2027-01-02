@@ -62,6 +62,3 @@ known-first-party = ["telegram_archive"]
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
-
-[tool.pytest.ini_options]
-testpaths = ["rust/parity/upgrade/test_answers.py", "rust/parity/upgrade/test_images.py"]

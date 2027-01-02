@@ -715,14 +715,11 @@ async fn read_only_archive_behind_head_still_fails() {
 
 #[test]
 fn parity_lists_the_same_optional_indexes() {
-    // The Python parity harness allows exactly these extra indexes.
-    let parity = include_str!("parity.py");
-    let block = parity.split("V10_INDEXES = {").nth(1).unwrap();
-    let mut listed: Vec<&str> = block[..block.find('}').unwrap()]
-        .split(',')
-        .map(|name| name.trim().trim_matches('"'))
-        .filter(|name| !name.is_empty())
-        .collect();
+    // The upgrade comparison allows exactly these extra indexes.
+    let additions = include_str!("v10_additions.json");
+    let additions: serde_json::Value = serde_json::from_str(additions).unwrap();
+    let listed = additions["sqlite_indexes"].as_array().unwrap().iter();
+    let mut listed: Vec<_> = listed.map(|name| name.as_str().unwrap()).collect();
     listed.sort_unstable();
     let mut optional = OPTIONAL_INDEXES.to_vec();
     optional.sort_unstable();

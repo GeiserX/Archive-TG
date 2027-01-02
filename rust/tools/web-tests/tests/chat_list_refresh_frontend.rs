@@ -208,7 +208,13 @@ fn a_late_count_answer_cannot_overwrite_a_newer_one() {
     await staleList.entered;
     navStack.value.pop();
     ARCHIVED = [{ ref: 'Test Chat 1' }];
+    const freshCount = hold();
+    COUNT_WAIT = freshCount.wait;
     await loadChats();
+    await freshCount.entered;
+    freshCount.release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(archivedCount.value, 1, 'the newer count must land first');
     staleList.release();
     await olderArchived;
     await settle();

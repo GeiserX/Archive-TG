@@ -1,5 +1,5 @@
 //! PostgreSQL legacy key handling on copies of the parity fixtures.
-//! Run with the disposable cluster from tests/parity.py, before the
+//! Run with the disposable cluster from `ta-parity migrations`, before the
 //! differential test upgrades legacy020 and legacy021. Each case works on
 //! its own copy. Never read DATABASE_URL or a developer's archive.
 use ta_db::{Database, Error, HEAD};
@@ -58,7 +58,7 @@ const ORPHAN: &str = "INSERT INTO reactions (message_id,chat_id,emoji,count,crea
 const ORPHANS: &str = "SELECT count(*) FROM reactions WHERE message_id=99";
 
 #[tokio::test]
-#[ignore = "requires fixtures from tests/parity.py"]
+#[ignore = "requires fixtures from ta-parity migrations"]
 async fn postgres_legacy_keys() {
     let dir = std::env::var("TA_DB_FIXTURES").unwrap();
     assert!(std::path::Path::new(&dir).join("cluster").is_dir());

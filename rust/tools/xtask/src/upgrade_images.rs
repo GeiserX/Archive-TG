@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! CI glue for `rust.parity.upgrade.images`: shard plan, source trust, and verdict checks.
+//! CI glue for `ta-parity images`: shard plan, source trust, and verdict checks.
 //!
 //! The upgrade workflow runs the image driver once per shard of `images.json`. This
 //! tool is the only place that decides what the workflow treats as success. It never
@@ -27,7 +27,7 @@ use crate::py;
 const SCHEMA: &str = "ta-upgrade-images/1";
 const MATRIX: &str = "rust/parity/upgrade/images.json";
 const BACKENDS: [&str; 2] = ["postgres", "sqlite"];
-/// Every section compare.py writes with --viewer. The viewer sections prove the
+/// Every section that `ta-parity compare` writes with --viewer. The viewer sections prove the
 /// native viewer really ran; a report without them is not a pass.
 const SECTIONS: [&str; 7] = [
     "media-unchanged",
@@ -39,14 +39,10 @@ const SECTIONS: [&str; 7] = [
     "viewer-after-reopen",
 ];
 /// The published 9.14.2 image also starts on a Rust-upgraded archive and must
-/// refuse or change nothing (compare.py --published-9, run by images.py).
+/// refuse or change nothing (`ta-parity compare --published-9`).
 const PUBLISHED_9_TAG: &str = "v9.14.2";
 const PUBLISHED_9_SECTION: &str = "published-9-start";
-const DRIVER_FILES: [(&str, &str); 3] = [
-    ("driver", "rust/parity/upgrade/images.py"),
-    ("seed", "rust/parity/upgrade/seed.py"),
-    ("compare", "rust/parity/upgrade/compare.py"),
-];
+const SEED: &str = "rust/parity/upgrade/seed.py";
 
 fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("a valid pattern")
@@ -196,6 +192,8 @@ struct Trusted<'a> {
     commits: ByTag,
     rust: &'a str,
     viewer: &'a str,
+    /// The comparison itself. It has the 9.x programs in it, apart from the seed.
+    parity: &'a str,
 }
 
 fn check_report(report: &Value, rust: &str, tag: &str) -> Vec<String> {
@@ -301,12 +299,14 @@ fn check_shard(shard: &Path, tags: &[String], trusted: &Trusted) -> Result<Vec<S
         files["matrix"] == sha256(&trusted.repo.join(MATRIX))?,
         "summary used a different images.json".into(),
     );
-    for (key, relative) in DRIVER_FILES {
-        need(
-            files[key] == sha256(&trusted.repo.join(relative))?,
-            format!("summary used a different {relative}"),
-        );
-    }
+    need(
+        files["seed"] == sha256(&trusted.repo.join(SEED))?,
+        format!("summary used a different {SEED}"),
+    );
+    need(
+        files["driver"] == trusted.parity,
+        "summary names a different ta-parity binary".into(),
+    );
 
     let results = summary["results"].as_array().filter(|results| {
         let found = results.iter().map(|result| result["tag"].as_str());
@@ -375,7 +375,8 @@ fn check_tag(
     if viewer.and_then(|index| argv.get(index + 1)) != Some(viewer_path) {
         add("compare did not run with the shard's --viewer");
     }
-    if argv.iter().any(|word| word == "--published-9-command") {
+    let red = |word: &str| word.split('=').next() == Some("--published-9-command");
+    if argv.iter().filter_map(Value::as_str).any(red) {
         add("compare ran a red-control command for the 9.14.2 start");
     }
     let report_path = out.join(tag).join("compare.json");
@@ -399,7 +400,7 @@ fn check_tag(
     {
         add("report does not match the seeded SQLite fixture");
     }
-    // images.py gives each tag a distinct working directory. The report records its
+    // The driver gives each tag a distinct working directory. The report records its
     // resolved path, so checking the suffix also works on macOS.
     let folder = Path::new(report["workdir"].as_str().unwrap_or_default());
     let mut parts = folder.components().rev();
@@ -533,6 +534,8 @@ enum Task {
         rust_sha: String,
         #[arg(long, value_parser = hex64)]
         viewer_sha: String,
+        #[arg(long, value_parser = hex64)]
+        parity_sha: String,
     },
     /// Check all evidence again, and that it covers every tag of the matrix exactly once
     Aggregate {
@@ -545,6 +548,8 @@ enum Task {
         rust_sha: String,
         #[arg(long, value_parser = hex64)]
         viewer_sha: String,
+        #[arg(long, value_parser = hex64)]
+        parity_sha: String,
     },
 }
 
@@ -593,6 +598,7 @@ fn run(args: &Args) -> Result<bool> {
             shard_dir,
             rust_sha,
             viewer_sha,
+            parity_sha,
         } => {
             let tags = split_tags(tags)?;
             let trusted = Trusted {
@@ -601,6 +607,7 @@ fn run(args: &Args) -> Result<bool> {
                 commits: trusted_commits(repo, &pins, &tags)?.into_iter().collect(),
                 rust: rust_sha,
                 viewer: viewer_sha,
+                parity: parity_sha,
             };
             let problems = check_shard(shard_dir, &tags, &trusted)?;
             let passed = problems.is_empty();
@@ -615,6 +622,7 @@ fn run(args: &Args) -> Result<bool> {
             artifacts,
             rust_sha,
             viewer_sha,
+            parity_sha,
         } => {
             let expected = plan(matrix, args.size, args.expect)?;
             let tags: Vec<_> = matrix.iter().map(|(tag, _)| tag.clone()).collect();
@@ -624,6 +632,7 @@ fn run(args: &Args) -> Result<bool> {
                 commits: trusted_commits(repo, &pins, &tags)?.into_iter().collect(),
                 rust: rust_sha,
                 viewer: viewer_sha,
+                parity: parity_sha,
             };
             let check = |shard: &Path, tags: &[String]| check_shard(shard, tags, &trusted);
             let (problems, rows) = aggregate(planned, &expected, artifacts, check)?;

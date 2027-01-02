@@ -1,0 +1,15 @@
+{
+  "about": [
+    "What v10 adds to a 9.14.2 archive. 9.14.2 never makes these, so every v10 archive has each",
+    "one and no Python archive has it. The ta-db tests and rust/tools/parity both read this file."
+  ],
+  "columns": [["chat_folders", "ref"]],
+  "tables": ["drafts", "draft_versions", "draft_consumptions"],
+  "sqlite_indexes": [
+    "idx_messages_account_chat_date_desc",
+    "ix_message_versions_event_at",
+    "ix_reaction_history_event_at",
+    "ix_messages_deleted_event_at",
+    "ix_media_transcripts_event_at"
+  ]
+}

@@ -70,7 +70,7 @@ touch "$socket/import-store-fixture"
 export TA_IMPORT_TEST_SOCKET="$socket"
 createdb display_test
 export TA_DB_TEST_SOCKET="$socket"
-# ta-db/tests/parity.py provisions its own Python database fixtures.
+# `ta-parity migrations` makes its own Python database fixtures.
 cargo test --locked --workspace --exclude ta-db -- --ignored --test-threads=1
-# These tests of ta-db need no such fixtures, and parity.py does not run them.
+# These tests of ta-db need no such fixtures, and `ta-parity migrations` does not run them.
 cargo test --locked -p ta-db --lib --test echo -- --ignored --test-threads=1

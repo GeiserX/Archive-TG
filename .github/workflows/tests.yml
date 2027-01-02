@@ -36,7 +36,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Install stable Rust
         run: |
@@ -56,18 +55,16 @@ jobs:
           exit 1
 
       - name: Check the page, repository and Compose project
-        run: cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests -p ta-web-tests --no-fail-fast
-
-      - name: Test the upgrade fixtures
+        shell: bash
         run: |
-          set -o pipefail
-          uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \
-            python -m pytest -q -rs --confcutdir=. \
-            rust/parity/upgrade/test_answers.py rust/parity/upgrade/test_images.py | tee "$RUNNER_TEMP/pytest.log"
-          if grep '^SKIPPED' "$RUNNER_TEMP/pytest.log"; then
-            echo "::error::A test was skipped. This job must run all of them."
-            exit 1
-          fi
+          cargo build --locked --manifest-path rust/tools/Cargo.toml --bin ta-xtask
+          gate=rust/tools/target/debug/ta-xtask
+          failed=0
+          for crate in ta-repo-tests ta-web-tests; do
+            cargo test --locked --manifest-path rust/tools/Cargo.toml -p "$crate" --no-fail-fast | tee "$RUNNER_TEMP/$crate.log" || failed=1
+            "$gate" check-test-log "$RUNNER_TEMP/$crate.log" --min-passed 1 --ignored 0 || failed=1
+          done
+          exit "$failed"
 
   # prepare_viewer_rollback.py prepares a v10 database for the 9.x viewer, so it
   # runs beside the released 9.16.2 code and that release's test fixtures.

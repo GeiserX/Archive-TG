@@ -345,7 +345,7 @@ async fn path_repair_ranks_the_chat_folder_on_sqlite() {
 }
 
 #[tokio::test]
-#[ignore = "requires the disposable cluster from tests/parity.py"]
+#[ignore = "requires the disposable cluster from ta-parity migrations"]
 async fn path_repair_ranks_the_chat_folder_on_postgres() {
     let dir = std::env::var("TA_DB_FIXTURES").unwrap();
     assert!(std::path::Path::new(&dir).join("cluster").is_dir());
