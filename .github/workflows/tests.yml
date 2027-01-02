@@ -55,8 +55,8 @@ jobs:
           echo "::error::Python 3.6 is not available, so the rollback script's host block cannot be tested."
           exit 1
 
-      - name: Check the repository and render the Compose project
-        run: cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests --no-fail-fast
+      - name: Check the page, repository and Compose project
+        run: cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests -p ta-web-tests --no-fail-fast
 
       - name: Test the page and the upgrade fixtures
         run: |

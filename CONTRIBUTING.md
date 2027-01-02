@@ -79,7 +79,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --no-fail-fast
 cd ..
-cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests --no-fail-fast
+cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests -p ta-web-tests --no-fail-fast
 uvx ruff@0.17.8 check .
 uvx ruff@0.17.8 format --check .
 uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \

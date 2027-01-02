@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use ta_web_tests::*;
+
+const FINISH: &str =
+    "\n})().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });\n";
+
+const PRELUDE: &str = r#"
+"use strict";
+const assert = require('node:assert/strict');
+const console = { error: () => {}, log: () => {}, warn: () => {} };
+const ref = (value) => ({ value });
+const computed = (get) => ({ get value() { return get() } });
+const nextTick = (fn) => Promise.resolve().then(fn);
+const selectedChat = ref({ ref: '123456789' });
+const mediaGalleryTab = ref('photos');
+const mediaGalleryItems = ref([]);
+const mediaGalleryHasMore = ref(true);
+const mediaGalleryCounts = ref({});
+const mediaGalleryLoading = ref(false);
+const mediaGalleryError = ref(false);
+let mediaGalleryRequestSeq = 0;
+let mediaGalleryEmptyPages = 0;
+const galleryShownCount = () => mediaGalleryItems.value.length;
+const loadMoreMediaIfInView = () => {};
+const showToast = () => {};
+const lightboxList = ref([]);
+const lightboxIndex = ref(0);
+const lightboxMedia = ref(null);
+let lightboxSelectionSeq = 0;
+const lightboxOpen = ref(false);
+const lightboxTotal = ref(0);
+const mediaMessages = ref([]);
+const showLightbox = () => { lightboxOpen.value = true; };
+const resetLightboxZoom = () => {};
+let JUMPS = 0;
+const jumpToMessage = () => { JUMPS += 1; };
+const t = (key, params = {}) => key.replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+// TOTAL items, newest first, 50 a page, as /api/chats/<ref>/media pages them.
+// ROUND holds the grid positions of round videos (video_note).
+const PHOTOS = Array.from({ length: TOTAL }, (_, i) => ({ id: 1000 - i, message_id: 5000 - i, type: ROUND.includes(i) ? 'video_note' : 'photo', media_url: '/media/' + i }));
+const PAGES = [];
+let COUNTS_GATE = Promise.resolve();
+let FAIL = 0;
+let COUNTED = TOTAL;
+const fetch = async (url) => {
+    const parsed = new URL(url, 'https://archive.example');
+    if (parsed.pathname.endsWith('/media/counts')) await COUNTS_GATE;
+    if (parsed.pathname.endsWith('/media/counts')) return { ok: true, json: async () => ({ photo: COUNTED - ROUND.length, video_note: ROUND.length }) };
+    const before = parsed.searchParams.get('before_id');
+    PAGES.push(before);
+    if (FAIL > 0) { FAIL -= 1; return { ok: false, status: 502 }; }
+    const start = before ? PHOTOS.findIndex((p) => p.id === Number(before)) + 1 : 0;
+    const items = PHOTOS.slice(start, start + 50);
+    return { ok: true, json: async () => ({ items, has_more: start + 50 < PHOTOS.length }) };
+};
+"#;
+
+fn arrow_condition(handler: &str) -> String {
+    one(
+        &format!(r#"<button v-if="([^"]+)" @click\.stop="{handler}""#),
+        &HTML,
+    )
+}
+
+fn program(total: usize, round_videos: &[usize], epilogue: &str) -> String {
+    let head = format!("const TOTAL = {total};\nconst ROUND = {round_videos:?};\n{PRELUDE}");
+    let mut parts = vec![head.as_str()];
+    if HTML.contains("const galleryLightboxList = ") {
+        parts.push(extract_const_arrow_function(
+            &HTML,
+            "galleryLightboxList",
+            false,
+        ));
+    }
+    for (name, asynchronous) in [
+        ("isLightboxVideo", false),
+        ("loadMediaGallery", true),
+        ("loadMediaCounts", true),
+        ("openMediaItem", false),
+        ("lightboxPrev", false),
+        (
+            "lightboxNext",
+            HTML.contains("const lightboxNext = async () =>"),
+        ),
+    ] {
+        parts.push(extract_const_arrow_function(&HTML, name, asynchronous));
+    }
+    parts.push(cut(&HTML, "const lightboxCount = computed(", "\n"));
+    let body = cut(
+        &HTML,
+        r#"class="lightbox-control lightbox-counter">"#,
+        "</div>",
+    );
+    let counter = between(body, "{{", "}}").trim();
+    assert!(!counter.is_empty());
+    let scope = "(lightboxMedia, lightboxIndex, lightboxCount) => ";
+    let view = "[lightboxMedia.value, lightboxIndex.value, lightboxCount.value]";
+    let text = format!("const counterText = () => ({scope}({counter}))(...{view});");
+    let next = format!(
+        "const hasNext = () => ({scope}({}))(...{view});",
+        arrow_condition("lightboxNext")
+    );
+    let prev = format!(
+        "const hasPrev = () => ({scope}({}))(...{view});",
+        arrow_condition("lightboxPrev")
+    );
+    let runner = [";(async () => {\n", epilogue, FINISH].concat();
+    parts.extend([
+        text.as_str(),
+        &next,
+        &prev,
+        r"
+// Step with the arrows the screen shows, recording every counter text seen.
+const walk = async () => {
+    const seen = [counterText()];
+    while (hasNext()) { await lightboxNext(); seen.push(counterText()); }
+    const back = [counterText()];
+    while (hasPrev()) { lightboxPrev(); back.push(counterText()); }
+    return { seen, back };
+};
+const expected = (n) => Array.from({ length: n }, (_, i) => `${i + 1} of ${n}`);
+",
+        &runner,
+    ]);
+    parts.join("\n")
+}
+
+#[test]
+fn a_chat_without_round_videos_steps_through_every_item_once() {
+    run_node(
+        &program(
+            120,
+            &[],
+            concat!(
+                r"
+            await loadMediaCounts();
+            await loadMediaGallery();
+            assert.equal(mediaGalleryItems.value.length, 50);
+            openMediaItem(mediaGalleryItems.value[0]);
+            assert.equal(counterText(), '1 of 120', 'the counter does not show the tab total of 120');
+            const { seen, back } = await walk();
+            assert.deepEqual(seen, expected(120), 'Next did not show 1..120 once each');
+            assert.equal(PAGES.length, 3, 'Next did not load the later gallery pages');
+            assert.deepEqual(back, expected(120).reverse(), 'Prev did not step back to 1 through every index');
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn round_videos_are_steps_too_so_both_numbers_agree() {
+    run_node(
+        &program(
+            123,
+            &[2, 49, 100],
+            concat!(
+                r"
+            await loadMediaCounts();
+            assert.equal(mediaGalleryCounts.value.photos, 123, 'the tab badge stopped counting round videos');
+            await loadMediaGallery();
+            openMediaItem(mediaGalleryItems.value[0]);
+            assert.equal(counterText(), '1 of 123', 'the viewer total disagrees with the tab total of 123');
+            const { seen, back } = await walk();
+            assert.deepEqual(seen, expected(123), 'Next skipped an index or ended early');
+            assert.deepEqual(back, expected(123).reverse(), 'Prev did not step back to 1 through every index');
+            assert.equal(JUMPS, 0);
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn a_round_video_plays_in_the_viewer_at_its_grid_place() {
+    run_node(
+        &program(
+            123,
+            &[2, 49, 100],
+            concat!(
+                r"
+            await loadMediaCounts();
+            await loadMediaGallery();
+            const round = mediaGalleryItems.value[49];
+            assert.equal(round.type, 'video_note');
+            openMediaItem(round);
+            assert.equal(JUMPS, 0, 'a round video tile jumped to the chat instead of opening the viewer');
+            assert.equal(lightboxOpen.value, true);
+            assert.equal(counterText(), '50 of 123');
+            assert.equal(isLightboxVideo(lightboxMedia.value), true, 'the viewer has no player for a round video');
+            // Next from the page's last item crosses the page boundary.
+            await lightboxNext();
+            assert.equal(counterText(), '51 of 123');
+            assert.equal(PAGES.length, 2);
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn a_total_that_arrives_after_the_viewer_opened_is_used() {
+    run_node(
+        &program(
+            120,
+            &[],
+            concat!(
+                r"
+            let arrive;
+            COUNTS_GATE = new Promise((resolve) => { arrive = resolve; });
+            const counts = loadMediaCounts();
+            await loadMediaGallery();
+            openMediaItem(mediaGalleryItems.value[0]);
+            assert.equal(counterText(), '1 of 50');
+            arrive();
+            await counts;
+            assert.equal(counterText(), '1 of 120', 'the viewer kept the loaded length after the counts arrived');
+            const { seen } = await walk();
+            assert.deepEqual(seen, expected(120));
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn late_counts_never_go_below_the_loaded_items_or_touch_another_viewer() {
+    run_node(
+        &program(
+            40,
+            &[],
+            concat!(
+                r"
+            await loadMediaGallery();
+            openMediaItem(mediaGalleryItems.value[0]);
+            // The count was taken before the newest ten arrived.
+            COUNTED = 30;
+            await loadMediaCounts();
+            assert.equal(mediaGalleryCounts.value.photos, 30);
+            assert.equal(counterText(), '1 of 40');
+            // A viewer opened from the chat has no gallery total.
+            lightboxList.value = []; lightboxTotal.value = 0;
+            mediaMessages.value = [{ id: 1 }, { id: 2 }];
+            await loadMediaCounts();
+            assert.equal(lightboxTotal.value, 0, 'the counts changed a viewer opened from the chat');
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn items_the_grid_loaded_meanwhile_are_steps_without_a_request() {
+    run_node(
+        &program(
+            80,
+            &[],
+            concat!(
+                r"
+            await loadMediaCounts();
+            await loadMediaGallery();
+            openMediaItem(mediaGalleryItems.value[49]);
+            // The grid loads its last page while the viewer is open.
+            await loadMediaGallery(true);
+            assert.equal(mediaGalleryHasMore.value, false);
+            assert.equal(PAGES.length, 2);
+            await lightboxNext();
+            assert.equal(counterText(), '51 of 80', 'Next ignored the items the grid already holds');
+            assert.equal(hasNext(), true);
+            assert.equal(PAGES.length, 2, 'Next asked for a page it did not need');
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn a_failed_page_keeps_the_total_and_next() {
+    run_node(
+        &program(
+            120,
+            &[],
+            concat!(
+                r"
+            await loadMediaCounts();
+            await loadMediaGallery();
+            openMediaItem(mediaGalleryItems.value[49]);
+            FAIL = 5;
+            await lightboxNext();
+            assert.equal(counterText(), '50 of 120', 'a failed page reduced the total');
+            assert.equal(hasNext(), true, 'a failed page hid Next');
+            assert.equal(PAGES.length, 2, 'one press asked more than once after a failure');
+            // The same press works once the server answers again.
+            FAIL = 0;
+            await lightboxNext();
+            assert.equal(counterText(), '51 of 120');
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn a_gallery_shorter_than_its_count_ends_at_its_last_item() {
+    run_node(
+        &program(
+            60,
+            &[],
+            concat!(
+                r"
+            await loadMediaGallery();
+            mediaGalleryCounts.value = { photos: 75 };
+            openMediaItem(mediaGalleryItems.value[0]);
+            assert.equal(counterText(), '1 of 75');
+            for (let i = 0; i < 59; i++) await lightboxNext();
+            assert.equal(counterText(), '60 of 75');
+            await lightboxNext();
+            assert.equal(counterText(), '60 of 60', 'the end of the gallery did not correct the total');
+            assert.equal(hasNext(), false);
+",
+                "            "
+            ),
+        ),
+        None,
+    );
+}
+
+#[test]
+fn an_album_sent_in_one_second_reads_first_to_last() {
+    let computed = ["albumsByGroupedId", "mediaMessages"].map(|name| {
+        let body = cut(
+            &HTML,
+            &format!("const {name} = computed(() => {{"),
+            "\n                })\n",
+        );
+        format!("{body}\n}})")
+    });
+    run_node(
+        &[
+            r#"
+"use strict";
+const assert = require('node:assert/strict');
+const ref = (value) => ({ value });
+const computed = (get) => ({ get value() { return get() } });
+const getGroupedId = (m) => m.raw_data?.grouped_id;
+const isImageDocument = () => false;
+const moment = { utc: (value) => ({ isValid: () => true, valueOf: () => Date.parse(value + 'Z') }) };
+const row = (id) => ({ id, date: '2026-03-15T10:00:00', media: { type: 'photo', file_path: 'p' + id }, raw_data: { grouped_id: 'g' } });
+// The page keeps its rows newest first.
+const messages = ref([6, 5, 4, 3, 2, 1].map(row));
+"#,
+            cut(&HTML, "const sortTimeCache = ", "\n"),
+            extract_const_arrow_function(&HTML, "messageSortTime", false),
+            extract_const_arrow_function(&HTML, "compareMessagesDesc", false),
+            "const sortedMessages = computed(() => [...messages.value].sort(compareMessagesDesc));",
+            &computed[0],
+            &computed[1],
+            extract_const_arrow_function(&HTML, "getAlbumForMessage", false),
+            r"
+const ids = (rows) => rows.map((m) => m.id);
+assert.deepEqual(ids(getAlbumForMessage(messages.value[0])), [1, 2, 3, 4, 5, 6], 'the grid is not in the order sent');
+assert.deepEqual(ids(mediaMessages.value), [1, 2, 3, 4, 5, 6], 'Next does not follow the grid');
+",
+        ]
+        .join(";\n"),
+        None,
+    );
+}

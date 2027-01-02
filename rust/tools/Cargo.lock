@@ -706,6 +706,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ta-web-tests"
+version = "0.1.0"
+dependencies = [
+ "html5gum",
+ "regex",
+ "serde_json",
+ "ta-repo-tests",
+ "ta-xtask",
+ "tempfile",
+]
+
+[[package]]
 name = "ta-xtask"
 version = "0.1.0"
 dependencies = [

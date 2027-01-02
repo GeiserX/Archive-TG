@@ -66,6 +66,7 @@ cd ..
 | `rust/packaging/` | Python entry points of the native wheels |
 | `rust/tools/xtask` | Wheels, release archives and notes, image tags, CI verdicts and the site check |
 | `rust/tools/repo-tests` | Documentation, workflows, Compose settings and rollback commands |
+| `rust/tools/web-tests` | Viewer markup, assets and JavaScript under Node.js 24 |
 | `scripts/rollback-viewer.sh`, `scripts/prepare_viewer_rollback.py` | Viewer rollback tools for 9.x |
 
 Find the application crates under `rust/crates/`. Keep Rust dependencies in the Cargo manifests and commit changes to `rust/Cargo.lock`. `rust/tools/` is a workspace of its own with its own lock file.
@@ -143,7 +144,7 @@ The check fails if neither is available.
 Run the required `test` job from the repository root. CI uses Python 3.14 and Node.js 24.
 
 ```sh
-cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests --no-fail-fast
+cargo test --locked --manifest-path rust/tools/Cargo.toml -p ta-repo-tests -p ta-web-tests --no-fail-fast
 uv run --no-project --python 3.14 --with pytest==9.2.0 --with httpx==0.29.0 --with websockets==16.1.1 \
   python -m pytest -q -rs --confcutdir=. web/tests \
   rust/parity/upgrade/test_answers.py rust/parity/upgrade/test_images.py
@@ -194,7 +195,7 @@ uvx pre-commit@4.6.2 run --all-files --show-diff-on-failure
 ```
 
 Review any edits from the hooks. Keep the Ruff versions in `.pre-commit-config.yaml` and `.github/workflows/lint.yml` in sync.
-Leave vendored files alone. `web/tests/test_page_assets.py` checks their hashes under `web/static/vendor/`.
+Leave vendored files alone. `rust/tools/web-tests/tests/page_assets.rs` checks their hashes under `web/static/vendor/`.
 If a vendored file has no license header, put its license notice beside it and list both in `VENDOR-MANIFEST.txt`. `lottie-web-5.13.0.LICENSE.md` is an example.
 
 ## Database changes
